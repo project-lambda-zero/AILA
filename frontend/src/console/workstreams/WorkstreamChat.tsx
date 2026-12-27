@@ -422,6 +422,23 @@ const SESSION_ATTACHMENT_ACCEPT = [
   ".cs", ".sh", ".bash", ".ps1", ".sql", ".rb", ".php", ".toml", ".ini", ".cfg",
 ].join(",");
 
+const SESSION_ATTACHMENT_HINT = "Accepted: text, source code, CSV, JSON, YAML, PDF, DOCX, XLSX; 8 MB max per file.";
+
+const OBJECTIVE_COMPOSER_PROMPTS: Record<string, { empty: string; continuing: string }> = {
+  vr: { empty: "Research a vulnerability…", continuing: "Steer vulnerability research…" },
+  malware: { empty: "Describe a malware sample or analysis objective…", continuing: "Steer malware analysis…" },
+  forensics: { empty: "Describe a forensic investigation…", continuing: "Steer the forensic investigation…" },
+  pentest: { empty: "Describe a penetration testing objective…", continuing: "Steer the penetration test…" },
+  vulnerability: { empty: "Describe a vulnerability assessment…", continuing: "Steer the vulnerability assessment…" },
+};
+
+function objectiveComposerPlaceholder(moduleId: string, empty: boolean): string {
+  const prompts = OBJECTIVE_COMPOSER_PROMPTS[moduleId];
+  if (prompts) return empty ? prompts.empty : prompts.continuing;
+  const label = moduleLabel(moduleId);
+  return empty ? `Describe a ${label} objective…` : `Steer ${label.toLowerCase()}…`;
+}
+
 function stagedSessionAttachmentAdapter(): AttachmentAdapter {
   const staged = new Map<string, SessionAttachmentMetadata>();
   const uploads = new Map<string, AbortController>();
@@ -971,8 +988,13 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
       cancelRequested: false,
     };
     if (!previousAttempt) current.createIdempotencyKey = `session-create:${current.id}`;
+    const submittedDraft = draftRef.current;
+    const ownsSubmittedDraft = submittedDraft.trim() === input.content;
+    if (ownsSubmittedDraft) {
+      draftRef.current = "";
+      onDraftChange(workstream.id, "", submittedDraft);
+    }
     publishAttempt(current);
-    if (draftRef.current.trim() === input.content) changeDraft("");
     const controller = new AbortController();
     submissionControllersRef.current.set(current.id, controller);
     let targetSessionId = requestedSessionId;
@@ -1011,6 +1033,10 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
         return;
       }
       if (!isCurrentSend(sendKey, operation)) return;
+      if (ownsSubmittedDraft && draftRef.current === "") {
+        draftRef.current = submittedDraft;
+        onDraftChange(current.workstreamId, submittedDraft, "");
+      }
       patchAttempt(current.id, { failed: true });
       toast.fail("send message", error);
     } finally {
@@ -1135,8 +1161,14 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
   const queriedOverride = turnOverride
     ? [turnsQuery.data?.active, turnsQuery.data?.latest].find((candidate) => candidate?.turn_id === turnOverride.turn_id)
     : undefined;
-  const overrideIsCurrent = turnOverride?.session_id === sessionId
-    && !(queriedOverride && queriedOverride.updated_at >= turnOverride.updated_at);
+  // An accepted answer is newer than the waiting snapshot even when both
+  // records carry the same timestamp; all other same-timestamp server states
+  // remain authoritative so completion and cancellation clear promptly.
+  const preferQueriedOverride = turnOverride !== null && queriedOverride != null && (
+    queriedOverride.updated_at > turnOverride.updated_at
+    || (queriedOverride.updated_at === turnOverride.updated_at && queriedOverride.status !== "waiting_for_user")
+  );
+  const overrideIsCurrent = turnOverride?.session_id === sessionId && !preferQueriedOverride;
   const latestTurn = overrideIsCurrent ? turnOverride : turnsQuery.data?.latest ?? null;
   const activeTurn = overrideIsCurrent
     ? (isActiveSessionTurn(turnOverride.status) ? turnOverride : null)
@@ -1509,9 +1541,8 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
                     components={components}
                     draft={draft}
                     onDraftChange={changeDraft}
-                    composerPlaceholder={empty
-                      ? workstream.moduleId === "vr" ? "Research a vulnerability…" : `Describe a ${moduleLabel(workstream.moduleId)} objective`
-                      : "Steer research…"}
+                    composerPlaceholder={objectiveComposerPlaceholder(workstream.moduleId, empty)}
+                    attachmentHint={SESSION_ATTACHMENT_HINT}
                     composerLabel={`${workstream.title} composer`}
                     messageLabel={`Message ${workstream.title}`}
                     sendLabel={`Send to ${workstream.title}`}
@@ -1688,9 +1719,13 @@ function SpecialistChat({
       content: text,
       knownMessageIds: new Set(messages.map((message) => message.id)),
     };
+    const submittedDraft = draftRef.current;
+    const ownsSubmittedDraft = submittedDraft.trim() === text;
+    if (ownsSubmittedDraft) {
+      draftRef.current = "";
+      onDraftChange(workstream.id, "", submittedDraft);
+    }
     publishAttempt(current);
-    draftRef.current = "";
-    onDraftChange(workstream.id, "");
     try {
       const request = { text, intent: "steering", branchId };
       if (isMalware) await postMalwareMessage.mutateAsync(request);
@@ -1700,9 +1735,9 @@ function SpecialistChat({
       const attemptIsCurrent = attemptRef.current?.id === current.id;
       if (contextIsCurrent && attemptIsCurrent) {
         publishAttempt(null);
-        if (!draftRef.current.trim()) {
-          draftRef.current = text;
-          onDraftChange(current.workstreamId, text, "");
+        if (ownsSubmittedDraft && draftRef.current === "") {
+          draftRef.current = submittedDraft;
+          onDraftChange(current.workstreamId, submittedDraft, "");
         }
       }
       toast.fail("steer specialist", error);

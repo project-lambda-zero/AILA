@@ -89,18 +89,53 @@ def _finding_payload(record: VRFindingRecord) -> dict[str, Any]:
     }
 
 
+def _record_sections(record: VRDisclosureSubmissionRecord) -> dict[str, str]:
+    if not record.sections_json:
+        return {}
+    try:
+        decoded = json.loads(record.sections_json)
+    except (ValueError, TypeError) as exc:
+        raise DisclosureServiceError("Disclosure sections are malformed") from exc
+    if not isinstance(decoded, dict):
+        raise DisclosureServiceError("Disclosure sections must be an object")
+    return {str(k): str(v) for k, v in decoded.items()}
+
+
+def _render_record_body(
+    record: VRDisclosureSubmissionRecord,
+    finding: VRFindingRecord,
+    track_cls: Any,
+) -> str:
+    """Structured edits are authoritative once the operator creates them."""
+    payload = _finding_payload(finding)
+    if not record.sections_json:
+        return track_cls.render(
+            finding_payload=payload,
+            poc_tier=ArtifactTier(record.poc_tier),
+            severity_rating=record.severity_rating,
+            embargo_days=record.embargo_days_used or track_cls.embargo_default_days,
+        )
+
+    sections = _record_sections(record)
+    title = finding.crash_signature or finding.crash_type or "VR finding"
+    parts = [f"# {title}"]
+    for key, label in (
+        ("summary", "Summary"),
+        ("technical_details", "Technical details"),
+        ("reproduction", "Reproduction"),
+        ("patches", "Patches"),
+        ("references", "References"),
+    ):
+        body = sections.get(key, "")
+        parts.append(f"## {label}\n\n{body if body.strip() else '_(not provided)_'}")
+    return "\n\n".join(parts) + "\n"
+
+
 def _record_to_summary(
     record: VRDisclosureSubmissionRecord,
     track_info: Any = None,
 ) -> VRDisclosureSubmissionSummary:
-    sections: dict[str, str] = {}
-    if record.sections_json:
-        try:
-            decoded = json.loads(record.sections_json)
-            if isinstance(decoded, dict):
-                sections = {str(k): str(v) for k, v in decoded.items()}
-        except (ValueError, TypeError):
-            sections = {}
+    sections = _record_sections(record)
     return VRDisclosureSubmissionSummary(
         id=record.id,
         finding_id=record.finding_id,
@@ -407,11 +442,8 @@ class DisclosureService:
                     track_cls = get_track(record.track_id)
                     if track_cls is not None:
                         payload = _finding_payload(finding)
-                        record.rendered_submission_body = track_cls.render(
-                            finding_payload=payload,
-                            poc_tier=ArtifactTier(record.poc_tier),
-                            severity_rating=record.severity_rating,
-                            embargo_days=record.embargo_days_used or track_cls.embargo_default_days,
+                        record.rendered_submission_body = _render_record_body(
+                            record, finding, track_cls,
                         )
                         record.last_rendered_at = utc_now()
                         record.validation_errors_json = json.dumps(
@@ -464,12 +496,7 @@ class DisclosureService:
                 poc_tier=ArtifactTier(record.poc_tier),
                 finding_payload=payload,
             )
-            body = track_cls.render(
-                finding_payload=payload,
-                poc_tier=ArtifactTier(record.poc_tier),
-                severity_rating=record.severity_rating,
-                embargo_days=record.embargo_days_used or track_cls.embargo_default_days,
-            )
+            body = _render_record_body(record, finding, track_cls)
             now = utc_now()
             record.rendered_submission_body = body
             record.last_rendered_at = now

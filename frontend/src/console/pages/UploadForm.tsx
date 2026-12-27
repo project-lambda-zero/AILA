@@ -23,6 +23,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { JSX, ReactNode } from "react";
 
 import type { ApiError } from "../../api/client";
+import { apiErrDetail } from "../../api/parse";
 import {
   useCreateMalwareTarget,
   useCreateVrTarget,
@@ -425,6 +426,8 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
   );
   const canSubmit =
     !busy &&
+    !workspaces.isLoading &&
+    !workspaces.isError &&
     icuhubSourceReady &&
     workspaceId.trim() !== "" &&
     displayName.trim() !== "" &&
@@ -447,7 +450,9 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
   const issues: WizardFieldIssue[] = useMemo(() => {
     if (created) return [];
     const out: WizardFieldIssue[] = [];
-    if (!workspaces.isLoading) {
+    if (workspaces.isError) {
+      out.push({ label: "workspace", reason: "workspace registry unavailable -- retry before creating a target" });
+    } else if (!workspaces.isLoading) {
       if (wsRowsForIssues.length === 0) {
         out.push({ label: "workspace", reason: "none available -- create one first" });
       } else if (workspaceId.trim() === "") {
@@ -482,6 +487,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
     created,
     workspaces.data,
     workspaces.isLoading,
+    workspaces.isError,
     workspaceId,
     displayName,
     wantsFile,
@@ -702,7 +708,11 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
         {wsLoading ? (
           <div className="flex items-center gap-2 text-[13px] text-muted-foreground" role="status"><Spinner aria-label="Loading workspaces" /><span>loading workspaces…</span></div>
         ) : wsError ? (
-          <Alert variant="destructive"><AlertDescription className="flex flex-wrap items-center gap-2"><span className="flex-1">Failed to load workspaces. Your entries are preserved.</span><Button type="button" variant="outline" size="sm" onClick={() => void workspaces.refetch()}>Retry</Button></AlertDescription></Alert>
+          <Alert variant="destructive">
+            <AlertTitle>Could not load workspaces</AlertTitle>
+            <AlertDescription>{apiErrDetail(workspaces.error)} Your entries are preserved.</AlertDescription>
+            <Button type="button" variant="outline" size="sm" onClick={() => void workspaces.refetch()}>Retry workspaces</Button>
+          </Alert>
         ) : wsRows.length === 0 ? (
           <Empty className="gap-0 border-0 p-3"><EmptyDescription>no workspaces -- create one from {module} · workspaces first</EmptyDescription></Empty>
         ) : (

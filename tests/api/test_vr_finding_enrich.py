@@ -28,7 +28,11 @@ async def test_patch_finding_enriches_null_fields(
 ) -> None:
     """AC2: PATCH /vr/findings/{id} fills fields a writer left NULL."""
     async with UnitOfWork() as uow:
-        bare = VRFindingRecord(team_id="team-a", root_cause="")
+        bare = VRFindingRecord(
+            team_id="team-a",
+            root_cause="",
+            poc_skip_reason="verifier_refuted_conf_0.98: not reproducible",
+        )
         uow.session.add(bare)
         await uow.session.commit()
         await uow.session.refresh(bare)
@@ -57,6 +61,7 @@ async def test_patch_finding_enriches_null_fields(
     assert data["cvss_vector"] == "AV:N"
     assert data["cwe_id"] == "CWE-416"
     assert data["evidence_count"] == 2
+    assert data["poc_skip_reason"] == "verifier_refuted_conf_0.98: not reproducible"
 
     async with UnitOfWork() as uow:
         row = (await uow.session.exec(

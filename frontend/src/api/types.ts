@@ -192,9 +192,11 @@ export interface VrPoc {
 /** VR finding, narrowed to the fields the X-Ray PoC panel reads. */
 export interface VrFinding {
   id: string | null;
+  title?: string | null;
   root_cause: string;
   vulnerable_function: string;
   poc: VrPoc | null;
+  poc_skip_reason: string | null;
 }
 
 /** One MCP bridge call logged during an investigation. */

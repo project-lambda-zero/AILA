@@ -170,7 +170,6 @@ describe("console page browser history", () => {
 
     expectSection("assessments:results:run-42:attempt-7");
     expect(screen.getByTestId("page-fixture").getAttribute("data-entity-id")).toBe("endpoint-9");
-    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     expect(screen.getByTestId("rail-module").textContent).toBe("pentest");
     expect(screen.queryByText("chat fixture")).toBeNull();
     expect(window.location.search).toContain("page=pentest%3Aassessments");
@@ -240,7 +239,6 @@ describe("console page browser history", () => {
 
   it("canonical-chat back hides the active page and forward restores its existing window", async () => {
     renderApp();
-    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     fireEvent.click(screen.getByRole("button", { name: "docs" }));
     expect(screen.getByTestId("page-fixture").getAttribute("data-registry-key")).toBe("platform:docs");
     const windowId = screen.getByTestId("page-fixture").getAttribute("data-window-id");
@@ -270,7 +268,6 @@ describe("console page browser history", () => {
     expectChatRoute();
     expect(document.querySelector(".shell-dock")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     fireEvent.click(screen.getByRole("button", { name: "docs" }));
     expect(window.location.search).toContain("page=platform%3Adocs");
     expect(screen.getByTestId("page-fixture").getAttribute("data-window-id")).toBe(windowId);

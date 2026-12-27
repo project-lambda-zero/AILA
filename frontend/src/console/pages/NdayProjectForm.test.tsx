@@ -115,6 +115,8 @@ beforeEach(() => {
     name: "Source reproduction",
     status: "created",
     target_id: "target-1",
+    finding_count: 0,
+    disclosure_submission_count: 0,
   });
 });
 
@@ -217,7 +219,7 @@ describe("NdayProjectForm source ingestion", () => {
   it("never falls back to Direct Git after ICUHUB failure and reports 503 before success", async () => {
     mocks.apiFetch
       .mockRejectedValueOnce(new Error("503: ICUHUB dispatch failed"))
-      .mockResolvedValueOnce({ id: "project-1", name: "Source reproduction", status: "created" });
+      .mockResolvedValueOnce({ id: "project-1", name: "Source reproduction", status: "created", finding_count: 0, disclosure_submission_count: 0 });
     renderForm();
     selectIcuHub("vulnerable");
     await chooseConnection("vulnerable", "github");

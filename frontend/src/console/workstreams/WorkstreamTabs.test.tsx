@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createWorkstream } from "./model";
@@ -46,6 +47,25 @@ describe("WorkstreamTabs", () => {
     expect(screen.queryByRole("tab")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "New workstream" }));
     expect(onNew).toHaveBeenCalledTimes(1);
+  });
+
+  it("recovers overflowed tabs through an accessible all-workstreams menu", async () => {
+    const workstreams = [
+      createWorkstream("vr", "vr", "Current vulnerability investigation with a long title", NOW),
+      createWorkstream("malware", "malware", "Overflowed malware analysis", NOW),
+      createWorkstream("forensics", "forensics", "Overflowed forensic review", NOW),
+    ];
+    const onSelect = vi.fn();
+    const user = userEvent.setup();
+    render(<WorkstreamTabs workstreams={workstreams} activeWorkstreamId="vr" onSelect={onSelect} onNew={vi.fn()} onClose={vi.fn()} />);
+
+    const trigger = screen.getByRole("button", { name: "Show all workstreams" });
+    trigger.focus();
+    await user.keyboard("{Enter}");
+    expect((await screen.findByRole("menuitem", { name: /Current vulnerability investigation/ })).getAttribute("aria-current")).toBe("page");
+    await user.click(await screen.findByRole("menuitem", { name: "Overflowed forensic review" }));
+
+    expect(onSelect).toHaveBeenCalledWith("forensics");
   });
 
   it("retains roving arrow selection and Delete to close", () => {

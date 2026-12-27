@@ -14,7 +14,7 @@ const api = vi.hoisted(() => ({
   listConnections: vi.fn(),
   listCredentials: vi.fn(),
   getManifest: vi.fn(),
-  createConnection: vi.fn(),
+  testIntegration: vi.fn(),
   updateOperations: vi.fn(),
   rotateSecret: vi.fn(),
   checkHealth: vi.fn(),
@@ -36,7 +36,7 @@ vi.mock("../api/icuhub", async (importOriginal) => ({
   listConnections: api.listConnections,
   listCredentials: api.listCredentials,
   getPublicConnectorManifest: api.getManifest,
-  createConnection: api.createConnection,
+  testIntegration: api.testIntegration,
   updateConnectionOperations: api.updateOperations,
   rotateConnectionSecret: api.rotateSecret,
   checkConnectionHealth: api.checkHealth,
@@ -73,6 +73,7 @@ const accountCapabilities = {
   localAuth: true,
   signup: true,
   recovery: true,
+  emailDelivery: true,
   enterpriseSsoUrl: null,
 };
 const authenticationRequired = {
@@ -219,7 +220,7 @@ function fillToken(): void {
 }
 
 function submitConnection(): void {
-  fireEvent.click(screen.getByRole("button", { name: "Create personal connection" }));
+  fireEvent.click(screen.getByRole("button", { name: "Test integration" }));
 }
 
 beforeEach(() => {
@@ -228,7 +229,13 @@ beforeEach(() => {
   useFortifyConnector();
   api.listConnections.mockResolvedValue([]);
   api.listCredentials.mockResolvedValue([]);
-  api.createConnection.mockResolvedValue(connection());
+  api.testIntegration.mockResolvedValue({
+    status: "healthy",
+    saved: true,
+    connection: connection(),
+    vendorVersion: null,
+    reasons: [],
+  });
   api.updateOperations.mockResolvedValue(connection());
   api.checkHealth.mockResolvedValue({ status: "healthy", vendorVersion: null });
   api.deleteConnection.mockResolvedValue(undefined);
@@ -270,9 +277,9 @@ describe("simple ICUHUB connector setup", () => {
 
     expect(api.getManifest).toHaveBeenCalledWith("fortify_ssc", activeAccount.serviceUrl, expect.anything());
     expect((screen.getByLabelText("Base URL") as HTMLInputElement).disabled).toBe(true);
-    expect((screen.getByRole("button", { name: "Create personal connection" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Test integration" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.submit(screen.getByRole("form", { name: "Create Fortify SSC connection" }));
-    expect(api.createConnection).not.toHaveBeenCalled();
+    expect(api.testIntegration).not.toHaveBeenCalled();
     expect(api.startLink).not.toHaveBeenCalled();
   });
 
@@ -369,11 +376,13 @@ describe("simple ICUHUB connector setup", () => {
     const password = screen.getByLabelText("Password") as HTMLInputElement;
     expect(password.type).toBe("password");
     expect(password.autocomplete).toBe("new-password");
+    await waitFor(() => expect(api.listCredentials).toHaveBeenCalled());
+    const credentialReads = api.listCredentials.mock.calls.length;
     fillFortify();
     submitConnection();
 
-    await waitFor(() => expect(api.createConnection).toHaveBeenCalledOnce());
-    const input = api.createConnection.mock.calls[0][0];
+    await waitFor(() => expect(api.testIntegration).toHaveBeenCalledOnce());
+    const input = api.testIntegration.mock.calls[0][0];
     expect(input).toEqual({
       kind: "fortify_ssc",
       slug: "fortify-ssc",
@@ -391,11 +400,11 @@ describe("simple ICUHUB connector setup", () => {
     await waitFor(() => expect(api.startLink).toHaveBeenCalledOnce());
     expect(api.startLink.mock.calls[0][0]).toBe("full");
     expect(api.checkHealth).not.toHaveBeenCalled();
-    expect(api.createConnection.mock.invocationCallOrder[0]).toBeLessThan(api.startLink.mock.invocationCallOrder[0]);
-    expect(await screen.findByText(/created\. Select it in the ICUHUB authorization panel; health checks are available after authorization/)).toBeTruthy();
+    expect(api.testIntegration.mock.invocationCallOrder[0]).toBeLessThan(api.startLink.mock.invocationCallOrder[0]);
+    expect(await screen.findByText(/Integration test passed\..*was saved securely\. Select it in the authorization panel/)).toBeTruthy();
     await waitFor(() => expect(password.value).toBe(""));
     expect(JSON.stringify(client.getQueryCache().getAll())).not.toContain("fortify-secret");
-    expect(api.listCredentials).not.toHaveBeenCalled();
+    await waitFor(() => expect(api.listCredentials.mock.calls.length).toBeGreaterThan(credentialReads));
   });
 
   it("creates a base URL and token connection with a unique generated identity", async () => {
@@ -406,8 +415,8 @@ describe("simple ICUHUB connector setup", () => {
     fillToken();
     submitConnection();
 
-    await waitFor(() => expect(api.createConnection).toHaveBeenCalledOnce());
-    const input = api.createConnection.mock.calls[0][0];
+    await waitFor(() => expect(api.testIntegration).toHaveBeenCalledOnce());
+    const input = api.testIntegration.mock.calls[0][0];
     expect(input).toEqual({
       kind: "generic",
       slug: "generic-2",
@@ -427,9 +436,9 @@ describe("simple ICUHUB connector setup", () => {
     fireEvent.submit(screen.getByRole("form", { name: "Create Fortify SSC connection" }));
 
     expect(screen.getByRole("alert").textContent).toContain("Password");
-    expect(api.createConnection).not.toHaveBeenCalled();
+    expect(api.testIntegration).not.toHaveBeenCalled();
     expect(screen.queryByLabelText("Secret name")).toBeNull();
-    expect(screen.queryByText(/saved credential/i)).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Saved credential" })).toBeNull();
   });
 
   it("does not health-check an unselected connection when authorization cannot start", async () => {
@@ -440,14 +449,14 @@ describe("simple ICUHUB connector setup", () => {
     fillFortify();
     submitConnection();
 
-    expect((await screen.findByRole("alert")).textContent).toContain("was created, but authorization could not be started");
+    expect((await screen.findByRole("alert")).textContent).toContain("was tested and saved, but authorization could not be started");
     expect(api.checkHealth).not.toHaveBeenCalled();
     expect(api.startLink).toHaveBeenCalledWith("full", expect.anything());
     expect((screen.getByLabelText("Password") as HTMLInputElement).value).toBe("");
   });
 
   it("does not report success or retain the password when creation needs approval", async () => {
-    api.createConnection.mockRejectedValue(new IcuHubDirectError("approval_required", 202));
+    api.testIntegration.mockRejectedValue(new IcuHubDirectError("approval_required", 202));
     renderWithClient();
     await selectFortify();
     fillFortify();
@@ -457,6 +466,60 @@ describe("simple ICUHUB connector setup", () => {
     expect((screen.getByLabelText("Password") as HTMLInputElement).value).toBe("");
     expect(screen.queryByText(/Connection .* created/)).toBeNull();
     expect(api.startLink).not.toHaveBeenCalled();
+  });
+
+  it("reports rejected credentials, saves nothing, and retries without changing connection identity", async () => {
+    api.testIntegration
+      .mockResolvedValueOnce({
+        status: "failing",
+        saved: false,
+        connection: null,
+        vendorVersion: null,
+        reasons: ["vendor rejected credentials"],
+      })
+      .mockResolvedValueOnce({
+        status: "healthy",
+        saved: true,
+        connection: connection({ kind: "fortify_ssc", slug: "fortify-ssc", displayName: "Fortify SSC" }),
+        vendorVersion: null,
+        reasons: [],
+      });
+    renderWithClient();
+    await selectFortify();
+    fillFortify();
+    submitConnection();
+
+    expect((await screen.findByRole("alert")).textContent).toContain("vendor rejected credentials");
+    expect(screen.getByText(/Nothing was saved/)).toBeTruthy();
+    expect(api.startLink).not.toHaveBeenCalled();
+    expect(api.deleteConnection).not.toHaveBeenCalled();
+    expect((screen.getByLabelText("Password") as HTMLInputElement).value).toBe("");
+
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "corrected-secret" } });
+    submitConnection();
+    await waitFor(() => expect(api.testIntegration).toHaveBeenCalledTimes(2));
+    expect(api.testIntegration.mock.calls[0][0].slug).toBe("fortify-ssc");
+    expect(api.testIntegration.mock.calls[1][0].slug).toBe("fortify-ssc");
+    expect(api.testIntegration.mock.calls[1][0].secrets).toEqual({ password: "corrected-secret" });
+    await waitFor(() => expect(api.startLink).toHaveBeenCalledOnce());
+  });
+
+  it("reports degraded reachability as warnings instead of clean success", async () => {
+    api.testIntegration.mockResolvedValue({
+      status: "degraded",
+      saved: true,
+      connection: connection({ kind: "fortify_ssc", slug: "fortify-ssc", displayName: "Fortify SSC" }),
+      vendorVersion: null,
+      reasons: ["vendor unavailable"],
+    });
+    renderWithClient();
+    await selectFortify();
+    fillFortify();
+    submitConnection();
+
+    expect(await screen.findByText(/Integration connected with warnings\. vendor unavailable/)).toBeTruthy();
+    expect(screen.queryByText(/Integration test passed/)).toBeNull();
+    await waitFor(() => expect(api.startLink).toHaveBeenCalledOnce());
   });
 
   it("renders unknown required scalar settings with human labels and empty values", async () => {
@@ -480,8 +543,8 @@ describe("simple ICUHUB connector setup", () => {
     expect(screen.getByLabelText("Base URL")).toBeTruthy();
     expect(screen.getByLabelText("API token")).toBeTruthy();
     expect(screen.queryByText(/Simple setup is unavailable/)).toBeNull();
-    expect((screen.getByRole("button", { name: "Create personal connection" }) as HTMLButtonElement).disabled).toBe(true);
-    expect(api.createConnection).not.toHaveBeenCalled();
+    expect((screen.getByRole("button", { name: "Test integration" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(api.testIntegration).not.toHaveBeenCalled();
   });
 
   it("cancels setup without retaining connection values", async () => {
@@ -552,7 +615,7 @@ describe("simple ICUHUB connector setup", () => {
     ));
     expect(api.updateOperations.mock.calls[0][1]).not.toContain("delete_items");
     expect(await screen.findByText("Enabled 3 non-destructive capabilities.")).toBeTruthy();
-    expect(api.createConnection).not.toHaveBeenCalled();
+    expect(api.testIntegration).not.toHaveBeenCalled();
   });
 
   it("enables writes during capability adoption only when Fortify declares the setting", async () => {
@@ -574,7 +637,27 @@ describe("simple ICUHUB connector setup", () => {
     ));
   });
 
-  it("rotates a token with a simple human label and no saved-credential query", async () => {
+  it("lists saved credential names and ownership metadata without values or references", async () => {
+    api.listCredentials.mockResolvedValue([{
+      id: "credential-1",
+      name: "Primary Fortify token",
+      fieldName: "api_token",
+      connectionId: "c1",
+      connectionName: "Production Fortify",
+      connectionKind: "fortify_ssc",
+      createdAt: "2026-12-01T10:00:00Z",
+      rotatedAt: null,
+    }]);
+    renderWithClient();
+
+    expect(await screen.findByText("Primary Fortify token")).toBeTruthy();
+    expect(screen.getByText("Production Fortify · Fortify SSC")).toBeTruthy();
+    expect(screen.getByText("Added 01 Dec 2026, 10:00:00 UTC")).toBeTruthy();
+    expect(document.body.textContent).not.toContain("api_token");
+    expect(document.body.textContent).not.toContain("credential-1");
+  });
+
+  it("rotates a token with a simple human label and write-only value", async () => {
     useTokenConnector();
     api.listConnections.mockResolvedValue([connection()]);
     api.rotateSecret.mockResolvedValue(undefined);
@@ -583,13 +666,15 @@ describe("simple ICUHUB connector setup", () => {
 
     const rotation = await screen.findByLabelText("New API token value") as HTMLInputElement;
     expect(rotation.type).toBe("password");
+    await waitFor(() => expect(api.listCredentials).toHaveBeenCalled());
+    const credentialReads = api.listCredentials.mock.calls.length;
     fireEvent.change(rotation, { target: { value: "replacement-token" } });
     fireEvent.click(screen.getByRole("button", { name: "Rotate API token" }));
 
     await waitFor(() => expect(api.rotateSecret).toHaveBeenCalledWith("c1", "api_token", "replacement-token", expect.anything()));
     expect(rotation.value).toBe("");
     expect(await screen.findByText("Credential rotated. The value was not retained.")).toBeTruthy();
-    expect(api.listCredentials).not.toHaveBeenCalled();
+    await waitFor(() => expect(api.listCredentials.mock.calls.length).toBeGreaterThan(credentialReads));
   });
 
   it("resynchronizes the account after upstream grant revocation", async () => {

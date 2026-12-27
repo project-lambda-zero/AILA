@@ -1,8 +1,14 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, JSX, KeyboardEvent as ReactKeyboardEvent } from "react";
-import { Plus, X } from "lucide-react";
+import { MoreHorizontal, Plus, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import type { SessionTurnStatus } from "../../api/sessions";
 import { Field, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -20,6 +26,14 @@ export interface WorkstreamTabsProps {
   onRename?: (workstreamId: string, title: string) => void;
   ariaLabel?: string;
   newLabel?: string;
+}
+
+function workstreamViewTitle(workstream: Workstream): string {
+  return workstream.activeSurface === "page"
+    ? workstream.page?.title ?? workstream.title
+    : workstream.activeSurface === "specialist"
+      ? workstream.specialist?.title ?? workstream.title
+      : workstream.title;
 }
 
 /** Stock tabs retain roving focus, automatic selection, and Delete to close. */
@@ -138,11 +152,7 @@ export function WorkstreamTabs({
               <TabsList className="workstream-tabs__list bg-transparent p-0" aria-label={ariaLabel}>
                 {workstreams.map((workstream, index) => {
                   const active = workstream.id === activeWorkstreamId;
-                  const viewTitle = workstream.activeSurface === "page"
-                    ? workstream.page?.title ?? workstream.title
-                    : workstream.activeSurface === "specialist"
-                      ? workstream.specialist?.title ?? workstream.title
-                      : workstream.title;
+                  const viewTitle = workstreamViewTitle(workstream);
                   const hasActivity = Boolean(workstream.sessionId || workstream.bound);
                   const turnStatus = !active && workstream.sessionId
                     ? sessionTurnStatuses?.get(workstream.sessionId) ?? null
@@ -201,6 +211,41 @@ export function WorkstreamTabs({
                 })}
               </TabsList>
             </Tabs>
+          ) : null}
+          {workstreams.length > 0 ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={(
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Show all workstreams"
+                    title="Show all workstreams"
+                    className="workstream-tabs__overflow"
+                  />
+                )}
+              >
+                <MoreHorizontal aria-hidden="true" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-72">
+                {workstreams.map((workstream) => {
+                  const active = workstream.id === activeWorkstreamId;
+                  const title = workstreamViewTitle(workstream);
+                  return (
+                    <DropdownMenuItem
+                      key={workstream.id}
+                      aria-current={active ? "page" : undefined}
+                      className="gap-3"
+                      onClick={() => onSelect(workstream.id)}
+                    >
+                      <span className="min-w-0 flex-1 truncate" title={title}>{title}</span>
+                      {active ? <span className="text-muted-foreground text-xs">Current</span> : null}
+                    </DropdownMenuItem>
+                  );
+                })}
+              </DropdownMenuContent>
+            </DropdownMenu>
           ) : null}
           <Button
             type="button"

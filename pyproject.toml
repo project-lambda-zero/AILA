@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "aila"
-version = "0.6.172"
+version = "0.6.173"
 description = "Modular AI security platform with pluggable analysis modules."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -23,6 +23,7 @@ dependencies = [
   "pydantic==2.11.7",
   "PyJWT==2.15.1",  # GHSA-gvp8-978c-rx2q (options-dict mutation, 2.11.0-2.13.0) and the 2.14/2.15 HMAC/JWK advisories
   "sentence-transformers==5.7.0",  # local model loading bypassed trust_remote_code before 5.6.0
+  "transformers>=5.25.0,<6",  # CVE-2026-145808; compatible with sentence-transformers 5.7.0
 
   "asyncpg==0.31.0",
   "psycopg[binary]==3.3.3",
@@ -61,9 +62,8 @@ dependencies = [
   "urllib3>=2.7.0",     # PYSEC-2026-141/142 (HTTP transport)
   "requests>=2.33.0",   # CVE-2026-25645 (HTTP client)
   "idna>=3.15",         # CVE-2026-45409 (domain parsing)
-  "pillow>=12.2.0",     # 5 CVEs incl PYSEC-2026-165, CVE-2026-25990/40192/42309/42310/42311 (reportlab image)
+  "pillow @ https://github.com/python-pillow/Pillow/archive/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08.tar.gz#sha256=df52016021bf423b62e56a09d5feb303d3ff429c320df4b2dbe7dff6bff25e05",  # CVE-2026-137940 ImageMath fix; upstream 13.1.0.dev0 source
   "mako>=1.3.12",       # CVE-2026-44307 (alembic templating)
-  "gitpython>=3.1.50",  # GHSA-mv93-w799-cj2w (used transitively)
   "pygments>=2.20.0",   # CVE-2026-4539 (used by structlog / docs)
 ]
 
@@ -92,15 +92,16 @@ pdf-weasyprint = [
 server = [
   "gunicorn>=25.3.0",
 ]
-# External pentest engines are deliberately separate extras. Garak 0.17.1
-# requires openai<3 while PyRIT 1.2.0 requires openai>=3, so an aggregate
-# pentest extra would be unsatisfiable. The administrator installer creates
-# one isolated environment per engine from the same reviewed pins.
-pentest-garak = [
-  "garak==0.17.1",
-]
+# External pentest engines are deliberately separate. Garak 0.18.0 and PyRIT
+# 1.2.1 require disjoint OpenAI major versions, so an aggregate pentest extra
+# would be unsatisfiable. Garak also needs the reviewed local compatibility
+# build recorded in dependency_policy.json and therefore has no PyPI-resolvable
+# extra. The administrator installer creates one isolated environment per engine
+# from the same reviewed pins and performs complete dependency resolution.
 pentest-pyrit = [
-  "pyrit==1.2.0",
+  "pyrit==1.2.1",
+  "transformers==5.27.1",
+  "pillow @ https://github.com/python-pillow/Pillow/archive/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08.tar.gz#sha256=df52016021bf423b62e56a09d5feb303d3ff429c320df4b2dbe7dff6bff25e05",
 ]
 otel = [
   # ENHANCEMENT #160: OpenTelemetry GenAI-conventions span emission
@@ -134,7 +135,7 @@ training = [
   # These pins are minimum floors -- the trainer works with any newer
   # patch release, so the resolver can pick up security fixes.
   "torch>=2.4.0",
-  "transformers>=4.45.0",
+  "transformers>=5.25.0,<6",
   "trl>=0.11.0",
   "peft>=0.13.0",
   "datasets>=3.0.0",

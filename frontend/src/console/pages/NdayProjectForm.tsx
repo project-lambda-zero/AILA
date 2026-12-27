@@ -17,7 +17,7 @@ import {
   validateIcuHubRepository,
 } from "../../api/sourceIntake";
 import { useSystems } from "../../api/systems";
-import type { EntityBindingProps, WindowChromeProps } from "../contract";
+import type { EntityBindingProps, PageOpenerProps, WindowChromeProps } from "../contract";
 import { Panel } from "../ui";
 import { css } from "../css";
 import { ConsoleWindow } from "../window";
@@ -298,8 +298,8 @@ const STEPS: WizardStepDef[] = [
   { id: "review", title: "Review and start", purpose: "Check the complete project and target specifications before starting reproduction." },
 ];
 
-export default function NdayProjectForm(props: WindowChromeProps & EntityBindingProps): JSX.Element {
-  const { investigationId, onBack, onMinimize, isFullscreen, onToggleFullscreen, windowId, title: windowTitle, isFocused, onFocus } = props;
+export default function NdayProjectForm(props: WindowChromeProps & EntityBindingProps & Pick<PageOpenerProps, "onOpenPage">): JSX.Element {
+  const { investigationId, onBack, onMinimize, isFullscreen, onToggleFullscreen, windowId, title: windowTitle, isFocused, onFocus, onOpenPage } = props;
   const prefillCve = (investigationId ?? "").trim();
   const workspaces = useWorkspaces("vr");
   const systems = useSystems(1, 200);
@@ -330,7 +330,7 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
   const workspaceRows = workspaces.data ?? [];
   const cveRows = cves.data ?? [];
   const busy = createProject.isPending;
-  const noSystems = !systems.isLoading && systemRows.length === 0;
+  const noSystems = !systems.isLoading && !systems.isError && systemRows.length === 0;
   const noPocExecutor = pocSystemId === "";
 
   useEffect(() => {
@@ -407,7 +407,7 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
         </select>
         {workspaces.isLoading ? <span role="status" style={helpText}>Loading workspaces…</span> : null}
         {workspaces.isError ? <span role="alert" style={css("font-size:14px;color:var(--status-warn);")}>Could not load workspaces. <button type="button" onClick={() => void workspaces.refetch()} style={css("min-height:32px;border:0;background:transparent;color:inherit;font-size:14px;text-decoration:underline;cursor:pointer;")}>Retry workspaces</button></span> : null}
-        {!workspaces.isLoading && !workspaces.isError && workspaceRows.length === 0 ? <span style={helpText}>No workspaces exist. Create one from VR → Workspaces first.</span> : null}
+        {!workspaces.isLoading && !workspaces.isError && workspaceRows.length === 0 ? <span style={helpText}>No workspaces exist. Create one before starting a reproduction. {onOpenPage ? <button type="button" onClick={() => onOpenPage("vr", "workspaces", "vr · workspaces")} style={css("min-height:32px;border:0;background:transparent;color:inherit;font-size:14px;text-decoration:underline;cursor:pointer;")}>Create workspace</button> : null}</span> : null}
         <FieldError fieldId="nday-workspace" message={issueFor("nday-workspace")} />
       </div>
     </div>
@@ -558,7 +558,8 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
           <Panel title="N-day project created" status={<span style={css("font-size:14px;color:var(--status-ok);")}>VR_INVESTIGATE_HUB started</span>}>
             <WizardSummaryList title="Created project" items={[{ label: "ID", value: created.id }, { label: "Name", value: created.name }, { label: "Status", value: created.status }, { label: "CVE", value: created.cve_id ?? "None" }]} />
             {noPocExecutor ? <p style={css("font-size:14px;color:var(--status-warn);")}>No PoC executor host was bound. PoC runs fall back to the analysis workstation.</p> : null}
-            <button type="button" onClick={onBack} style={css("min-height:44px;margin-top:16px;padding:8px 16px;border:1px solid var(--border-soft);background:transparent;color:var(--text-primary);font-size:14px;cursor:pointer;")}>Close</button>
+            {onOpenPage ? <button type="button" onClick={() => onOpenPage("vr", "projects", created.name, created.id)} style={css("min-height:44px;margin-top:16px;padding:8px 16px;border:1px solid var(--accent);background:var(--accent);color:var(--text-on-accent);font-size:14px;cursor:pointer;")}>Open project</button> : null}
+            <button type="button" onClick={onBack} style={css("min-height:44px;margin-top:16px;margin-left:8px;padding:8px 16px;border:1px solid var(--border-soft);background:transparent;color:var(--text-primary);font-size:14px;cursor:pointer;")}>Close</button>
           </Panel>
         </main>
       ) : (

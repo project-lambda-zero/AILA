@@ -5,7 +5,7 @@
 import { Plus } from "lucide-react";
 import type { JSX, ReactNode } from "react";
 
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -35,12 +35,14 @@ export function KindCatalog({
   kinds,
   loading,
   error,
+  onRetry,
   selectedType,
   onPick,
 }: {
   kinds: ScheduledReportKind[];
   loading: boolean;
   error: string | null;
+  onRetry: () => void;
   selectedType: string;
   onPick: (reportType: string) => void;
 }): JSX.Element {
@@ -48,7 +50,12 @@ export function KindCatalog({
     return <span className="inline-flex items-center gap-2 text-[13px] text-muted-foreground" role="status"><Spinner aria-hidden="true" />loading report kinds…</span>;
   }
   if (error) {
-    return <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert>;
+    return (
+      <Alert variant="destructive">
+        <AlertDescription>{error}</AlertDescription>
+        <AlertAction><Button type="button" variant="outline" size="sm" onClick={onRetry}>Retry report kinds</Button></AlertAction>
+      </Alert>
+    );
   }
   return (
     <FieldGroup>

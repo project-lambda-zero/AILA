@@ -131,6 +131,7 @@ export interface IcuHubAccountCapabilities {
   localAuth: boolean;
   signup: boolean;
   recovery: boolean;
+  emailDelivery: boolean;
   enterpriseSsoUrl: string | null;
 }
 
@@ -158,7 +159,7 @@ export interface IcuHubConsentRequired {
   authorizationMode: IcuHubAuthorizationMode;
   connections: IcuHubConsentConnection[];
   consentToken: string;
-  csrfToken: string;
+  csrfToken: string | null;
   expiresAt: string;
 }
 
@@ -172,7 +173,7 @@ export interface IcuHubLoginForm {
 }
 
 export interface IcuHubAccountStatus {
-  status: "authenticated" | "verification_required" | "recovery_sent" | "verified" | "recovered";
+  status: "authenticated" | "account_created" | "verification_required" | "recovery_sent" | "verified" | "recovered";
   requestId: string;
 }
 
@@ -578,6 +579,7 @@ function parseCapabilities(value: unknown): IcuHubAccountCapabilities {
     localAuth: boolean(item.local_auth, "local authentication capability"),
     signup: boolean(item.signup, "signup capability"),
     recovery: boolean(item.recovery, "recovery capability"),
+    emailDelivery: boolean(item.email_delivery, "email delivery capability"),
     enterpriseSsoUrl: enterprise === null
       ? null
       : safeAccountUrl(text(enterprise, "enterprise single sign-on URL")).href,
@@ -620,7 +622,7 @@ function parseAuthorizationResponse(value: unknown): IcuHubAuthorizationResponse
       };
     }),
     consentToken: text(item.consent_token, "consent token"),
-    csrfToken: text(item.csrf_token, "consent CSRF token"),
+    csrfToken: item.csrf_token === null ? null : text(item.csrf_token, "consent CSRF token"),
     expiresAt: text(item.expires_at, "authorization expiry"),
   };
 }
@@ -696,7 +698,7 @@ export async function signUpIcuHub(
     password: input.password,
     form_csrf: input.formCsrf,
   });
-  return parseAccountStatus(value, ["verification_required"]);
+  return parseAccountStatus(value, ["account_created", "verification_required"]);
 }
 
 export async function resendIcuHubVerification(
@@ -755,7 +757,7 @@ export async function submitIcuHubConsent(
   input: {
     requestId: string;
     consentToken: string;
-    csrfToken: string;
+    csrfToken: string | null;
     decision: "approve" | "deny";
     connectionIds: string[];
   },
@@ -768,7 +770,7 @@ export async function submitIcuHubConsent(
     {
       request_id: input.requestId,
       consent_token: input.consentToken,
-      csrf_token: input.csrfToken,
+      ...(input.csrfToken === null ? {} : { csrf_token: input.csrfToken }),
       consent: input.decision,
       connection_id: input.connectionIds,
     },
@@ -961,17 +963,25 @@ export async function listCredentials(options: IcuHubRequestOptions = {}): Promi
   return value.map(parseCredential);
 }
 
-export async function createConnection(input: {
+export interface IcuHubIntegrationTestResult {
+  status: "healthy" | "degraded" | "failing" | "not_evaluated";
+  saved: boolean;
+  connection: IcuHubConnection | null;
+  vendorVersion: string | null;
+  reasons: string[];
+}
+
+export async function testIntegration(input: {
   kind: string;
   slug: string;
   displayName: string;
   config: Record<string, unknown>;
   secrets: Record<string, string>;
   allowedOperations: string[];
-}, options: IcuHubRequestOptions = {}): Promise<IcuHubConnection> {
-  const value = await directJson({
+}, options: IcuHubRequestOptions = {}): Promise<IcuHubIntegrationTestResult> {
+  const value = record(await directJson({
     method: "POST",
-    path: "/v1/connections",
+    path: "/v1/connections/test",
     scope: "connections:manage",
     body: {
       kind: input.kind,
@@ -982,8 +992,28 @@ export async function createConnection(input: {
       egress_class: "vendor_tenant",
       allowed_operations: input.allowedOperations,
     },
-  }, options);
-  return parseConnection(value);
+  }, options));
+  const status = text(value.status, "integration test status");
+  if (status !== "healthy" && status !== "degraded" && status !== "failing" && status !== "not_evaluated") {
+    throw new Error("Invalid ICUHUB integration test status");
+  }
+  const health = record(value.health);
+  if (text(health.status, "health status") !== status) throw new Error("Inconsistent ICUHUB integration test health");
+  const capabilities = record(health.capabilities);
+  const reasons = [...new Set(Object.values(capabilities).map((entry) => {
+    const capability = record(entry);
+    return optionalText(capability.reason);
+  }).filter((reason): reason is string => Boolean(reason)))].slice(0, 8);
+  const connection = value.connection === null ? null : parseConnection(value.connection);
+  const saved = boolean(value.saved, "integration test saved state");
+  if (saved !== (connection !== null)) throw new Error("Invalid ICUHUB integration test result");
+  return {
+    status,
+    saved,
+    connection,
+    vendorVersion: optionalText(health.vendor_version),
+    reasons,
+  };
 }
 
 export async function rotateConnectionSecret(

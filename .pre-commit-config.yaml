@@ -3,7 +3,7 @@ repos:
     rev: v2.7.3
     hooks:
       - id: pip-audit
-        args: ["--strict"]
+        args: ["--strict", "--vulnerability-service", "osv"]
   - repo: https://github.com/PyCQA/bandit
     rev: "1.8.3"
     hooks:

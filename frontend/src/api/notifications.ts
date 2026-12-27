@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiFetch } from "./client";
+import { asRecord, readNum } from "./parse";
 
 /** One `NotificationRecord` as returned by the `/notifications` router
  * (`api/schemas/endpoints.py:NotificationResponse`). The center is a pure
@@ -24,6 +25,41 @@ export interface UnreadNotifications {
   items: Notification[];
 }
 
+function isNotification(value: unknown): value is Notification {
+  const row = asRecord(value);
+  return row !== null
+    && typeof row.id === "string"
+    && typeof row.user_id === "string"
+    && typeof row.title === "string"
+    && typeof row.body === "string"
+    && typeof row.category === "string"
+    && (row.source_module === null || typeof row.source_module === "string")
+    && (row.source_entity_id === null || typeof row.source_entity_id === "string")
+    && typeof row.is_read === "boolean"
+    && typeof row.created_at === "string"
+    && (row.read_at === null || typeof row.read_at === "string");
+}
+
+/** Fail closed on a malformed feed. In particular, never turn an object or a
+ * malformed row into an empty list, which would falsely tell the operator that
+ * every notification has been cleared. */
+export function parseNotificationList(value: unknown): Notification[] {
+  if (!Array.isArray(value)) throw new Error("Malformed notifications response: expected an array.");
+  return value.map((row, index) => {
+    if (!isNotification(row)) throw new Error(`Malformed notifications response: invalid row ${index + 1}.`);
+    return row;
+  });
+}
+
+export function parseUnreadNotifications(value: unknown): UnreadNotifications {
+  const row = asRecord(value);
+  const count = row ? readNum(row, "unread_count") : null;
+  if (row === null || count === null || !Number.isInteger(count) || count < 0 || !Array.isArray(row.items)) {
+    throw new Error("Malformed unread notifications response.");
+  }
+  return { unread_count: count, items: parseNotificationList(row.items) };
+}
+
 /** Badge feed: unread count + the latest 10 unread rows. Polls on the shell's
  * cadence (no new SSE channel) so a freshly written budget/pricing alert shows
  * up within one cycle. Always live so the topbar badge stays current even when
@@ -31,7 +67,7 @@ export interface UnreadNotifications {
 export function useUnreadNotifications() {
   return useQuery({
     queryKey: ["notifications", "unread"],
-    queryFn: () => apiFetch<UnreadNotifications>("/notifications/unread"),
+    queryFn: async () => parseUnreadNotifications(await apiFetch<unknown>("/notifications/unread")),
     refetchInterval: 15_000,
     staleTime: 10_000,
   });
@@ -43,7 +79,7 @@ export function useNotifications(isRead: boolean | null, enabled: boolean) {
   const scope = isRead === null ? "" : `&is_read=${isRead}`;
   return useQuery({
     queryKey: ["notifications", "list", isRead],
-    queryFn: () => apiFetch<Notification[]>(`/notifications?limit=100${scope}`),
+    queryFn: async () => parseNotificationList(await apiFetch<unknown>(`/notifications?limit=100${scope}`)),
     enabled,
     refetchInterval: enabled ? 15_000 : false,
   });

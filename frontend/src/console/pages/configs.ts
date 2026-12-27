@@ -118,20 +118,26 @@ function humanizedCron(row: Record<string, unknown>): string | null {
 export const PAGE_CONFIGS = {
   // ---- VR (prefix /vr) --------------------------------------------------
   "vr:workspaces": {
-    title: "vr \u00b7 workspaces",
+    title: "vr · workspaces",
     endpoint: "/vr/workspaces",
+    blurb: "Workspaces keep targets, investigations, and evidence together. Theme records the research focus, such as browser engines or Linux kernel; it does not alter findings or verdicts.",
+    empty: "No workspaces yet. Select + new to create one and choose its research theme before adding targets.",
     columns: [c("name"), c("slug"), c("status"), c("target_count", "targets"), c("active_investigation_count", "active"), c("created_at", "created")],
     filters: [{ name: "name", label: "name", type: "text" }, { name: "status", label: "status", type: "select" }, { name: "created_at", label: "created", type: "date-range" }],
   },
   "vr:targets": {
     title: "vr \u00b7 targets",
     endpoint: "/vr/targets",
+    blurb: "Targets are the registered binaries, source trees, and captures that investigations analyze. Their workspace supplies ownership and evidence provenance.",
+    empty: "No targets yet. Select + new to upload or describe a target, then start an investigation from it.",
     columns: [c("display_name", "name"), c("kind"), c("status"), c("analysis_state", "analysis"), c("primary_language", "lang"), c("workspace_name", "workspace"), c("created_at", "created")],
     filters: [{ name: "display_name", label: "name", type: "text" }, { name: "status", label: "status", type: "select" }, { name: "created_at", label: "created", type: "date-range" }],
   },
   "vr:investigations": {
     title: "vr \u00b7 investigations",
     endpoint: "/vr/investigations",
+    blurb: "Start from a registered target. Verdict polarity reports the primary outcome: finding means evidence supports a vulnerability, no finding means the investigated claim was not supported, and inconclusive means evidence is insufficient.",
+    empty: "No investigations yet. Select + new, choose a target, and launch the first evidence-backed investigation.",
     // Server-side pagination + filters: /vr/investigations paginates by
     // offset/limit (meta.total) and accepts ?q=&status=&kind= (api_router
     // list_investigations). The filters below are marked server:true so they
@@ -293,6 +299,8 @@ export const PAGE_CONFIGS = {
   "vr:findings": {
     title: "vr \u00b7 findings",
     endpoint: "/vr/findings",
+    blurb: "Findings are persisted from investigation evidence and retain their project, target, and outcome provenance for triage and disclosure.",
+    empty: "No findings yet. Start an investigation from a registered target; evidence-backed vulnerability results will appear here.",
     // /vr/findings paginates by offset/limit with meta{total,offset,limit}
     // (api_router.py:1665+), so offset-mode pagination reads the true total.
     pagination: true,
@@ -443,6 +451,8 @@ export const PAGE_CONFIGS = {
   "vr:fuzz-proposals": {
     title: "vr \u00b7 fuzz proposals",
     endpoint: "/vr/fuzz/proposals",
+    blurb: "Investigation outcomes propose target-specific harnesses here. Accepting a proposal creates a campaign; rejecting it records a decision. Neither happens automatically.",
+    empty: "No fuzz proposals yet. Run an investigation against a target; eligible outcomes will appear here for review.",
     pagination: true,
     paginationParams: "offset",
     columns: [
@@ -471,6 +481,7 @@ export const PAGE_CONFIGS = {
   "malware:workspaces": {
     title: "malware \u00b7 workspaces",
     endpoint: "/malware/workspaces",
+    empty: "No workspaces yet -- create one, then register a target in it.",
     columns: [c("name"), c("slug"), c("status"), c("target_count", "targets"), c("active_investigation_count", "active"), c("created_at", "created")],
     filters: [{ name: "name", label: "name", type: "text" }, { name: "status", label: "status", type: "select" }, { name: "created_at", label: "created", type: "date-range" }],
   },
@@ -478,6 +489,7 @@ export const PAGE_CONFIGS = {
     title: "malware \u00b7 targets",
     endpoint: "/malware/targets",
     rowEndpoint: "/malware/targets/{id}",
+    empty: "No targets yet -- create one in an existing workspace.",
     pagination: true,
     paginationParams: "offset",
     columns: [c("display_name", "name"), c("kind"), c("primary_language", "lang"), c("status"), c("analysis_state", "analysis"), c("uploaded_filename", "file"), c("created_at", "created")],
@@ -500,13 +512,14 @@ export const PAGE_CONFIGS = {
     title: "malware \u00b7 projects",
     endpoint: "/malware/projects",
     blurb: "a project binds one target to an analysis workstation; delete archives it",
-    empty: "no projects yet -- create one from an existing target",
+    empty: "No projects yet -- create one from an existing target and registered workstation.",
     columns: [c("name"), c("status"), c("target_id", "target"), c("analysis_system_id", "workstation"), c("created_at", "created")],
     filters: [{ name: "name", label: "name", type: "text" }, { name: "status", label: "status", type: "select" }, { name: "created_at", label: "created", type: "date-range" }],
   },
   "malware:investigations": {
     title: "malware \u00b7 investigations",
     endpoint: "/malware/investigations",
+    empty: "No investigations yet -- create one from a target.",
     pagination: true,
     paginationParams: "offset",
     columns: [c("title"), c("kind"), c("status"), c("strategy_family", "strategy"), c("branch_count", "branches"), c("message_count", "turns"), c("outcome_count", "outcomes"), c("cost_actual_usd", "cost $")],
@@ -633,6 +646,7 @@ export const PAGE_CONFIGS = {
   "malware:playbooks": {
     title: "malware \u00b7 playbooks",
     endpoint: "/malware/playbooks",
+    empty: "No playbooks in this workspace -- create one from the registered RE tool catalog.",
     scopeFrom: { endpoint: "/malware/workspaces", param: "workspace_id", labelField: "name" },
     columns: [c("name"), c("description"), c("status"), c("run_count", "runs"), c("last_run_at", "last run"), c("created_at", "created")],
     filters: [{ name: "name", label: "name", type: "text" }, { name: "status", label: "status", type: "select" }, { name: "last_run_at", label: "last run", type: "date-range" }],
@@ -845,7 +859,7 @@ export const PAGE_CONFIGS = {
         label: "requeue failed",
         method: "POST",
         endpoint: "/tasks/requeue-failed",
-        confirm: "Requeue all failed tasks?",
+        confirm: "Requeue all tasks that failed within the last 24 hours? Only failed tasks in that window are eligible.",
       },
       {
         label: "drain",
