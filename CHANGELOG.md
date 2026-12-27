@@ -30,6 +30,26 @@ The archives are contiguous and ordered newest to oldest.
 
 ---
 
+## [0.6.173] - 2026-12-27 -- Operator workflows and dependency remediation
+
+### Added
+
+- Connector test-and-save, metadata-only pentest credentials, guided campaign creation, structured chat answers, and dedicated VR and admin history workflows are integrated with the current console architecture.
+- Application images install Garak, PyRIT, and Promptfoo and verify all three engines in the final image.
+
+### Changed
+
+- API clients reject malformed successful responses instead of rendering false empty states. Chat continuation, composer ownership, navigation geometry, Settings, and disclosure editing preserve operator input and explicit recovery states.
+- Vite 8.3.7, PyRIT 1.2.1, Transformers 5.27.1, and the upstream Pillow security commit replace vulnerable resolutions. Garak 0.18.0 uses a reviewed source compatibility build with normal dependency checks and isolated environment audits.
+
+### Removed
+
+- Unused Sonner, next-themes, and GitPython declarations and obsolete or conflicting pnpm overrides were removed. Security overrides that still block known advisories remain in place.
+
+### Upgrade notes
+
+- No additional database migration is required. Rebuild the application image and frontend, then restart backend and worker processes. The temporary Pillow source build requires the image's declared zlib build dependency until a fixed Pillow release is available.
+
 ## [0.6.172] - 2026-12-21 -- Restore ICUHUB settings availability
 
 ### Fixed
