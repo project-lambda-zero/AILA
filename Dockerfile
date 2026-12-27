@@ -58,6 +58,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libpq-dev \
         libffi-dev \
         zlib1g-dev \
+        libjpeg-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # ── Stage 3: install dependencies into venv ────────────────────────

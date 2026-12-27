@@ -26,7 +26,10 @@ jobs:
           cache-dependency-path: pyproject.toml
 
       - name: Install AILA + dev tools
-        run: pip install -e ".[dev]"
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libjpeg-dev zlib1g-dev
+          pip install -e ".[dev]"
 
       - name: Ruff
         run: python -m ruff check src/aila/
