@@ -132,7 +132,7 @@ security-scan: audit bandit
 	@echo "Security scan complete."
 
 audit:
-	pip-audit --strict --desc
+	pip-audit --strict --desc --vulnerability-service osv
 
 bandit:
 	bandit -r src/aila -q -ll
