@@ -40,7 +40,7 @@ The archives are contiguous and ordered newest to oldest.
 ### Changed
 
 - API clients reject malformed successful responses instead of rendering false empty states. Chat continuation, composer ownership, navigation geometry, Settings, and disclosure editing preserve operator input and explicit recovery states.
-- Vite 8.3.7, PyRIT 1.2.1, Transformers 5.27.1, and the upstream Pillow security commit replace vulnerable resolutions. Garak 0.18.0 uses a reviewed source compatibility build with normal dependency checks and isolated environment audits.
+- Vite 8.3.7, PyRIT 1.2.1, Transformers 5.27.1, and the upstream Pillow security commit replace vulnerable resolutions. Garak 0.18.0 uses a reviewed source compatibility build with normal dependency checks and isolated environment audits. Engine bootstrap pip and setuptools are pinned to fixed releases, and OSV audits include every installed package.
 
 ### Removed
 
