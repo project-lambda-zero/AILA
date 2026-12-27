@@ -1,7 +1,7 @@
 /* Resizable desktop rail geometry; compact navigation uses the stock Sheet. */
 .shell-rail.navigation-drawer {
-  position: absolute;
-  inset: 0 auto 0 0;
+  position: relative;
+  inset: auto;
   z-index: 30;
   flex: 0 0 var(--navigation-drawer-width);
   width: var(--navigation-drawer-width);
@@ -13,6 +13,11 @@
   border-right: 1px solid var(--border);
   box-shadow: none;
   transition: transform var(--dur-base) var(--ease-out), visibility 0s var(--dur-base);
+}
+
+.shell-rail.navigation-drawer:not(.is-open) {
+  position: absolute;
+  inset: 0 auto 0 0;
 }
 
 .shell-rail.navigation-drawer.is-open {

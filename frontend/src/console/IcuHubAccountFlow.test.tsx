@@ -54,6 +54,7 @@ const authenticationRequired: IcuHubAuthenticationRequired = {
     localAuth: true,
     signup: true,
     recovery: true,
+    emailDelivery: true,
     enterpriseSsoUrl: null,
   },
 };
@@ -200,6 +201,27 @@ describe("AILA-rendered ICUHUB account flow", () => {
     expect(window.sessionStorage.length).toBe(0);
   });
 
+  it("creates a usable account without claiming email delivery when SMTP is absent", async () => {
+    api.loginForm.mockResolvedValue({
+      ...loginForm,
+      capabilities: { ...loginForm.capabilities, emailDelivery: false, recovery: false },
+    });
+    api.signUp.mockResolvedValue({ status: "account_created", requestId });
+    await renderSignin();
+    expect(screen.queryByRole("button", { name: "Resend verification email" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Create an ICUHUB account" }));
+    fireEvent.change(screen.getByLabelText("Email"), { target: { value: "person@example.test" } });
+    fireEvent.change(screen.getByLabelText("Display name"), { target: { value: "Local Person" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "signup-password-15" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create account" }));
+
+    expect(await screen.findByRole("status")).toHaveProperty("textContent", "Account created. Sign in to continue.");
+    expect(screen.getByRole("heading", { name: "Sign in to authorize the connection" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Resend verification email" })).toBeNull();
+    expect(screen.queryByText(/verification steps has been sent/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeTruthy();
+  });
+
   it("requests recovery and renders password reset from the cleared fragment capability", async () => {
     const { onNavigate } = await renderSignin();
     fireEvent.click(screen.getByRole("button", { name: "Recover password" }));
@@ -261,8 +283,13 @@ describe("AILA-rendered ICUHUB account flow", () => {
     expect(onNavigate).not.toHaveBeenCalled();
 
     const approve = screen.getByRole("button", { name: "Approve authorization" }) as HTMLButtonElement;
-    expect(approve.disabled).toBe(true);
+    expect(approve.disabled).toBe(false);
+    expect(screen.getByRole("checkbox", { name: /Jira production/ }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("checkbox", { name: /GitLab development/ }).getAttribute("aria-checked")).toBe("true");
     fireEvent.click(screen.getByRole("checkbox", { name: /Jira production/ }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /GitLab development/ }));
+    expect(approve.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox", { name: /GitLab development/ }));
     expect(approve.disabled).toBe(false);
     fireEvent.click(approve);
     await waitFor(() => expect(onNavigate).toHaveBeenCalledWith(callbackUrl));
@@ -272,13 +299,43 @@ describe("AILA-rendered ICUHUB account flow", () => {
       consentToken: "consent-capability",
       csrfToken: "consent-csrf-capability",
       decision: "approve",
-      connectionIds: ["connection-1"],
+      connectionIds: ["connection-2"],
     }, expect.anything());
     expect(document.documentElement.innerHTML).not.toContain("email-capability");
     expect(document.documentElement.innerHTML).not.toContain("consent-capability");
     expect(document.documentElement.innerHTML).not.toContain("consent-csrf-capability");
     expect(window.localStorage.length).toBe(0);
     expect(window.sessionStorage.length).toBe(0);
+  });
+
+  it("preserves a null consent CSRF token when denying authorization", async () => {
+    api.getAuthorization.mockResolvedValue({ ...consentRequired, csrfToken: null });
+    api.submitConsent.mockResolvedValue({ status: "denied", redirectUri: callbackUrl });
+    const { onNavigate } = renderFlow();
+    expect(await screen.findByRole("heading", { name: "Authorize ICUHUB connections" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Deny authorization" }));
+
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith(callbackUrl));
+    expect(api.submitConsent).toHaveBeenCalledWith(authorizationUrl, expect.objectContaining({
+      csrfToken: null,
+      decision: "deny",
+      connectionIds: [],
+    }), expect.anything());
+  });
+
+  it("preselects every active full connection and submits exactly that initial grant", async () => {
+    api.getAuthorization.mockResolvedValue(consentRequired);
+    const { onNavigate } = renderFlow();
+    expect(await screen.findByRole("heading", { name: "Authorize ICUHUB connections" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve authorization" }));
+
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith(callbackUrl));
+    expect(api.submitConsent).toHaveBeenCalledWith(authorizationUrl, expect.objectContaining({
+      decision: "approve",
+      connectionIds: ["connection-1", "connection-2"],
+    }), expect.anything());
   });
 
   it("approves an empty full grant so a first connection can be created", async () => {

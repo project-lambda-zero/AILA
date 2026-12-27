@@ -19,12 +19,13 @@ import {
   IcuHubDirectError,
   captureIcuHubIdentity,
   checkConnectionHealth,
-  createConnection,
+  testIntegration,
   deleteConnection,
   fetchIcuHubAccount,
   getPublicConnectorManifest,
   isIcuHubIdentityCurrent,
   listConnections,
+  listCredentials,
   listPublicConnectors,
   resyncIcuHubAccount,
   revokeIcuHubAccount,
@@ -52,6 +53,7 @@ import IcuHubSimpleConnectionForm, {
 import type { SimpleConnectionDraft } from "./IcuHubSimpleConnectionForm";
 import IcuHubAccountFlow, { consumeIcuHubEmailCapability } from "./IcuHubAccountFlow";
 import type { IcuHubEmailCapability } from "./IcuHubAccountFlow";
+import { formatTimestamp } from "./pages/badges";
 
 export function icuHubKeys(
   userId: string,
@@ -66,12 +68,13 @@ export function icuHubKeys(
     manifestRoot: [...root, "manifest"] as const,
     manifest: (kind: string) => [...root, "manifest", kind] as const,
     connections: [...root, "connections"] as const,
+    credentials: [...root, "credentials"] as const,
   };
 }
 
 type Operation =
   | { kind: "idle" }
-  | { kind: "linking" | "revoking" | "resyncing" | "creating" | "awaiting_oauth" }
+  | { kind: "linking" | "revoking" | "resyncing" | "testing" | "awaiting_oauth" }
   | { kind: "validating" | "rotating" | "pausing" | "resuming" | "updating" | "deleting"; connectionId: string };
 
 function operationMessage(error: unknown): string {
@@ -177,6 +180,12 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   const connectionsQuery = useQuery({
     queryKey: keys.connections,
     queryFn: ({ signal }) => listConnections({ identity, signal }),
+    enabled: active,
+    retry: false,
+  });
+  const credentialsQuery = useQuery({
+    queryKey: keys.credentials,
+    queryFn: ({ signal }) => listCredentials({ identity, signal }),
     enabled: active,
     retry: false,
   });
@@ -404,6 +413,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: keys.connectors }),
           queryClient.invalidateQueries({ queryKey: keys.connections }),
+          queryClient.invalidateQueries({ queryKey: keys.credentials }),
             queryClient.invalidateQueries({ queryKey: keys.manifestRoot }),
           resetIcuHubSourceIntake(queryClient),
         ]);
@@ -443,12 +453,12 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
     const { options, release } = operationOptions();
     clearSecrets();
     clearDraftSecrets();
-    setOperation({ kind: "creating" });
+    setOperation({ kind: "testing" });
     setError("");
-    setNotice("Creating personal connection…");
+    setNotice("Testing integration…");
     let created: IcuHubConnection | null = null;
     try {
-      const newConnection = await createConnection({
+      const result = await testIntegration({
         kind: manifest.kind,
         slug,
         displayName,
@@ -456,16 +466,30 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         secrets,
         allowedOperations,
       }, options);
-      created = newConnection;
       if (!isIcuHubIdentityCurrent(identity)) return;
       clearSecrets();
       clearDraftSecrets();
+      if (!result.saved || !result.connection) {
+        const detail = result.reasons.length ? ` ${result.reasons.join(" ")}` : "";
+        setNotice("");
+        setError(`Integration test failed.${detail} Nothing was saved; correct the fields and try again.`);
+        return;
+      }
+      const newConnection = result.connection;
+      created = newConnection;
+      setHealth((current) => ({
+        ...current,
+        [newConnection.id]: { status: result.status, vendorVersion: result.vendorVersion },
+      }));
       setSelectedConnectionId(newConnection.id);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: keys.connections }),
+        queryClient.invalidateQueries({ queryKey: keys.credentials }),
         resetIcuHubSourceIntake(queryClient),
       ]);
-      setNotice(`Connection ${newConnection.displayName} created. Select it in the ICUHUB authorization panel; health checks are available after authorization.`);
+      const outcome = result.status === "healthy" ? "Integration test passed" : "Integration connected with warnings";
+      const detail = result.reasons.length ? ` ${result.reasons.join(" ")}` : "";
+      setNotice(`${outcome}.${detail} Connection ${newConnection.displayName} was saved securely. Select it in the authorization panel.`);
       setDrafts((current) => ({
         ...current,
         [manifest.kind]: createSimpleConnectionDraft(manifest),
@@ -484,7 +508,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
       if (!created) {
         await directFailure(cause, options);
       } else if (isIcuHubIdentityCurrent(identity)) {
-        setError(`Connection ${created.displayName} was created, but authorization could not be started. ${operationMessage(cause)}`);
+        setError(`Integration ${created.displayName} was tested and saved, but authorization could not be started. ${operationMessage(cause)}`);
       }
     } finally {
       release();
@@ -509,6 +533,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
       if (!isIcuHubIdentityCurrent(identity)) return;
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: keys.connections }),
+        queryClient.invalidateQueries({ queryKey: keys.credentials }),
         resetIcuHubSourceIntake(queryClient),
       ]);
       setNotice("Credential rotated. The value was not retained.");
@@ -563,6 +588,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         queryClient.invalidateQueries({ queryKey: keys.connections }),
         resetIcuHubSourceIntake(queryClient),
       ]);
+      if (kind === "deleting") await queryClient.invalidateQueries({ queryKey: keys.credentials });
     } catch (cause) {
       await directFailure(cause, options);
     } finally {
@@ -757,6 +783,27 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
               );
             })}
           </section>
+
+          <section className="grid gap-3" aria-label="Saved credentials">
+            <div>
+              <h3 className="text-base font-medium">Saved credentials</h3>
+              <p className="text-sm text-muted-foreground">Values are encrypted and write-only. Rotate a value from its connection above; no stored secret is displayed.</p>
+            </div>
+            {credentialsQuery.isLoading ? <Alert role="status"><AlertDescription>Loading saved credentials…</AlertDescription></Alert> : null}
+            {credentialsQuery.isError ? <Alert variant="destructive"><AlertDescription>Saved credential metadata could not be loaded.</AlertDescription></Alert> : null}
+            {credentialsQuery.data?.length === 0 ? <p className="text-sm text-muted-foreground">No saved credentials are selected by this grant.</p> : null}
+            <ul className="grid gap-2" aria-label="Saved credential metadata">
+              {credentialsQuery.data?.map((credential) => (
+                <li className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border p-3 text-sm" key={credential.id}>
+                  <div className="grid gap-0.5">
+                    <strong>{credential.name}</strong>
+                    <span className="text-muted-foreground">{credential.connectionName} · {productDisplayName(credential.connectionKind, null)}</span>
+                  </div>
+                  <span className="text-muted-foreground">{credential.rotatedAt ? `Rotated ${formatTimestamp(credential.rotatedAt)}` : `Added ${formatTimestamp(credential.createdAt)}`}</span>
+                </li>
+              ))}
+            </ul>
+          </section>
         </>
       ) : null}
 
@@ -825,7 +872,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
                 ) : null}
                 <div className="flex flex-wrap gap-2">
                   <Button type="submit" disabled={!active || busy || !draft || Boolean(simpleSetup.error) || connectionIssues.length > 0}>
-                    {operation.kind === "creating" ? "Creating connection…" : "Create personal connection"}
+                    {operation.kind === "testing" ? "Testing integration…" : "Test integration"}
                   </Button>
                   <Button type="button" variant="outline" disabled={busy} onClick={cancelCreation}>Cancel</Button>
                 </div>

@@ -52,11 +52,12 @@ describe("VR targets list request states", () => {
     expect(alert?.textContent).toContain("Could not load vr · targets.");
     expect(alert?.textContent).toContain("targets offline");
     expect(alert?.textContent).not.toContain('{"detail"');
-    expect(screen.queryByText("No records.")).toBeNull();
+    const emptyGuidance = PAGE_CONFIGS["vr:targets"].empty ?? "No records.";
+    expect(screen.queryByText(emptyGuidance)).toBeNull();
 
     fail = false;
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("No records.")).toBeTruthy();
+    expect(await screen.findByText(emptyGuidance)).toBeTruthy();
     expect(screen.queryByText("Could not load vr · targets.")).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });

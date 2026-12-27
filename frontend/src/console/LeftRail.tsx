@@ -20,6 +20,7 @@ import type { LeftRailProps } from "./contract";
 import { shortCaseId } from "./ids";
 import { ADMIN_CATS, GOD_TIER_ADMIN_ITEMS, MODULES, moduleLabel } from "./nav";
 import { selectRailRows } from "./railRows";
+import type { Workstream } from "./workstreams/model";
 
 const GOD_TIER_ONLY: Record<string, true> = Object.fromEntries(GOD_TIER_ADMIN_ITEMS.map((label) => [label, true]));
 const PIN_STORAGE_PREFIX = "aila.navigation.pins.v1";
@@ -53,7 +54,13 @@ function toneForStatus(status: string | undefined | null): string {
   return "tone-muted";
 }
 
-export default function LeftRail(props: LeftRailProps): ReactElement {
+export type LeftRailComponentProps = LeftRailProps & {
+  workstreams: Workstream[];
+  activeWorkstreamId: string | null;
+  onRestorePage: (workstreamId: string) => void;
+};
+
+export default function LeftRail(props: LeftRailComponentProps): ReactElement {
   // God-tier entries (reconcile, cross-team heatmap) are hidden from
   // team-scoped admins; the backend refuses them anyway (TEAM-06).
   const godTier = useAuth((s) => s.user?.role === "admin" && !s.user?.team_id);
@@ -71,9 +78,22 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
     onOpenIntake,
     onOpenSettings,
     onOpenPage,
+    workstreams,
+    activeWorkstreamId,
+    onRestorePage,
   } = props;
 
   const activeModule = MODULES.find((m) => m.id === moduleId) ?? MODULES[0];
+  const hasActiveModulePage = activeModule.pages.some((page) => {
+    const section = page.href ? page.href.split("#")[1] ?? page.id : page.id;
+    return activeRegistryKey === `${activeModule.id}:${section.split(":")[0] ?? section}`;
+  });
+  const pagesExpanded = pagesOpen || hasActiveModulePage;
+  const activeAdminCategory = ADMIN_CATS.find((group) => group.items
+    .filter((label) => godTier || !GOD_TIER_ONLY[label])
+    .some((label) => activeRegistryKey === `admin:${label.replace(/\s+/g, "-")}`))?.cat ?? null;
+  const adminExpanded = adminOpen || activeAdminCategory !== null;
+  const livePages = workstreams.filter((workstream) => workstream.page !== null);
   // Every hook runs unconditionally so hook order is stable across module
   // switches; a per-module `source` selection below picks which one drives
   // the rail. The vulnerability and pentest modules have no per-case list endpoint --
@@ -120,6 +140,11 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
   const [adminCatOpen, setAdminCatOpen] = useState<Record<string, boolean>>({});
   const adminScrollRef = useRef<HTMLDivElement>(null);
   const [adminOverflow, setAdminOverflow] = useState(false);
+  const [openPagesOpen, setOpenPagesOpen] = useState(true);
+  const railRef = useRef<HTMLElement>(null);
+  const openPagesExpanded = openPagesOpen || livePages.some((workstream) =>
+    workstream.id === activeWorkstreamId && workstream.activeSurface === "page",
+  );
 
   const rows: RailRow[] = useMemo(() => {
     // The rail is a live worklist, not a full catalogue: live work plus
@@ -146,7 +171,7 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
   };
 
   useEffect(() => {
-    if (!adminOpen) {
+    if (!adminExpanded) {
       setAdminOverflow(false);
       return;
     }
@@ -164,10 +189,25 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
       observer?.disconnect();
       window.removeEventListener("resize", update);
     };
-  }, [adminOpen, adminCatOpen, godTier]);
+  }, [adminExpanded, adminCatOpen, godTier]);
+
+  useEffect(() => {
+    const rail = railRef.current;
+    if (!rail) return;
+    const activeEntry =
+      rail.querySelector<HTMLElement>('[data-rail-active-entry="open-page"]')
+      ?? rail.querySelector<HTMLElement>('[data-rail-active-entry="page"]')
+      ?? rail.querySelector<HTMLElement>('[data-rail-active-entry="admin-page"]')
+      ?? rail.querySelector<HTMLElement>('[data-rail-active-entry="binding"]')
+      ?? rail.querySelector<HTMLElement>('[data-rail-active-entry="module"]');
+    if (typeof activeEntry?.scrollIntoView === "function") {
+      activeEntry.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, [activeRegistryKey, activeWorkstreamId, adminCatOpen, adminExpanded, moduleId, openPagesOpen, pagesExpanded, bound?.id, rows]);
 
   return (
     <nav
+      ref={railRef}
       className="flex h-full min-h-0 w-full flex-1 flex-col overflow-y-auto bg-background text-foreground"
       aria-label="Workspace navigation"
     >
@@ -183,6 +223,7 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
               key={module.id}
               type="button"
               variant="ghost"
+              data-rail-active-entry={active ? "module" : undefined}
               className={`h-9 w-full justify-start rounded-none border-l-[3px] px-3 font-mono text-[13px] font-normal ${active ? "border-l-primary bg-accent text-accent-foreground" : "border-l-transparent text-muted-foreground"}`}
               aria-current={active ? "page" : undefined}
               title={module.label}
@@ -194,10 +235,52 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
         })}
       </div>
 
+      {livePages.length > 0 ? (
+        <section className="shrink-0 border-t border-border" aria-label="Open pages switcher">
+          <Accordion
+            value={openPagesExpanded ? ["open-pages"] : []}
+            onValueChange={(value) => setOpenPagesOpen(value.includes("open-pages"))}
+          >
+            <AccordionItem value="open-pages" className="border-0">
+              <AccordionTrigger className="h-9 min-h-9 px-3 py-2 font-mono text-xs font-normal uppercase text-muted-foreground hover:no-underline">
+                Open pages
+              </AccordionTrigger>
+              <AccordionContent className="overflow-visible px-2 pb-2">
+                <ul className="grid gap-1" aria-label="Open pages">
+                  {livePages.map((workstream) => {
+                    const page = workstream.page;
+                    if (!page) return null;
+                    const active = workstream.id === activeWorkstreamId && workstream.activeSurface === "page";
+                    const context = `${moduleLabel(workstream.moduleId)} / ${workstream.title} / ${page.title}`;
+                    return (
+                      <li key={workstream.id} className="min-w-0">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          data-rail-active-entry={active ? "open-page" : undefined}
+                          className={`h-auto min-h-12 w-full min-w-0 flex-col items-start justify-center gap-0.5 whitespace-normal rounded-md px-2 py-1.5 text-left font-mono text-[13px] font-normal ${active ? "bg-accent text-accent-foreground" : "text-muted-foreground"}`}
+                          aria-label={context}
+                          aria-current={active ? "page" : undefined}
+                          title={context}
+                          onClick={() => onRestorePage(workstream.id)}
+                        >
+                          <span className="break-words text-xs text-muted-foreground">{moduleLabel(workstream.moduleId)} · {workstream.title}</span>
+                          <span className="min-w-0 break-words [overflow-wrap:anywhere]">{page.title}</span>
+                        </Button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </AccordionContent>
+            </AccordionItem>
+          </Accordion>
+        </section>
+      ) : null}
+
       {activeModule.pages.length > 0 ? (
         <section className="max-h-[230px] border-t border-border" aria-label="Module pages">
           <Accordion
-            value={pagesOpen ? ["pages"] : []}
+            value={pagesExpanded ? ["pages"] : []}
             onValueChange={(value) => {
               if (value.includes("pages") !== pagesOpen) onTogglePages();
             }}
@@ -223,6 +306,7 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
                       <Button
                         type="button"
                         variant="ghost"
+                        data-rail-active-entry={active ? "page" : undefined}
                         className={`h-8 w-full justify-start rounded-md px-2 font-mono text-[13px] font-normal ${active ? "bg-accent text-accent-foreground" : "text-muted-foreground"}`}
                         aria-current={active ? "page" : undefined}
                         onClick={() => onOpenPage(activeModule.id, section, page.label)}
@@ -273,6 +357,7 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
                 <Button
                   type="button"
                   variant="ghost"
+                  data-rail-active-entry={isActive ? "binding" : undefined}
                   className="h-auto min-h-14 min-w-0 flex-col items-stretch justify-start gap-0 whitespace-normal rounded-md px-2 py-1.5 text-left"
                   aria-pressed={isActive}
                   aria-label={`${isActive ? "Unbind" : "Bind and open"} ${inv.title} (${caseId})`}
@@ -327,7 +412,7 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
 
       <div className="flex max-h-[250px] shrink-0 flex-col border-t border-border bg-background">
         <Accordion
-          value={adminOpen ? ["admin"] : []}
+          value={adminExpanded ? ["admin"] : []}
           onValueChange={(value) => {
             if (value.includes("admin") !== adminOpen) toggleAdmin();
           }}
@@ -353,7 +438,7 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
               >
               <Accordion
                 multiple
-                value={ADMIN_CATS.filter((group) => adminCatOpen[group.cat]).map((group) => group.cat)}
+                value={ADMIN_CATS.filter((group) => adminCatOpen[group.cat] || group.cat === activeAdminCategory).map((group) => group.cat)}
                 onValueChange={(value: string[]) => {
                   setAdminCatOpen(Object.fromEntries(ADMIN_CATS.map((group) => [group.cat, value.includes(group.cat)])));
                 }}
@@ -374,6 +459,7 @@ export default function LeftRail(props: LeftRailProps): ReactElement {
                               key={`${group.cat}:${label}`}
                               type="button"
                               variant="ghost"
+                              data-rail-active-entry={active ? "admin-page" : undefined}
                               className={`h-8 w-full justify-start rounded-md px-2 font-mono text-[13px] font-normal ${active ? "bg-accent text-accent-foreground" : "text-muted-foreground"}`}
                               aria-current={active ? "page" : undefined}
                               onClick={() => onOpenPage("admin", pageId, label)}

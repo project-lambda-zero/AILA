@@ -2,6 +2,7 @@ import { lazy, Suspense } from "react";
 import type { JSX } from "react";
 
 import type { ModulePageProps } from "../contract";
+import { GOD_TIER_ADMIN_ITEMS } from "../nav";
 import { Spinner } from "@/components/ui/spinner";
 import type { ConfiguredPageKey } from "./ConfiguredDataPage";
 const ConfiguredDataPage = lazy(() => import("./ConfiguredDataPage"));
@@ -23,6 +24,9 @@ const MalwareXRayPage = lazy(() => import("./MalwareXRayPage"));
 const MalwareHealthPanel = lazy(() => import("./MalwareHealthPanel"));
 const PlatformHealthStatus = lazy(() => import("./PlatformHealthStatus"));
 const UploadForm = lazy(() => import("./UploadForm"));
+const VRProjectsPage = lazy(() => import("./VRProjectsPage"));
+const VRDisclosuresPage = lazy(() => import("./VRDisclosuresPage"));
+const VRFuzzCampaignsPage = lazy(() => import("./VRFuzzCampaignsPage"));
 const NdayProjectForm = lazy(() => import("./NdayProjectForm"));
 const CveReproduceDetail = lazy(() => import("./NdayProjectForm").then((m) => ({ default: m.CveReproduceDetail })));
 const VrPatternsPage = lazy(() => import("./VrPatternsPage"));
@@ -48,12 +52,13 @@ const AutomationActionDetail = lazy(() => import("./automation/AutomationActionD
 const AutomationScheduleDetail = lazy(() => import("./automation/AutomationScheduleDetail").then((m) => ({ default: m.AutomationScheduleDetail })));
 const ScheduledReportWizard = lazy(() => import("./ScheduledReportWizard"));
 const ScheduledReportDetail = lazy(() => import("./scheduledReport/ScheduledReportDetail").then((m) => ({ default: m.ScheduledReportDetail })));
+const TaskQueuePage = lazy(() => import("./admin/TaskQueuePage"));
+const FindingWorkflowDetail = lazy(() => import("./FindingWorkflowDetail").then((m) => ({ default: m.FindingWorkflowDetail })));
 const McpInstanceToolsDetail = lazy(() => import("./McpInstanceToolsDetail").then((m) => ({ default: m.McpInstanceToolsDetail })));
 const WorkflowTransitionsDetail = lazy(() => import("./WorkflowTransitionsDetail").then((m) => ({ default: m.WorkflowTransitionsDetail })));
 const TeamCrossDetail = lazy(() => import("./TeamCrossDetail").then((m) => ({ default: m.TeamCrossDetail })));
 const WorkspaceTargets = lazy(() => import("./WorkspaceTargets"));
 const VRTargetDetail = lazy(() => import("./VRTargetDetail"));
-const FuzzCampaignDetail = lazy(() => import("./FuzzCampaignDetail"));
 const MalwareTargetDetail = lazy(() => import("./MalwareTargetDetail"));
 const LifecyclePage = lazy(() => import("./admin/LifecyclePage"));
 const EvalBenchmarksPage = lazy(() => import("./admin/EvalBenchmarksPage"));
@@ -63,6 +68,13 @@ const ReconcilePage = lazy(() => import("./admin/ReconcilePage"));
 const AuditSealsPage = lazy(() => import("./admin/AuditSealsPage"));
 const GlobalSearchPage = lazy(() => import("./admin/GlobalSearchPage"));
 const CrossTeamHeatmapPage = lazy(() => import("./admin/CrossTeamHeatmapPage"));
+const PatchAttemptsPage = lazy(() => import("./admin/PatchAttemptsPage"));
+const RetrievalEvaluationPage = lazy(() => import("./admin/RetrievalEvaluationPage"));
+const JournalReplayPage = lazy(() => import("./admin/JournalReplayPage"));
+const GodTierAdminGate = lazy(() => import("./admin/kit").then((m) => ({ default: m.GodTierAdminGate })));
+const GOD_TIER_PAGE_KEYS: ReadonlySet<string> = new Set(
+  GOD_TIER_ADMIN_ITEMS.map((item) => `admin:${item.replaceAll(" ", "-")}`),
+);
 
 /** Shared lazy fallback: the console's standard centered loading note
  * (matches the DataPage empty/loading note style). */
@@ -92,6 +104,11 @@ const BESPOKE = {
   // The n-day CVE reproduction surface: opened from the CVE registry ("+ new"
   // for a blank start, or a row's "reproduce" button prefilled with its cve).
   "vr:new-project": { title: "vr \u00b7 new n-day project", render: (p) => <NdayProjectForm {...p} /> },
+  "vr:projects": { title: "vr \u00b7 projects", render: (p) => <VRProjectsPage {...p} /> },
+  "vr:disclosures": {
+    title: configuredPageTitle("vr:disclosures"),
+    render: (p) => <VRDisclosuresPage {...p} />,
+  },
   // CVE registry is the single CVE/reproduction surface: "+ new" opens a blank
   // reproduction, and a row's detail body carries a "reproduce" control that
   // opens the create flow prefilled with that cve_id.
@@ -158,6 +175,9 @@ const BESPOKE = {
   "admin:audit-seals": { title: "admin \u00b7 audit seals", render: (p) => <AuditSealsPage {...p} /> },
   "admin:global-search": { title: "admin \u00b7 global search", render: (p) => <GlobalSearchPage {...p} /> },
   "admin:cross-team-heatmap": { title: "admin \u00b7 cross-team heatmap", render: (p) => <CrossTeamHeatmapPage {...p} /> },
+  "admin:patch-attempts": { title: "admin \u00b7 patch attempts", render: (p) => <PatchAttemptsPage {...p} /> },
+  "admin:retrieval-evaluation": { title: "admin \u00b7 retrieval evaluation", render: (p) => <RetrievalEvaluationPage {...p} /> },
+  "admin:journal-replay": { title: "admin \u00b7 journal replay", render: (p) => <JournalReplayPage {...p} /> },
   // Platform-owned SSH host registry (system-registry-platform.md req 11):
   // the only systems surface, re-homed off the vulnerability module.
   "admin:systems": { title: "admin \u00b7 systems", render: (p) => <SystemsRegistryPage {...p} /> },
@@ -268,6 +288,10 @@ const BESPOKE = {
       />
     ),
   },
+  "admin:task-queue": {
+    title: configuredPageTitle("admin:task-queue"),
+    render: (p) => <TaskQueuePage {...p} />,
+  },
   // Teams cross-view: a god-tier cross-tenant table (columns + text/count
   // filters from configs.ts) plus a bespoke detail body that drills a row into
   // that team's detail + member roster via GET /admin/teams/{team_id}, so the
@@ -316,26 +340,33 @@ const BESPOKE = {
           <VRTargetDetail
             row={row}
             onOpenXray={(inv, section?: string) => p.onOpenPage?.("vr", `xray:${section ?? "overview"}`, "x-ray", inv.id)}
+            onNewInvestigation={p.onOpenIntake ? () => p.onOpenIntake?.({ moduleId: "vr", targetId: String(row.id ?? "") }) : undefined}
           />
         )}
       />
     ),
   },
-  // Fuzz campaigns own the merged detail: proposals for the campaign's target
-  // + crashes for the campaign itself, in one collapsible drill-down.
   "vr:fuzz-campaigns": {
     title: configuredPageTitle("vr:fuzz-campaigns"),
+    render: (p) => <VRFuzzCampaignsPage {...p} />,
+  },
+  "vr:findings": {
+    title: configuredPageTitle("vr:findings"),
     render: (p) => (
       <ConfiguredDataPage
-        configKey="vr:fuzz-campaigns"
+        configKey="vr:findings"
         {...p}
-        detailBody={(row) => (
-          <FuzzCampaignDetail
-            campaignId={String(row.id ?? "")}
-            targetId={String(row.target_id ?? "")}
-            campaignStatus={String(row.status ?? "")}
-          />
-        )}
+        detailBody={(row) => <FindingWorkflowDetail row={row} />}
+      />
+    ),
+  },
+  "malware:findings": {
+    title: configuredPageTitle("malware:findings"),
+    render: (p) => (
+      <ConfiguredDataPage
+        configKey="malware:findings"
+        {...p}
+        detailBody={(row) => <FindingWorkflowDetail row={row} />}
       />
     ),
   },
@@ -347,6 +378,7 @@ const BESPOKE = {
       <ConfiguredDataPage
         configKey="vr:investigations"
         {...p}
+        onNewClick={p.onOpenIntake ? () => p.onOpenIntake?.({ moduleId: "vr" }) : undefined}
         onRowActivate={(row) => p.onOpenPage?.("vr", "xray", "x-ray", String(row.id ?? ""))}
       />
     ),
@@ -393,7 +425,7 @@ const BESPOKE = {
 } satisfies Record<string, PageEntry>;
 
 const DATA_PAGE_KEYS = [
-  "vr:workspaces", "vr:targets", "vr:investigations", "vr:patterns", "vr:findings", "vr:disclosures", "vr:fuzz-campaigns", "vr:fuzz-proposals",
+  "vr:workspaces", "vr:targets", "vr:investigations", "vr:patterns", "vr:findings", "vr:fuzz-campaigns", "vr:fuzz-proposals",
   "malware:workspaces", "malware:targets", "malware:projects", "malware:investigations", "malware:observations",
   "malware:patterns", "malware:findings", "malware:families", "malware:playbooks", "forensics:projects",
   "admin:users", "admin:teams", "admin:api-keys", "admin:oidc-providers", "admin:task-queue", "admin:dead-letter",
@@ -414,14 +446,18 @@ const DATA: Record<string, PageEntry> = Object.fromEntries(
   ]),
 );
 
-/** One Suspense boundary per rendered page: bespoke pages and their lazy
- * detail bodies share the single fallback. */
-function suspenseEntry(entry: PageEntry): PageEntry {
+/** One Suspense boundary per rendered page. Restricted admin routes use the
+ * same policy as navigation, without mounting their queries or controls. */
+function registryEntry(key: string, entry: PageEntry): PageEntry {
   return {
     title: entry.title,
     render: (p: ModulePageProps) => (
       <Suspense fallback={<PageLoading />}>
-        {entry.render(p)}
+        {GOD_TIER_PAGE_KEYS.has(key) ? (
+          <GodTierAdminGate page={p}>{entry.render(p)}</GodTierAdminGate>
+        ) : (
+          entry.render(p)
+        )}
       </Suspense>
     ),
   };
@@ -430,7 +466,7 @@ function suspenseEntry(entry: PageEntry): PageEntry {
 export const PAGE_REGISTRY: Record<string, PageEntry> = Object.fromEntries(
   [...Object.entries(DATA), ...Object.entries(BESPOKE)].map(([key, entry]): [string, PageEntry] => [
     key,
-    suspenseEntry(entry),
+    registryEntry(key, entry),
   ]),
 );
 

@@ -21,7 +21,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { UseMutationResult, UseQueryResult } from "@tanstack/react-query";
 
 import { apiFetch } from "./client";
-import { asRecord, readStr } from "./parse";
+import { asRecord, expectRecord, expectRecordArray, expectStringArray, readStr } from "./parse";
 
 /** Subset of the backend `ConfigEntryResponse` the editor reads. */
 export interface PersonaRoutingConfig {
@@ -112,7 +112,10 @@ export function parsePersonaMap(
 export function usePersonaRoutingConfig(): UseQueryResult<PersonaRoutingConfig> {
   return useQuery<PersonaRoutingConfig>({
     queryKey: QUERY_KEY,
-    queryFn: () => apiFetch<PersonaRoutingConfig>(CONFIG_PATH),
+    queryFn: async () => expectRecord(
+      await apiFetch<unknown>(CONFIG_PATH),
+      "GET /config/platform/persona_model_role_map",
+    ) as unknown as PersonaRoutingConfig,
     staleTime: 15_000,
     refetchOnWindowFocus: false,
   });
@@ -125,7 +128,25 @@ export function usePersonaRoutingConfig(): UseQueryResult<PersonaRoutingConfig> 
 export function usePersonaRegistry(): UseQueryResult<PersonaRegistryModule[]> {
   return useQuery<PersonaRegistryModule[]>({
     queryKey: REGISTRY_QUERY_KEY,
-    queryFn: () => apiFetch<PersonaRegistryModule[]>(REGISTRY_PATH),
+    queryFn: async () => {
+      const modules = expectRecordArray(
+        await apiFetch<unknown>(REGISTRY_PATH),
+        "GET /platform/agents/persona-registry",
+      );
+      modules.forEach((module, moduleIndex) => {
+        const personas = expectRecordArray(
+          module.personas,
+          `GET /platform/agents/persona-registry[${moduleIndex}].personas`,
+        );
+        personas.forEach((persona, personaIndex) => expectStringArray(
+          persona,
+          "task_type_options",
+          `GET /platform/agents/persona-registry[${moduleIndex}].personas[${personaIndex}]`,
+          true,
+        ));
+      });
+      return modules as unknown as PersonaRegistryModule[];
+    },
     staleTime: 60_000,
     refetchOnWindowFocus: false,
   });

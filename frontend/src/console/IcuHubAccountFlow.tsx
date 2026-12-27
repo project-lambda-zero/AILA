@@ -182,7 +182,11 @@ export default function IcuHubAccountFlow({
 
   function showConsent(consent: IcuHubConsentRequired, operation: FlowOperation): void {
     if (!operation.isCurrent()) return;
-    setSelectedConnectionIds([]);
+    setSelectedConnectionIds(consent.authorizationMode === "full"
+      ? consent.connections
+        .filter((connection) => connection.status === "active")
+        .map((connection) => connection.connectionId)
+      : []);
     setView({ name: "consent", consent });
   }
 
@@ -293,7 +297,11 @@ export default function IcuHubAccountFlow({
       }, { identity, signal: operation.signal });
       if (!operation.isCurrent()) return;
       if (result.requestId !== form.requestId) throw new Error("ICUHUB signup request mismatch");
-      updateView({ ...form, name: "verificationRequired", notice: "" }, operation);
+      if (result.status === "account_created") {
+        updateView({ ...form, name: "signin", notice: "Account created. Sign in to continue." }, operation);
+      } else {
+        updateView({ ...form, name: "verificationRequired", notice: "" }, operation);
+      }
     });
   }
 
@@ -400,7 +408,7 @@ export default function IcuHubAccountFlow({
         {form.capabilities.signup && current === "signin" ? (
           <Button type="button" variant="link" className="px-0" disabled={busy} onClick={() => switchForm(form, "signup")}>Create an ICUHUB account</Button>
         ) : null}
-        {form.capabilities.signup && ["signin", "verificationRequired"].includes(current) ? (
+        {form.capabilities.emailDelivery && ["signin", "verificationRequired"].includes(current) ? (
           <Button type="button" variant="link" className="px-0" disabled={busy} onClick={() => switchForm(form, "resend")}>Resend verification email</Button>
         ) : null}
         {form.capabilities.recovery && current === "signin" ? (
@@ -688,7 +696,7 @@ export default function IcuHubAccountFlow({
                   type="button"
                   disabled={busy || (
                     view.consent.authorizationMode === "full"
-                    && view.consent.connections.length > 0
+                    && view.consent.connections.some((connection) => connection.status === "active")
                     && selectedConnectionIds.length === 0
                   )}
                   onClick={() => decide(view, "approve")}

@@ -2,8 +2,9 @@
  * a ConsoleWindow composition so admin pages retain the console geometry. */
 import type { JSX, KeyboardEvent, ReactNode } from "react";
 
+import { useIsGodTierAdmin } from "../../../api/admin";
 import { apiErrDetail } from "../../../api/parse";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
@@ -45,6 +46,24 @@ export function AdminWindow({ page, children }: { page: ModulePageProps; childre
   );
 }
 
+/** Registry-level authorization for platform-wide pages. Restricted users get
+ * a truthful access state without mounting the page, its queries, or any
+ * disabled form/wizard controls. Backend authorization remains authoritative. */
+export function GodTierAdminGate({ page, children }: { page: ModulePageProps; children: ReactNode }): JSX.Element {
+  const isGodTierAdmin = useIsGodTierAdmin();
+  if (isGodTierAdmin) return <>{children}</>;
+  return (
+    <AdminWindow page={page}>
+      <Alert variant="destructive">
+        <AlertTitle>Platform administrator access required</AlertTitle>
+        <AlertDescription>
+          This page is available only to platform administrators with no team scope.
+        </AlertDescription>
+      </Alert>
+    </AdminWindow>
+  );
+}
+
 export function Section({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }): JSX.Element {
   return (
     <section className="min-w-0">
@@ -62,7 +81,7 @@ export function Section({ title, aside, children }: { title: string; aside?: Rea
 }
 
 /** Loading / error / empty line for a query; renders nothing once data is ready. */
-export function QueryState({ loading, error, empty, emptyText }: { loading: boolean; error: unknown; empty: boolean; emptyText: string }): JSX.Element | null {
+export function QueryState({ loading, error, empty, emptyText, onRetry }: { loading: boolean; error: unknown; empty: boolean; emptyText: string; onRetry?: () => void }): JSX.Element | null {
   if (loading) {
     return (
       <div className="flex items-center gap-2 text-sm text-muted-foreground" aria-busy="true">
@@ -76,6 +95,7 @@ export function QueryState({ loading, error, empty, emptyText }: { loading: bool
       <Alert variant="destructive">
         <AlertTitle>Request failed</AlertTitle>
         <AlertDescription>{apiErrDetail(error)}</AlertDescription>
+        {onRetry ? <AlertAction><Button type="button" variant="outline" size="sm" onClick={onRetry}>Retry request</Button></AlertAction> : null}
       </Alert>
     );
   }

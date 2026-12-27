@@ -82,7 +82,6 @@ describe("App shell metadata", () => {
     expect(roi).toHaveTextContent("ROI+125%2 runs$12.34");
     expect(roi).not.toHaveTextContent("·");
 
-    await user.click(screen.getByRole("button", { name: "Open navigation" }));
     await user.click(screen.getByRole("button", { name: "Open bound investigation" }));
     const id = "12345678-1234-1234-1234-123456789abc";
     const xray = screen.getByRole("region", { name: `vr: ${shortCaseId("vr", id)} x-ray` });

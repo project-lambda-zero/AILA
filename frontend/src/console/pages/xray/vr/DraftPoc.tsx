@@ -32,17 +32,21 @@ export function PocPanelBody({ inv, pocMsg }: { inv: Investigation | undefined; 
   const draft = useDraftPoc();
 
   const storedCode = finding.data?.poc?.code ?? null;
+  const skipReason = finding.data?.poc_skip_reason?.trim() || null;
   useEffect(() => {
     if (!pending || pending.findingId !== findingId) return;
 
     if (storedCode !== pending.baseline) {
       toast.success("PoC draft ready");
       setPending(null);
+    } else if (skipReason) {
+      toast.info("PoC drafting skipped");
+      setPending(null);
     } else if (Date.now() - pending.startedAt > DRAFT_POLL_LIMIT_MS) {
       toast.info("PoC draft still running; reopen this view later to see it");
       setPending(null);
     }
-  }, [pending, findingId, storedCode, finding.dataUpdatedAt]);
+  }, [pending, findingId, storedCode, skipReason, finding.dataUpdatedAt]);
 
   const startDraft = (): void => {
     if (!findingId) return;
@@ -94,13 +98,13 @@ export function PocPanelBody({ inv, pocMsg }: { inv: Investigation | undefined; 
           onClick={startDraft}
         />
       </div>
-      {polling ? <div role="status" style={css(`padding:0 12px 12px;font-size:14px;line-height:1.5;color:${H.amber};`)}>Drafting on the VR worker and polling the finding…</div> : null}
+      {polling && !skipReason ? <div role="status" style={css(`padding:0 12px 12px;font-size:14px;line-height:1.5;color:${H.amber};`)}>Drafting on the VR worker and polling the finding…</div> : null}
       <QueryState
         loading={!code && finding.isLoading}
         error={!code && finding.isError ? finding.error : null}
         empty={!code}
         emptyTitle={findingId ? "No proof of concept yet" : "No linked finding"}
-        emptyText={findingId ? "Use Draft PoC to queue a worker-generated reproduction script, or record one in the transcript." : "A dispatched finding is required before the worker can draft a proof of concept."}
+        emptyText={findingId ? (skipReason ? `PoC drafting skipped: ${skipReason}` : "Use Draft PoC to queue a worker-generated reproduction script, or record one in the transcript.") : "A dispatched finding is required before the worker can draft a proof of concept."}
         onRetry={!code && finding.isError ? () => void finding.refetch() : undefined}
       >
         {code ? (

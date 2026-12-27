@@ -45,14 +45,14 @@ function SettingsSection({
   children: ReactNode;
 }) {
   return (
-    <section aria-labelledby={id}>
-      <Card className="gap-0 py-0">
-        <CardHeader className="border-b border-border py-4">
-          <CardTitle>
-            <h2 id={id} className="text-sm tracking-wide">{title}</h2>
+    <section aria-labelledby={id} className="min-w-0">
+      <Card className="min-w-0 gap-0 py-0">
+        <CardHeader className="min-w-0 border-b border-border py-4">
+          <CardTitle className="min-w-0">
+            <h2 id={id} className="break-words text-sm tracking-wide">{title}</h2>
           </CardTitle>
         </CardHeader>
-        <CardContent className="py-4">{children}</CardContent>
+        <CardContent className="min-w-0 py-4">{children}</CardContent>
       </Card>
     </section>
   );
@@ -96,7 +96,7 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
         initialFocus={closeRef}
         finalFocus={false}
         aria-modal="true"
-        className="w-full gap-0 overflow-y-auto border-l-border bg-background p-0 text-foreground sm:max-w-none"
+        className="w-full min-w-0 gap-0 overflow-y-auto border-l-border bg-background p-0 text-foreground data-[side=right]:w-full data-[side=right]:sm:max-w-none"
       >
         <SheetTitle className="sr-only">User settings</SheetTitle>
         <SheetClose
@@ -107,30 +107,30 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
         >
           <X aria-hidden="true" />
         </SheetClose>
-        <div className="mx-auto flex w-full max-w-3xl flex-col gap-5 px-4 py-6 sm:px-8">
-          <SheetHeader className="gap-1 p-0 pr-10 text-left">
+        <div className="mx-auto flex w-full min-w-0 max-w-6xl flex-col gap-5 px-4 py-6 sm:px-6 lg:px-8">
+          <SheetHeader className="min-w-0 gap-1 p-0 pr-10 text-left">
             <h1 className="font-heading text-xl font-medium">Settings</h1>
-            <SheetDescription>Account, connections, and console preferences.</SheetDescription>
+            <SheetDescription>Manage your account, connections, and console.</SheetDescription>
           </SheetHeader>
 
-          <Tabs value={section} onValueChange={(next) => setSection(next as SettingsTab)} className="gap-4">
-            <TabsList aria-label="Settings sections" className="grid h-auto w-full grid-cols-2 sm:grid-cols-5">
-              <TabsTrigger value="profile" className="min-h-9">Profile</TabsTrigger>
-              <TabsTrigger value="sessions" className="min-h-9">Sessions</TabsTrigger>
-              <TabsTrigger value="connectors" className="min-h-9">Connectors</TabsTrigger>
-              <TabsTrigger value="appearance" className="min-h-9">Appearance</TabsTrigger>
-              {isGodTier ? <TabsTrigger value="administration" className="min-h-9">Administration</TabsTrigger> : null}
+          <Tabs value={section} onValueChange={(next) => setSection(next as SettingsTab)} className="min-w-0 gap-4">
+            <TabsList aria-label="Settings sections" className="flex h-11 min-h-11 w-full flex-nowrap justify-start gap-1 overflow-x-auto overflow-y-hidden">
+              <TabsTrigger value="profile" className="min-h-11 px-3">Profile</TabsTrigger>
+              <TabsTrigger value="sessions" className="min-h-11 px-3">Sessions</TabsTrigger>
+              <TabsTrigger value="connectors" className="min-h-11 px-3">Connectors</TabsTrigger>
+              <TabsTrigger value="appearance" className="min-h-11 px-3">Appearance</TabsTrigger>
+              {isGodTier ? <TabsTrigger value="administration" className="min-h-11 px-3">Administration</TabsTrigger> : null}
             </TabsList>
 
             <TabsContent value="profile">
               <SettingsSection id={`${id}-profile`} title="Profile">
-                <dl className="grid grid-cols-[minmax(7rem,auto)_1fr] gap-x-4 gap-y-3">
+                <dl className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-[minmax(8rem,auto)_minmax(0,1fr)] sm:gap-x-4 sm:gap-y-3">
                   <dt className="text-muted-foreground">Username</dt>
-                  <dd className="m-0">{username}</dd>
+                  <dd className="m-0 min-w-0 break-words [overflow-wrap:anywhere]">{username}</dd>
                   <dt className="text-muted-foreground">Role</dt>
-                  <dd className="m-0"><Badge variant="secondary">{role}</Badge></dd>
+                  <dd className="m-0 min-w-0"><Badge variant="secondary">{role}</Badge></dd>
                   <dt className="text-muted-foreground">Team scope</dt>
-                  <dd className="m-0 min-w-0 break-words text-xs">
+                  <dd className="m-0 min-w-0 break-words text-sm">
                     {!user ? "Not recorded" : teamScope.query.isPending ? (
                       <span className="text-muted-foreground">Loading team scopes…</span>
                     ) : showTeamSelector ? (
@@ -144,7 +144,7 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
                             teamScope.selectTeamScope(next === PLATFORM_SCOPE_VALUE ? null : next);
                           }}
                         >
-                          <SelectTrigger id={`${id}-team-scope`} aria-label="Team scope" className="w-full">
+                          <SelectTrigger id={`${id}-team-scope`} aria-label="Team scope" className="w-full min-w-0 max-w-full">
                             <SelectValue placeholder="Select a team" />
                           </SelectTrigger>
                           <SelectContent>
@@ -154,7 +154,7 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
                           </SelectContent>
                         </Select>
                         <FieldDescription>
-                          Applies to every module, chat session, task, and live event stream.
+                          Used across modules, chats, tasks, and live events.
                         </FieldDescription>
                       </Field>
                     ) : teamScope.query.isError ? "Unavailable" : (
@@ -184,15 +184,16 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
                   <Button
                     type="button"
                     variant="secondary"
+                    className="h-auto min-h-8 max-w-full whitespace-normal"
                     onClick={() => {
                       onClose();
                       onOpenPage?.("admin", "sessions", "admin · sessions");
                     }}
                   >
-                    manage active sessions →
+                    Manage active sessions
                   </Button>
-                  <Button type="button" variant="destructive" onClick={() => logout()}>
-                    sign out →
+                  <Button type="button" variant="destructive" className="h-auto min-h-8 max-w-full whitespace-normal" onClick={() => logout()}>
+                    Sign out
                   </Button>
                 </div>
               </SettingsSection>
@@ -201,7 +202,7 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
             <TabsContent value="connectors">
               <SettingsSection id={`${id}-connectors`} title="Connectors">
                 {user?.id ? (
-                  <Suspense fallback={<p role="status" className="text-sm text-muted-foreground">loading personal connectors…</p>}>
+                  <Suspense fallback={<p role="status" className="text-sm text-muted-foreground">Loading personal connectors…</p>}>
                     <IcuHubConnectors
                       key={`${user.id}:${connectorTeamId ?? ""}:${apiSession.generation}:${teamScope.generation}`}
                       userId={user.id}
@@ -218,7 +219,7 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
 
             <TabsContent value="appearance">
               <SettingsSection id={`${id}-appearance`} title="Appearance">
-                <Field className="max-w-sm">
+                <Field className="w-full min-w-0 max-w-sm">
                   <FieldLabel htmlFor={`${id}-theme`}>Color theme</FieldLabel>
                   <Select
                     items={THEME_ITEMS}
@@ -248,15 +249,16 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
                   <Button
                     type="button"
                     variant="secondary"
+                    className="h-auto min-h-8 max-w-full whitespace-normal text-left"
                     onClick={() => {
                       onClose();
                       onOpenPage?.("admin", "onboarding", "onboarding");
                     }}
                   >
-                    open platform onboarding wizard →
+                    Open platform onboarding wizard
                   </Button>
                   <p className="mt-3 mb-0 text-sm text-muted-foreground">
-                    Review and toggle opt-in platform capabilities and their prerequisites.
+                    Review optional platform capabilities and prerequisites.
                   </p>
                 </SettingsSection>
               </TabsContent>

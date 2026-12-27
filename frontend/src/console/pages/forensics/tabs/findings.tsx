@@ -5,6 +5,7 @@ import { RAW_DIRECTORY_KIND, parseFinding, parseRows, useDiskImages, useForensic
 import type { ForensicsFinding, ProjectSummary } from "../../../../api/forensics";
 import { legalNextStates, useFindingWorkflowStates, useTransitionFinding } from "../../../../api/findingWorkflow";
 import { WorkflowStateBadge } from "../../badges";
+import { FindingWorkflowHistory } from "../../FindingWorkflowHistory";
 import { ArrowRight } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
@@ -237,6 +238,14 @@ export function FindingsTab({ projectId, project }: TabProps & { project: Projec
                 ]}
               />
               <ForensicsFindingTransition row={row} />
+              {row.fingerprint ? (
+                <FindingWorkflowHistory
+                  findingId={row.fingerprint}
+                  observedState={row.workflow_state}
+                  className="forensics-workflow-panel"
+                  headingClassName="forensics-detail-caption"
+                />
+              ) : null}
               <div>
                 <div className={detailCaption}>raw record</div>
                 <DictPanel data={row.raw_record} />

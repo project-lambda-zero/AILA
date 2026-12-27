@@ -11,6 +11,7 @@ from aila.api.auth import AuthContext
 from aila.platform.agents.dante.agent import DanteReply
 from aila.platform.contracts import utc_now
 from aila.platform.sessions.contracts import (
+    ChatAnswer,
     ChatProviderCheckpoint,
     ChatQuestion,
     ChatQuestionOption,
@@ -146,6 +147,94 @@ async def test_worker_completes_coalesced_turn_without_request_credentials(
         "assistant_message_id": "assistant-1",
     }
     assert deltas == ["Hello world"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "response",
+    [
+        {
+            "selected_option_ids": ["a", "b"],
+            "freeform_text": None,
+            "decline": False,
+            "cancel": False,
+        },
+        {
+            "selected_option_ids": [],
+            "freeform_text": "Compare both parser paths",
+            "decline": False,
+            "cancel": False,
+        },
+        {
+            "selected_option_ids": [],
+            "freeform_text": None,
+            "decline": True,
+            "cancel": False,
+        },
+    ],
+    ids=["selected", "freeform", "declined"],
+)
+async def test_worker_resumes_question_answer_with_exact_provider_identity(
+    monkeypatch: pytest.MonkeyPatch,
+    response: dict[str, Any],
+) -> None:
+    checkpoint = ChatProviderCheckpoint(
+        messages=[
+            {"role": "user", "content": "Choose a path"},
+            {"role": "assistant", "content": "", "tool_calls": [{"id": "call-resume"}]},
+        ],
+        tool_steps=3,
+        pending_tool_call_id="call-resume",
+        metadata={"provider": "test"},
+    )
+    captured: dict[str, Any] = {}
+
+    class Platform:
+        async def console_reply(self, **kwargs):
+            captured["resume"] = kwargs["resume"]
+            kwargs["on_delta"]("Resumed")
+            return DanteReply(text="Resumed")
+
+    state = _common(monkeypatch, Platform())
+    state["turn"] = replace(
+        state["turn"],
+        provider_checkpoint={
+            **checkpoint.model_dump(mode="json"),
+            "question_continuation": {
+                "provider_tool_call_id": "call-resume",
+                "response": response,
+            },
+        },
+    )
+
+    async def append_event(db, **kwargs):  # noqa: ARG001
+        return None
+
+    async def complete(db, *, expected_attempt: int, **kwargs):  # noqa: ARG001
+        assert expected_attempt == 1
+        state["turn"] = replace(
+            state["turn"], status="completed", assistant_message_id="assistant-resume"
+        )
+        return state["turn"]
+
+    async def fail(*args, **kwargs):  # noqa: ARG001
+        raise AssertionError("a valid persisted answer must not fail resume validation")
+
+    monkeypatch.setattr(chat, "append_turn_event", append_event)
+    monkeypatch.setattr(chat, "complete_turn", complete)
+    monkeypatch.setattr(chat, "fail_turn", fail)
+
+    result = await _RUN_CHAT_TURN(_ctx(), **_kwargs())
+
+    assert result == {
+        "turn_id": "turn-1",
+        "status": "completed",
+        "assistant_message_id": "assistant-resume",
+    }
+    resume = captured["resume"]
+    assert resume.checkpoint == checkpoint
+    assert resume.tool_call_id == "call-resume"
+    assert resume.answer == ChatAnswer.model_validate(response)
 
 
 @pytest.mark.asyncio

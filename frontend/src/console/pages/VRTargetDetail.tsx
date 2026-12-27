@@ -56,7 +56,8 @@ import CodeBlock from "./CodeBlock";
 import { CopyButton } from "./PromptViewer";
 import StructuredValue from "./StructuredValue";
 import SastAuditResults from "./SastAuditResults";
-import TargetInvestigations from "./TargetInvestigations";
+import TargetInvestigations, { parseInvestigationRows } from "./TargetInvestigations";
+import { VRTargetInvestigationSettings } from "./VRInvestigationSettings";
 import "./VRTargetDetail.css";
 
 
@@ -278,12 +279,19 @@ function ErrorEvidence({ label, text }: { label: string; text: string }): JSX.El
 function DomainInvestigations({
   investigations,
   onOpenXray,
+  onNewInvestigation,
 }: {
   investigations: readonly Investigation[];
   onOpenXray: (inv: Investigation) => void;
+  onNewInvestigation?: () => void;
 }): JSX.Element {
   if (investigations.length === 0) {
-    return <Empty className="target-investigations__state gap-0 border-0 p-3"><EmptyDescription>no investigation is running for this target.</EmptyDescription></Empty>;
+    return (
+      <Empty className="target-investigations__state gap-2 border-0 p-3">
+        <EmptyDescription>No investigations for this target yet. Create one to populate this result domain with evidence-backed records.</EmptyDescription>
+        {onNewInvestigation ? <Button type="button" size="sm" onClick={onNewInvestigation}>New investigation</Button> : null}
+      </Empty>
+    );
   }
   return (
     <div className="target-investigations">
@@ -347,9 +355,11 @@ export interface VRTargetDetailProps {
   row: Record<string, unknown>;
   /** Opens the X-Ray for one investigation, optionally at a focused layout. */
   onOpenXray: (inv: Investigation, section?: VRXraySection) => void;
+  /** Opens the existing intake flow with this target preselected. */
+  onNewInvestigation?: () => void;
 }
 
-export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps): JSX.Element {
+export default function VRTargetDetail({ row, onOpenXray, onNewInvestigation }: VRTargetDetailProps): JSX.Element {
   const id = readStr(row, "id") ?? "";
   const qc = useQueryClient();
 
@@ -370,7 +380,9 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
 
   const investigationsQ = useQuery({
     queryKey: ["target-investigations", "/vr/investigations", id],
-    queryFn: () => apiFetch<Investigation[]>(`/vr/investigations?target_id=${encodeURIComponent(id)}&limit=100`),
+    queryFn: async () => parseInvestigationRows(await apiFetch<unknown>(
+      `/vr/investigations?target_id=${encodeURIComponent(id)}&limit=100`,
+    )),
     enabled: entityLoaded,
     retry: false,
     refetchInterval: 15000,
@@ -559,6 +571,11 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
         >
           Open X-Ray
         </Button>
+        {onNewInvestigation ? (
+          <Button type="button" variant="default" className="vr-target-overview__new-investigation" onClick={onNewInvestigation}>
+            New investigation
+          </Button>
+        ) : null}
 
         <div className="vr-target-phase-strip" aria-label="Target analysis phases">
           {nativePhases.map((phase) => (
@@ -617,6 +634,7 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
             <DomainInvestigations
               investigations={investigations}
               onOpenXray={(inv) => onOpenXray(inv, selectedDomain.section)}
+              onNewInvestigation={onNewInvestigation}
             />
           </div>
         </section>
@@ -805,9 +823,14 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
         </Section>
       ) : null}
 
+      {/* Investigation-scoped secondary target ownership and comparison links. */}
+      <Section sectionKey="invSettings" title="investigation settings" open={open.invSettings ?? false} onToggle={() => toggle("invSettings")}>
+        <VRTargetInvestigationSettings targetId={id} />
+      </Section>
+
       {/* Investigations scoped to this target. */}
       <Section sectionKey="investigations" title="investigations" open={open.investigations ?? false} onToggle={() => toggle("investigations")}>
-        <TargetInvestigations targetId={id} endpoint="/vr/investigations" onOpenXray={onOpenXray} />
+        <TargetInvestigations targetId={id} endpoint="/vr/investigations" onOpenXray={onOpenXray} onNewInvestigation={onNewInvestigation} />
       </Section>
       </section>
     </div>

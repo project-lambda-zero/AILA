@@ -168,6 +168,31 @@ describe("OperationSchemaForm", () => {
     expect(validateOperationArguments(dynamic, { maybe: "value", metadata: {} })).toEqual([]);
   });
 
+  it("rejects undeclared fields when additionalProperties is false", () => {
+    const closed: JsonSchema = {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        declared: { type: "string" },
+        nested: {
+          type: "object",
+          additionalProperties: false,
+          properties: { known: { type: "integer" } },
+        },
+      },
+    };
+
+    expect(validateOperationArguments(closed, {
+      declared: "value",
+      nested: { known: 1, extra: true },
+      unexpected: "value",
+    })).toEqual([
+      "nested.extra is not declared by the tool schema.",
+      "unexpected is not declared by the tool schema.",
+    ]);
+    expect(validateOperationArguments(closed, { declared: "value", nested: { known: 1 } })).toEqual([]);
+  });
+
   it("masks referenced and nullable writeOnly strings without exposing their values as text", () => {
     const secureSchema: JsonSchema = {
       $defs: { credential: { type: "string", writeOnly: true } },

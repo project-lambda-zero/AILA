@@ -11,6 +11,7 @@ from sqlmodel import select
 
 from aila.modules.vr.contracts.finding import CrashType, DisclosureStatus
 from aila.modules.vr.db_models import (
+    VRDisclosureSubmissionRecord,
     VRFindingRecord,
     VRProjectRecord,
 )
@@ -168,6 +169,89 @@ async def test_render_returns_markdown_body_and_validation(
     # blog_post requires title + summary -- finding has neither directly,
     # so validation_errors will list them.
     assert isinstance(payload["validation_errors"], list)
+
+
+@pytest.mark.asyncio
+async def test_render_uses_saved_structured_sections(
+    async_client: AsyncClient, admin_token: str,
+) -> None:
+    workspace_id, finding_id = await _setup_workspace_target_project_finding(
+        async_client, admin_token, "d-sections-render",
+    )
+    create_resp = await async_client.post(
+        "/vr/disclosures", headers=_auth(admin_token),
+        json={
+            "finding_id": finding_id,
+            "track_id": "vendor_direct",
+            "workspace_id": workspace_id,
+            "poc_tier": "no_poc",
+        },
+    )
+    assert create_resp.status_code == 201, create_resp.text
+    submission_id = create_resp.json()["data"]["id"]
+    sections = {
+        "summary": "Operator-authored summary",
+        "technical_details": "Edited technical details",
+        "reproduction": "Sanitized reproduction steps",
+        "patches": "Upgrade to the fixed release",
+        "references": "https://example.test/advisory",
+    }
+    patch_resp = await async_client.patch(
+        f"/vr/disclosures/{submission_id}/sections",
+        headers=_auth(admin_token),
+        json={"sections": sections},
+    )
+    assert patch_resp.status_code == 200, patch_resp.text
+    assert patch_resp.json()["data"]["sections"] == sections
+
+    render_resp = await async_client.post(
+        f"/vr/disclosures/{submission_id}/render",
+        headers=_auth(admin_token),
+    )
+    assert render_resp.status_code == 200, render_resp.text
+    body = render_resp.json()["data"]["body"]
+    for text in sections.values():
+        assert text in body
+    assert "## Technical details" in body
+
+
+@pytest.mark.asyncio
+async def test_malformed_sections_are_reported_and_regeneration_recovers(
+    async_client: AsyncClient, admin_token: str,
+) -> None:
+    workspace_id, finding_id = await _setup_workspace_target_project_finding(
+        async_client, admin_token, "d-sections-malformed",
+    )
+    create_resp = await async_client.post(
+        "/vr/disclosures", headers=_auth(admin_token),
+        json={
+            "finding_id": finding_id,
+            "track_id": "vendor_direct",
+            "workspace_id": workspace_id,
+            "poc_tier": "no_poc",
+        },
+    )
+    assert create_resp.status_code == 201, create_resp.text
+    submission_id = create_resp.json()["data"]["id"]
+
+    async with UnitOfWork() as uow:
+        record = await uow.session.get(VRDisclosureSubmissionRecord, submission_id)
+        assert record is not None
+        record.sections_json = "{not-json"
+        await uow.session.commit()
+
+    render_resp = await async_client.post(
+        f"/vr/disclosures/{submission_id}/render", headers=_auth(admin_token),
+    )
+    assert render_resp.status_code == 400
+    assert render_resp.json()["detail"] == "Disclosure sections are malformed"
+
+    regenerate_resp = await async_client.post(
+        f"/vr/disclosures/{submission_id}/regenerate", headers=_auth(admin_token),
+    )
+    assert regenerate_resp.status_code == 200, regenerate_resp.text
+    assert regenerate_resp.json()["data"]["sections"]["summary"] == "Missing alias check on InferMaps"
+    assert regenerate_resp.json()["data"]["regenerated_from_finding_at"] is not None
 
 
 @pytest.mark.asyncio

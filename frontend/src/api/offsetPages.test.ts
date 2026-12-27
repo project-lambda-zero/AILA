@@ -11,7 +11,7 @@ function requestUrl(input: FetchInput): URL {
   return new URL(input.url);
 }
 
-function envelope(data: Row[], offset: number, limit: number, total: number): Response {
+function envelope(data: unknown[], offset: number, limit: number, total: number): Response {
   return new Response(JSON.stringify({ data, meta: { offset, limit, total } }), {
     status: 200,
     headers: { "Content-Type": "application/json" },
@@ -99,5 +99,15 @@ describe("fetchAllOffsetPages", () => {
     expect(result.rows).toHaveLength(500);
     expect(result.truncated).toBe(true);
     expect(result.total).toBe(1_000_000);
+  });
+
+  it("rejects non-object rows and missing ids instead of returning false records", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(envelope([null], 0, 10, 1))
+      .mockResolvedValueOnce(envelope([{ name: "missing id" }], 0, 10, 1));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(fetchAllOffsetPages<Row>("/x", {}, 10)).rejects.toThrow("/x row 0: expected a JSON object");
+    await expect(fetchAllOffsetPages<Row>("/x", {}, 10)).rejects.toThrow("/x row 0: expected a non-empty string id");
   });
 });

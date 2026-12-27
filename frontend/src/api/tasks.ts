@@ -1,4 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
+import type { UseQueryResult } from "@tanstack/react-query";
+
+import type { WorkflowTransition } from "./admin";
 
 import { useAuth } from "./auth";
 import { API_BASE, ApiError, apiFetch, apiFetchEnvelope } from "./client";
@@ -24,6 +27,18 @@ export const TASK_TERMINAL: Record<string, true> = {
   cancelled: true,
   dead_letter: true,
 };
+
+/** Ordered WorkflowStateTransition audit rows for one operator-visible task. */
+export function useTaskTransitions(taskId: string | null): UseQueryResult<WorkflowTransition[]> {
+  const id = taskId?.trim() ?? "";
+  return useQuery<WorkflowTransition[]>({
+    queryKey: ["task", id, "transitions"],
+    queryFn: () => apiFetch<WorkflowTransition[]>(`/tasks/${encodeURIComponent(id)}/transitions`),
+    enabled: id !== "",
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+}
 
 /** Poll a task to a terminal state. A newly-enqueued row can briefly 404. */
 export function useTaskStatus(taskId: string | null) {

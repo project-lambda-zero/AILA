@@ -79,12 +79,11 @@ describe("App native reference shell", () => {
     expect(screen.getByText("aila.sh")).toBeTruthy();
     expect(document.querySelector(".shell-clock")).toBeNull();
     expect(document.querySelector(".shell-brand img")).toBeNull();
-    expect(screen.queryByRole("button", { name: "docs" })).toBeNull();
+    expect(screen.getByRole("button", { name: "docs" })).toBeTruthy();
   });
 
   it("keeps docs functional through the real navigation drawer", async () => {
     renderApp();
-    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     fireEvent.click(screen.getByRole("button", { name: "docs" }));
     expect(await screen.findByTestId("page-fixture")).toBeTruthy();
     expect(renders.page).toBeGreaterThan(0);

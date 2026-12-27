@@ -19,6 +19,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { UseMutationResult, UseQueryResult } from "@tanstack/react-query";
 
 import { apiFetch } from "./client";
+import { expectFiniteNumber, expectNonNegativeInteger, expectRecord, expectRecordArray } from "./parse";
 
 /* ------------------------------ cost shapes ------------------------------ */
 
@@ -186,10 +187,6 @@ export interface CostConfigRow {
   env_key: string;
 }
 
-interface ConfigListEnvelope {
-  items: CostConfigRow[];
-}
-
 /** Cost-family config key prefixes surfaced in the configs segment. Ordered
  *  by family so the editor can group + label them. */
 export const COST_CONFIG_PREFIXES = [
@@ -202,11 +199,112 @@ export const COST_CONFIG_PREFIXES = [
 
 /* -------------------------------- hooks ---------------------------------- */
 
+function expectNumbers(record: Record<string, unknown>, keys: readonly string[], label: string): void {
+  for (const key of keys) expectFiniteNumber(record[key], `${label}.${key}`);
+}
+
+function expectString(value: unknown, label: string): string {
+  if (typeof value !== "string") throw new Error(`${label}: expected a string.`);
+  return value;
+}
+
+function parseCostEstimate(value: unknown): CostEstimate {
+  const label = "POST /cost/estimate";
+  const estimate = expectRecord(value, label);
+  expectFiniteNumber(estimate.estimated_cost_usd, `${label}.estimated_cost_usd`);
+  if (estimate.confidence !== "historical" && estimate.confidence !== "worst_case") {
+    throw new Error(`${label}.confidence: expected historical or worst_case.`);
+  }
+  const breakdown = expectRecordArray(estimate.breakdown, `${label}.breakdown`);
+  breakdown.forEach((row, index) => {
+    const rowLabel = `${label}.breakdown[${index}]`;
+    expectString(row.task_type, `${rowLabel}.task_type`);
+    expectFiniteNumber(row.avg_cost_usd, `${rowLabel}.avg_cost_usd`);
+    expectNonNegativeInteger(row.sample_count, `${rowLabel}.sample_count`);
+  });
+  return estimate as unknown as CostEstimate;
+}
+
+function parseHumanEstimate(value: unknown): HumanEstimate {
+  const label = "POST /cost/estimate-human";
+  const estimate = expectRecord(value, label);
+  expectFiniteNumber(estimate.estimated_hours, `${label}.estimated_hours`);
+  expectFiniteNumber(estimate.human_cost_usd, `${label}.human_cost_usd`);
+  if (estimate.confidence !== "high" && estimate.confidence !== "medium" && estimate.confidence !== "low") {
+    throw new Error(`${label}.confidence: expected high, medium, or low.`);
+  }
+  expectString(estimate.reasoning, `${label}.reasoning`);
+  return estimate as unknown as HumanEstimate;
+}
+
+function parseModelRows(value: unknown, label: string): ModelCostEntry[] {
+  const rows = expectRecordArray<ModelCostEntry>(value, label);
+  rows.forEach((row, index) => expectNumbers(
+    row as unknown as Record<string, unknown>,
+    ["prompt_tokens", "completion_tokens", "total_tokens", "cost_usd", "known_legacy_cost_usd", "known_cost_usd", "call_count"],
+    `${label}[${index}]`,
+  ));
+  return rows;
+}
+
+function parseCostHistory(value: unknown): CostHistory {
+  const label = "GET /cost/history";
+  const history = expectRecord(value, label);
+  const months = expectRecordArray(history.months, `${label}.months`);
+  months.forEach((month, index) => {
+    const monthLabel = `${label}.months[${index}]`;
+    expectNumbers(month, ["total_cost_usd", "known_legacy_cost_usd", "known_cost_usd", "total_tokens"], monthLabel);
+    parseModelRows(month.models, `${monthLabel}.models`);
+  });
+  expectNumbers(history, ["grand_total_usd", "known_legacy_cost_usd", "known_cost_usd"], label);
+  expectNonNegativeInteger(history.unpriced_count, `${label}.unpriced_count`);
+  expectNonNegativeInteger(history.unknown_pricing_count, `${label}.unknown_pricing_count`);
+  return history as unknown as CostHistory;
+}
+
+function parseCostRoi(value: unknown): CostRoi {
+  const label = "GET /cost/roi";
+  const roi = expectRecord(value, label);
+  expectNumbers(roi, [
+    "llm_cost_usd", "known_legacy_cost_usd", "known_cost_usd", "human_equivalent_cost_usd",
+    "human_equivalent_hours", "roi_percentage",
+  ], label);
+  for (const key of ["run_count", "unpriced_count", "unknown_pricing_count"] as const) {
+    expectNonNegativeInteger(roi[key], `${label}.${key}`);
+  }
+  return roi as unknown as CostRoi;
+}
+
+function parseCostBreakdown(value: unknown): CostBreakdown {
+  const label = "GET /cost/runs/{run_id}";
+  const breakdown = expectRecord(value, label);
+  expectNumbers(breakdown, [
+    "total_cost_usd", "known_legacy_cost_usd", "known_cost_usd", "total_tokens", "cache_hit_rate",
+    "cache_read_tokens", "cache_write_tokens",
+  ], label);
+  expectNonNegativeInteger(breakdown.unpriced_count, `${label}.unpriced_count`);
+  expectNonNegativeInteger(breakdown.unknown_pricing_count, `${label}.unknown_pricing_count`);
+  parseModelRows(breakdown.models, `${label}.models`);
+  return breakdown as unknown as CostBreakdown;
+}
+
+function parseLlmLog(value: unknown): LlmLogPage {
+  const label = "GET /admin/llm-log";
+  const page = expectRecord(value, label);
+  expectRecordArray<LlmLogEntry>(page.items, `${label}.items`);
+  for (const key of ["total", "limit", "offset", "unpriced_count", "unknown_pricing_count"] as const) {
+    expectNonNegativeInteger(page[key], `${label}.${key}`);
+  }
+  expectNumbers(page, ["total_cost_usd", "known_legacy_cost_usd", "known_cost_usd"], label);
+  return page as unknown as LlmLogPage;
+}
+
+
 /** Monthly spend history with per-model breakdown (LLM-COST-04). */
 export function useCostHistory(months: number): UseQueryResult<CostHistory> {
   return useQuery<CostHistory>({
     queryKey: ["cost", "history", months],
-    queryFn: () => apiFetch<CostHistory>(`/cost/history?months=${months}`),
+    queryFn: async () => parseCostHistory(await apiFetch<unknown>(`/cost/history?months=${months}`)),
     staleTime: 30_000,
     refetchOnWindowFocus: false,
   });
@@ -216,7 +314,7 @@ export function useCostHistory(months: number): UseQueryResult<CostHistory> {
 export function useCostRoi(months: number): UseQueryResult<CostRoi> {
   return useQuery<CostRoi>({
     queryKey: ["cost", "roi", months],
-    queryFn: () => apiFetch<CostRoi>(`/cost/roi?months=${months}`),
+    queryFn: async () => parseCostRoi(await apiFetch<unknown>(`/cost/roi?months=${months}`)),
     staleTime: 30_000,
     refetchOnWindowFocus: false,
   });
@@ -226,7 +324,7 @@ export function useCostRoi(months: number): UseQueryResult<CostRoi> {
 export function useRunBreakdown(runId: string | null): UseQueryResult<CostBreakdown> {
   return useQuery<CostBreakdown>({
     queryKey: ["cost", "run", runId],
-    queryFn: () => apiFetch<CostBreakdown>(`/cost/runs/${encodeURIComponent(runId ?? "")}`),
+    queryFn: async () => parseCostBreakdown(await apiFetch<unknown>(`/cost/runs/${encodeURIComponent(runId ?? "")}`)),
     enabled: runId != null && runId !== "",
     staleTime: 30_000,
     refetchOnWindowFocus: false,
@@ -236,11 +334,10 @@ export function useRunBreakdown(runId: string | null): UseQueryResult<CostBreakd
 /** Pre-scan estimate using only the authenticated team's task-type history. */
 export function useCostEstimate(): UseMutationResult<CostEstimate, Error, CostEstimateRequest> {
   return useMutation<CostEstimate, Error, CostEstimateRequest>({
-    mutationFn: (body) =>
-      apiFetch<CostEstimate>("/cost/estimate", {
-        method: "POST",
-        body: JSON.stringify(body),
-      }),
+    mutationFn: async (request) => parseCostEstimate(await apiFetch<unknown>("/cost/estimate", {
+      method: "POST",
+      body: JSON.stringify(request),
+    })),
   });
 }
 
@@ -248,11 +345,10 @@ export function useCostEstimate(): UseMutationResult<CostEstimate, Error, CostEs
 export function useHumanCostEstimate(): UseMutationResult<HumanEstimate, Error, HumanEstimateRequest> {
   const qc = useQueryClient();
   return useMutation<HumanEstimate, Error, HumanEstimateRequest>({
-    mutationFn: (body) =>
-      apiFetch<HumanEstimate>("/cost/estimate-human", {
-        method: "POST",
-        body: JSON.stringify(body),
-      }),
+    mutationFn: async (request) => parseHumanEstimate(await apiFetch<unknown>("/cost/estimate-human", {
+      method: "POST",
+      body: JSON.stringify(request),
+    })),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["cost", "roi"] });
     },
@@ -280,7 +376,7 @@ export function llmLogPath(q: LlmLogQuery): string {
 export function useLlmLog(q: LlmLogQuery): UseQueryResult<LlmLogPage> {
   return useQuery<LlmLogPage>({
     queryKey: ["llm-log", q],
-    queryFn: () => apiFetch<LlmLogPage>(llmLogPath(q)),
+    queryFn: async () => parseLlmLog(await apiFetch<unknown>(llmLogPath(q))),
     staleTime: 15_000,
     refetchOnWindowFocus: false,
   });
@@ -292,8 +388,12 @@ export function useCostConfig(): UseQueryResult<CostConfigRow[]> {
   return useQuery<CostConfigRow[]>({
     queryKey: ["cost", "config"],
     queryFn: async () => {
-      const env = await apiFetch<ConfigListEnvelope>("/config/platform?page=1&page_size=250");
-      return env.items.filter((row) => COST_CONFIG_PREFIXES.some((p) => row.key.startsWith(p)));
+      const env = expectRecord(
+        await apiFetch<unknown>("/config/platform?page=1&page_size=250"),
+        "GET /config/platform",
+      );
+      const items = expectRecordArray<CostConfigRow>(env.items, "GET /config/platform.items");
+      return items.filter((row) => COST_CONFIG_PREFIXES.some((p) => row.key.startsWith(p)));
     },
     staleTime: 10_000,
     refetchOnWindowFocus: false,
