@@ -30,6 +30,20 @@ The archives are contiguous and ordered newest to oldest.
 
 ---
 
+## [0.6.174] - 2026-12-28 -- Security review reports and VR lifecycle corrections
+
+### Added
+
+- A reusable security-review report generator produces deterministic, bookmarked PDFs from schema-validated YAML content, with reviewed evidence sources and a command-line build entry point.
+
+### Fixed
+
+- VR re-enqueue now carries reviewer objections into the new primary branch, bounds unproductive cycles, and reports paused, stalled, running, and closed branch states truthfully in the console.
+
+### Upgrade notes
+
+- No database migration is required. Rebuild the frontend and restart backend and worker processes; install the project with its reporting dependencies to build security-review PDFs.
+
 ## [0.6.173] - 2026-12-27 -- Operator workflows and dependency remediation
 
 ### Added
