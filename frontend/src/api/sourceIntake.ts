@@ -33,6 +33,7 @@ export interface IcuHubSourceConnectionsResult {
   error: Error | null;
   isError: boolean;
   isLoading: boolean;
+  refetch: () => Promise<void>;
 }
 
 /** Only the current session and exact active grant's selected source connections. */
@@ -66,6 +67,15 @@ export function useIcuHubSourceConnections(enabled: boolean): IcuHubSourceConnec
     error: accountQuery.error ?? connectionsQuery.error,
     isError: accountQuery.isError || connectionsQuery.isError,
     isLoading: enabled && (accountQuery.isLoading || (active && connectionsQuery.isLoading)),
+    refetch: async () => {
+      // A failed account lookup must finish before connections reload: the
+      // latter's query key is scoped to the refreshed active grant.
+      if (accountQuery.isError || account === undefined) {
+        await accountQuery.refetch();
+        return;
+      }
+      if (active) await connectionsQuery.refetch();
+    },
   };
 }
 

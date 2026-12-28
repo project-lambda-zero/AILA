@@ -4,15 +4,28 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+
 import App from "./App";
 import type { ModulePageProps } from "./console/contract";
 import type { WorkstreamChatProps } from "./console/workstreams/WorkstreamChat";
+
+const queryClients: QueryClient[] = [];
+
+function renderApp() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClients.push(client);
+  return render(<QueryClientProvider client={client}><App /></QueryClientProvider>);
+}
 
 vi.mock("./api/auth", () => {
   const state = { status: "authed", user: { id: "user-1", username: "operator", role: "operator", team_id: "team-1" } };
   return { useAuth: <T,>(selector: (current: typeof state) => T): T => selector(state) };
 });
 vi.mock("./api/onboarding", () => ({ usePlatformSchema: () => ({ data: { onboardingCompleted: true } }) }));
+vi.mock("./api/cost", () => ({
+  useCostRoi: () => ({ data: { run_count: 0, roi_percentage: 0, llm_cost_usd: 0 } }),
+}));
 vi.mock("./api/sessions", () => ({
   useSessions: () => ({ data: { total: 0, items: [] }, isLoading: false, isError: false, refetch: vi.fn() }),
 }));
@@ -42,13 +55,20 @@ vi.mock("./console/pages/registry", () => ({
   },
 }));
 vi.mock("./console/LeftRail", () => ({
-  default: ({ onSelectModule, onOpenPage }: {
+  default: ({ onSelectModule, onOpenPage, workstreams, onRestorePage }: {
     onSelectModule: (id: string) => void;
     onOpenPage: (module: string, page: string, label: string) => void;
+    workstreams: Array<{ id: string; title: string; page: unknown }>;
+    onRestorePage: (workstreamId: string) => void;
   }) => (
     <div data-testid="full-current-rail">
       <button type="button" onClick={() => onSelectModule("malware")}>select malware module</button>
       <button type="button" onClick={() => onOpenPage("vr", "targets", "targets")}>open targets</button>
+      {workstreams.filter((workstream) => workstream.page !== null).map((workstream) => (
+        <button key={workstream.id} type="button" onClick={() => onRestorePage(workstream.id)}>
+          restore {workstream.title}
+        </button>
+      ))}
     </div>
   ),
 }));
@@ -72,6 +92,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  for (const client of queryClients.splice(0)) client.clear();
   localStorage.clear();
   window.history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
@@ -85,7 +106,7 @@ function activeId(): string {
 
 describe("single-surface workstream shell", () => {
   it("starts with one minimal composer, no widgets, and the full resizable drawer", async () => {
-    render(<App />);
+    renderApp();
     expect(await screen.findByTestId("focused-chat")).toBeTruthy();
     expect(document.querySelectorAll(".workstream-surface")).toHaveLength(1);
     expect(document.querySelector(".workstream-surface--empty")).not.toBeNull();
@@ -93,19 +114,18 @@ describe("single-surface workstream shell", () => {
     expect(document.querySelector(".shell-workstream-bar")).toBeNull();
     expect(document.querySelector('[data-testid="widget-host"]')).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Admin settings" }));
     expect(screen.getByTestId("full-current-rail")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Close navigation" })).toBeTruthy();
     const resize = screen.getByRole("separator", { name: "Resize navigation" });
     fireEvent.keyDown(resize, { key: "ArrowRight" });
     expect(resize.getAttribute("aria-valuenow")).toBe("336");
   });
 
   it("keeps drafts per tab and creates additional tabs only through New", async () => {
-    render(<App />);
+    renderApp();
     const vrId = activeId();
     fireEvent.change(await screen.findByRole("textbox", { name: `Draft ${vrId}` }), { target: { value: "VR draft" } });
 
-    fireEvent.click(screen.getByRole("button", { name: "Admin settings" }));
     fireEvent.click(screen.getByRole("button", { name: "select malware module" }));
     const malwareId = activeId();
     expect(malwareId).not.toBe(vrId);
@@ -122,7 +142,7 @@ describe("single-surface workstream shell", () => {
   });
 
   it("renames the active durable workstream through double-click and F2", async () => {
-    render(<App />);
+    renderApp();
     await screen.findByTestId("focused-chat");
     const activeTab = screen.getByRole("tab", { name: "New · vulnerability research" });
     expect(screen.queryByRole("button", { name: "Rename active workstream" })).toBeNull();
@@ -143,8 +163,7 @@ describe("single-surface workstream shell", () => {
   });
 
   it("replaces the focused page instead of stacking panes and retains its identity", async () => {
-    render(<App />);
-    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
+    renderApp();
     fireEvent.click(screen.getByRole("button", { name: "docs" }));
     const docsWorkstreamId = activeId();
     const docsId = screen.getByTestId("page-platform:docs").getAttribute("data-window-id");
@@ -165,5 +184,23 @@ describe("single-surface workstream shell", () => {
     fireEvent.click(screen.getByRole("button", { name: "docs" }));
     expect(screen.getByTestId("page-platform:docs").getAttribute("data-window-id")).toBe(docsId);
     expect(docsId).toBe(`${docsWorkstreamId}:page`);
+  });
+
+  it("restores a retained page from its owning workstream without replacing its window", async () => {
+    renderApp();
+    await screen.findByTestId("focused-chat");
+    fireEvent.click(screen.getByRole("button", { name: "docs" }));
+    const docsWorkstreamId = activeId();
+    const originalWindowId = screen.getByTestId("page-platform:docs").getAttribute("data-window-id");
+
+    fireEvent.click(screen.getByRole("button", { name: "select malware module" }));
+    expect(activeId()).not.toBe(docsWorkstreamId);
+    expect(screen.queryByTestId("page-platform:docs")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "restore New · platform" }));
+    expect(activeId()).toBe(docsWorkstreamId);
+    expect(screen.getByTestId("page-platform:docs").getAttribute("data-window-id")).toBe(originalWindowId);
+    expect(screen.queryByTestId("focused-chat")).toBeNull();
+    expect(window.location.search).toContain("page=platform%3Adocs");
   });
 });

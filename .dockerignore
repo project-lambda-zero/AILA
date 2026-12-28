@@ -64,9 +64,9 @@ src/reports/
 coverage.xml
 htmlcov/
 
-# Node -- the API image doesn't need any of it
+# Node -- keep installed dependencies out of the build context; the pinned
+# workspace manifests and pnpm lockfile are application-image build inputs.
 node_modules/
 **/node_modules/
-pnpm-lock.yaml
 package-lock.json
 yarn.lock

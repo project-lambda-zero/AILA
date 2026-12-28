@@ -6,8 +6,8 @@
  *   VR android_apk           POST /vr/targets/upload-apk        (single-shot)
  *   VR file-binary kinds     POST /vr/targets  ->  POST /vr/targets/{id}/upload
  *   VR descriptor kinds      POST /vr/targets                    (JSON only)
- *   Malware every kind       POST /malware/targets/upload        (single-shot)
- *   Malware path descriptor  POST /malware/targets               (JSON only)
+ *   Malware file sample kinds POST /malware/targets/upload        (single-shot)
+ *   Malware source/path descriptors POST /malware/targets         (JSON only)
  *
  * Malware targets pick a sample source: a file upload, or a path descriptor
  * naming a sample the ingestion service can already read.
@@ -23,6 +23,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { JSX, ReactNode } from "react";
 
 import type { ApiError } from "../../api/client";
+import { apiErrDetail } from "../../api/parse";
 import {
   useCreateMalwareTarget,
   useCreateVrTarget,
@@ -35,6 +36,7 @@ import type {
   MalwareDescriptorKey,
   MalwareTargetCreatePayload,
   MalwareTargetKind,
+  MalwareUploadTargetKind,
   VRTargetKind,
 } from "../../api/intake";
 import {
@@ -76,6 +78,7 @@ type KindMode =
   | "vr-upload"      // POST /vr/targets  ->  POST /vr/targets/{id}/upload
   | "vr-descriptor"  // POST /vr/targets  (JSON only)
   | "mal-upload"     // POST /malware/targets/upload
+  | "mal-source"     // POST /malware/targets  (source repository descriptor)
   | "mal-descriptor"; // POST /malware/targets  (JSON descriptor, no file)
 
 interface KindSpec {
@@ -243,6 +246,16 @@ const VR_KINDS: KindSpec[] = [
 ];
 
 const MAL_KINDS: KindSpec[] = [
+  {
+    key: "source_repo",
+    label: "source repo",
+    group: "source",
+    mode: "mal-source",
+    descriptor: [
+      { name: "repo_url", label: "repo url", placeholder: "https://github.com/org/proj", required: true },
+      { name: "ref", label: "ref / branch", placeholder: "main" },
+    ],
+  },
   { key: "pe_sample",       label: "pe sample",       group: "sample", mode: "mal-upload", file: { accept: ".exe,.dll,.sys", hint: "windows PE" },     descriptor: [], pathDescriptor: [IDA_PATH] },
   { key: "elf_sample",      label: "elf sample",      group: "sample", mode: "mal-upload", file: { accept: "",                hint: "linux ELF" },     descriptor: [], pathDescriptor: [IDA_PATH] },
   { key: "mach_o_sample",   label: "mach-o sample",   group: "sample", mode: "mal-upload", file: { accept: "",                hint: "macOS mach-o" },  descriptor: [], pathDescriptor: [IDA_PATH] },
@@ -277,7 +290,7 @@ const GROUPS_VR: Array<[string, string]> = [
   ["capture", "capture"],
   ["kernel", "kernel \u00b7 hv"],
 ];
-const GROUPS_MAL: Array<[string, string]> = [["sample", "sample"]];
+const GROUPS_MAL: Array<[string, string]> = [["source", "source"], ["sample", "sample"]];
 
 /* -------------------------------------------------------------------------- *
  * Props
@@ -339,7 +352,8 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
   const [icuhubRepository, setIcuHubRepository] = useState<string>("");
   const [icuhubRef, setIcuHubRef] = useState<string>("");
   const isVrSource = module === "vr" && kindKey === "source_repo";
-  const sourceConnections = useIcuHubSourceConnections(isVrSource && vrSource === "icuhub");
+  const isSourceRepo = kindKey === "source_repo";
+  const sourceConnections = useIcuHubSourceConnections(isSourceRepo && vrSource === "icuhub");
   const selectedSourceConnection = (sourceConnections.data ?? []).find(
     (connection) => connection.id === icuhubConnectionId,
   );
@@ -360,9 +374,9 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
         descriptor: [],
         file: { accept: ".zip,.tar,.tar.gz,.tgz", hint: "bounded source archive" },
       }
-    : isVrSource && vrSource === "icuhub"
+    : isSourceRepo && vrSource === "icuhub"
       ? { ...baseSpec, descriptor: [] }
-      : module === "malware" && malSource === "descriptor"
+      : module === "malware" && malSource === "descriptor" && baseSpec.key !== "source_repo"
         ? { ...baseSpec, mode: "mal-descriptor", file: undefined, descriptor: baseSpec.pathDescriptor ?? [] }
         : baseSpec;
 
@@ -401,17 +415,19 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
   const descriptorReady = spec.descriptor.every(
     (f) => !f.required || (descriptor[f.name] ?? "").trim() !== "",
   );
-  const wantsFile = spec.mode !== "vr-descriptor" && spec.mode !== "mal-descriptor";
-  const sourceRepositoryError = isVrSource && vrSource === "icuhub" && selectedSourceConnection
+  const wantsFile = spec.mode !== "vr-descriptor" && spec.mode !== "mal-descriptor" && spec.mode !== "mal-source";
+  const sourceRepositoryError = isSourceRepo && vrSource === "icuhub" && selectedSourceConnection
     ? validateIcuHubRepository(selectedSourceConnection.kind, icuhubRepository)
     : null;
-  const sourceRefError = isVrSource && vrSource === "icuhub" ? validateIcuHubRef(icuhubRef) : null;
-  const icuhubSourceReady = !isVrSource || vrSource !== "icuhub" || (
+  const sourceRefError = isSourceRepo && vrSource === "icuhub" ? validateIcuHubRef(icuhubRef) : null;
+  const icuhubSourceReady = !isSourceRepo || vrSource !== "icuhub" || (
     !sourceConnections.isLoading && selectedSourceConnection !== undefined &&
     sourceRepositoryError === null && sourceRefError === null
   );
   const canSubmit =
     !busy &&
+    !workspaces.isLoading &&
+    !workspaces.isError &&
     icuhubSourceReady &&
     workspaceId.trim() !== "" &&
     displayName.trim() !== "" &&
@@ -434,7 +450,9 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
   const issues: WizardFieldIssue[] = useMemo(() => {
     if (created) return [];
     const out: WizardFieldIssue[] = [];
-    if (!workspaces.isLoading) {
+    if (workspaces.isError) {
+      out.push({ label: "workspace", reason: "workspace registry unavailable -- retry before creating a target" });
+    } else if (!workspaces.isLoading) {
       if (wsRowsForIssues.length === 0) {
         out.push({ label: "workspace", reason: "none available -- create one first" });
       } else if (workspaceId.trim() === "") {
@@ -450,7 +468,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
         reason: "pick a file",
       });
     }
-    if (isVrSource && vrSource === "icuhub") {
+    if (isSourceRepo && vrSource === "icuhub") {
       if (sourceConnections.isLoading) out.push({ label: "ICUHUB connections", reason: "loading" });
       else if (!selectedSourceConnection) out.push({ label: "ICUHUB connection", reason: "select an active grant-selected connection" });
       if (sourceRepositoryError) out.push({ label: "ICUHUB repository", reason: sourceRepositoryError });
@@ -469,6 +487,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
     created,
     workspaces.data,
     workspaces.isLoading,
+    workspaces.isError,
     workspaceId,
     displayName,
     wantsFile,
@@ -476,6 +495,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
     spec,
     descriptor,
     isVrSource,
+    isSourceRepo,
     vrSource,
     sourceConnections.isLoading,
     selectedSourceConnection,
@@ -571,11 +591,35 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
         onDone?.({ id: t.id, display_name: displayName, kind: spec.key });
         return;
       }
+      if (module === "malware" && spec.mode === "mal-source") {
+        const builtDescriptor = buildVRSourceDescriptor({
+          sourceType: vrSource,
+          repoUrl: descriptor.repo_url,
+          connection: selectedSourceConnection,
+          repository: icuhubRepository,
+          ref: vrSource === "icuhub" ? icuhubRef : descriptor.ref,
+        });
+        const descriptorBody: MalwareTargetCreatePayload["descriptor"] = {};
+        for (const key of ["repo_url", "ref", "icuhub_connection_id", "icuhub_repository"] as const) {
+          const value = builtDescriptor[key];
+          if (typeof value === "string") descriptorBody[key] = value;
+        }
+        const t = await createMal.mutateAsync({
+          workspace_id: workspaceId,
+          display_name: displayName,
+          kind: "source_repo",
+          descriptor: descriptorBody,
+          tags,
+        });
+        setCreated({ id: t.id, display_name: t.display_name, kind: t.kind });
+        onDone?.({ id: t.id, display_name: t.display_name, kind: t.kind });
+        return;
+      }
       if (module === "malware" && spec.mode === "mal-upload" && file) {
         const t = await uploadMal.mutateAsync({
           workspace_id: workspaceId,
           display_name: displayName,
-          kind: spec.key as MalwareTargetKind,
+          kind: spec.key as MalwareUploadTargetKind,
           sample: file,
           tags,
         });
@@ -612,8 +656,8 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
           ? String((err as ApiError).message || "").slice(0, 400)
           : "unknown error";
       setError(archiveTargetId
-        ? `Target ${archiveTargetId} was created and will be reused; no duplicate target will be created. ${msg}`
-        : msg);
+        ? `Target ${archiveTargetId} was created and will be reused; no duplicate target will be created. ${msg}. Your entries and selected file are preserved.`
+        : `${msg}. Your entries and selected file are preserved.`);
     }
   }
 
@@ -664,7 +708,11 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
         {wsLoading ? (
           <div className="flex items-center gap-2 text-[13px] text-muted-foreground" role="status"><Spinner aria-label="Loading workspaces" /><span>loading workspaces…</span></div>
         ) : wsError ? (
-          <Alert variant="destructive"><AlertDescription>failed to load workspaces</AlertDescription></Alert>
+          <Alert variant="destructive">
+            <AlertTitle>Could not load workspaces</AlertTitle>
+            <AlertDescription>{apiErrDetail(workspaces.error)} Your entries are preserved.</AlertDescription>
+            <Button type="button" variant="outline" size="sm" onClick={() => void workspaces.refetch()}>Retry workspaces</Button>
+          </Alert>
         ) : wsRows.length === 0 ? (
           <Empty className="gap-0 border-0 p-3"><EmptyDescription>no workspaces -- create one from {module} · workspaces first</EmptyDescription></Empty>
         ) : (
@@ -738,12 +786,12 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
     </FieldGroup>
   ) : null;
 
-  const vrSourceBlock: ReactNode = isVrSource ? (
+  const sourceRepoBlock: ReactNode = isSourceRepo ? (
     <FieldGroup>
       <Field>
         <FieldLabel>source</FieldLabel>
         <RadioGroup
-          aria-label="VR source"
+          aria-label={`${module} source repository`}
           className="flex flex-wrap gap-4"
           value={vrSource}
           onValueChange={(value) => {
@@ -757,10 +805,10 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
             if (fileInputRef.current) fileInputRef.current.value = "";
           }}
         >
-          {(["git", "icuhub", "archive"] as const).map((source) => (
+          {(module === "vr" ? (["git", "icuhub", "archive"] as const) : (["git", "icuhub"] as const)).map((source) => (
             <div key={source} className="flex items-center gap-2">
-              <RadioGroupItem id={`vr-source-${source}`} value={source} disabled={busy} />
-              <Label htmlFor={`vr-source-${source}`}>{source === "git" ? "Direct Git" : source === "icuhub" ? "ICUHUB" : "archive"}</Label>
+              <RadioGroupItem id={`repository-source-${source}`} value={source} disabled={busy} />
+              <Label htmlFor={`repository-source-${source}`}>{source === "git" ? "Direct Git" : source === "icuhub" ? "ICUHUB" : "archive"}</Label>
             </div>
           ))}
         </RadioGroup>
@@ -772,7 +820,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
             {sourceConnections.isLoading ? (
               <div className="flex items-center gap-2 text-[13px]" role="status"><Spinner /><span>loading grant-selected connections…</span></div>
             ) : sourceConnections.isError ? (
-              <Alert variant="destructive"><AlertDescription>failed to load active ICUHUB connections</AlertDescription></Alert>
+              <Alert variant="destructive"><AlertDescription className="flex flex-wrap items-center gap-2"><span className="flex-1">Failed to load active ICUHUB connections.</span><Button type="button" variant="outline" size="sm" onClick={() => void sourceConnections.refetch()}>Retry</Button></AlertDescription></Alert>
             ) : (sourceConnections.data ?? []).length === 0 ? (
               <Empty className="gap-0 border-0 p-3"><EmptyDescription>no active grant-selected source-control connections</EmptyDescription></Empty>
             ) : (
@@ -819,7 +867,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
   };
 
   const sourceBlock: ReactNode =
-    module === "malware" ? (
+    module === "malware" && !isSourceRepo ? (
       <Field>
         <div className="flex items-center gap-1.5">
           <FieldLabel>sample source</FieldLabel>
@@ -856,7 +904,9 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
             ? "POST /vr/targets → POST /vr/targets/{id}/upload"
             : spec.mode === "vr-descriptor"
               ? "POST /vr/targets (descriptor only)"
-              : spec.mode === "mal-descriptor"
+              : spec.mode === "mal-source"
+                ? "POST /malware/targets (source repository descriptor)"
+                : spec.mode === "mal-descriptor"
                 ? "POST /malware/targets (path descriptor)"
                 : "single-shot POST /malware/targets/upload"}
       </span>
@@ -888,7 +938,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
         }}
         onFinish={(): void => void onSubmit()}
         backLabel={created ? "close" : "cancel"}
-        finishLabel={pendingArchiveTargetId ? "retry upload" : spec.mode === "vr-descriptor" || spec.mode === "mal-descriptor" ? "create target" : "upload"}
+        finishLabel={pendingArchiveTargetId ? "retry upload" : spec.mode === "vr-descriptor" || spec.mode === "mal-descriptor" || spec.mode === "mal-source" ? "create target" : "upload"}
         busy={busy}
         error={error}
         onRetry={(): void => void onSubmit()}
@@ -917,7 +967,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
           </div>
           <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-auto p-3.5">
             {sourceBlock}
-            {vrSourceBlock}
+            {sourceRepoBlock}
             {basicsBlock}
             {fileBlock}
             {descriptorBlock}

@@ -136,6 +136,7 @@ export function OraclePanel({
             <div key={r.id} style={css("padding:var(--space-2) var(--space-3);border-bottom:1px solid var(--border-faint);")}>
               <button
                 type="button"
+                aria-label={`Open request ${r.id}: ${(r.intent ?? "request").replace(/_/g, " ")}, ${stateLabel.charAt(0).toUpperCase()}${stateLabel.slice(1)}`}
                 onClick={() => onDetail({ title: `req #${r.id} · ${intent}`, body: ledgerText(r.text) })}
                 className="xray-record-button"
                 style={css("display:block;padding:0;color:inherit;")}

@@ -281,7 +281,7 @@ describe("Systems rendered interaction and containment", () => {
     fireEvent.keyDown(first, { key: "Enter" });
     const detail = await screen.findByRole("complementary", { name: "System details edge-1" });
     expect(await within(detail).findByText("openssl")).toBeTruthy();
-    expect(within(detail).getByText("critical")).toBeTruthy();
+    expect(within(detail).getByText("Critical")).toBeTruthy();
     expect(within(detail).getByText("CVE-2026-0001")).toBeTruthy();
     expect(await within(detail).findByText("scan-1")).toBeTruthy();
     expect(within(detail).getByText("completed")).toBeTruthy();

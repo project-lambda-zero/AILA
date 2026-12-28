@@ -441,6 +441,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             await aclose()
     except (OSError, RuntimeError, AttributeError):
         _log.warning("AilaLLMClient aclose failed", exc_info=True)
+    try:
+        from aila.platform.mcp.mcp_session import close_shared_sessions
+
+        await close_shared_sessions()
+    except (OSError, RuntimeError):
+        _log.warning("MCP shared-session close failed", exc_info=True)
     _log.info("AILA platform shutdown complete")
 
 
@@ -805,6 +811,10 @@ def create_app() -> FastAPI:
     # RFC-11: Admin MCP instance catalog router (god-tier admin -- CRUD server rows)
     from aila.api.routers.mcp_instances import router as mcp_instances_router
     application.include_router(mcp_instances_router)
+
+    # Standalone ICUHUB configuration, probes, connections, and MCP discovery.
+    from aila.api.routers.icuhub import router as icuhub_router
+    application.include_router(icuhub_router)
 
     # Req 10 / 40: platform-owned MCP server health + call-log audit trail.
     # Collapses the pre-req-10 per-module operator MCP surfaces into one

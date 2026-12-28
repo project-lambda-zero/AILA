@@ -19,6 +19,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { UseMutationResult, UseQueryResult } from "@tanstack/react-query";
 
 import { apiFetch } from "./client";
+import { asRecord } from "./parse";
 
 /** Mirrors VRFuzzCampaignProposalSummary (subset the detail body renders). */
 export interface FuzzProposalRow {
@@ -119,6 +120,45 @@ export interface FuzzProposalAcceptResult {
 }
 
 const LIMIT = 200;
+
+export type FuzzEngineId = "afl++" | "afl++_qemu" | "libfuzzer" | "honggfuzz" | "fuzzilli_v8" | "v8_d8_sbx" | "jazzer" | "cargo-fuzz" | "go-fuzz" | "atheris";
+export type FuzzStrategyId = "mutational" | "coverage_guided" | "differential" | "generative" | "grammar";
+
+export interface VRFuzzCampaignCreatePayload {
+  target_id: string;
+  workspace_id: string;
+  name: string;
+  engine_id: FuzzEngineId;
+  strategy_id: FuzzStrategyId;
+  engine_config: Record<string, unknown>;
+  strategy_config: Record<string, unknown>;
+  duration_hours?: number;
+  analysis_system_id?: number;
+  notes: string;
+}
+
+export interface FuzzCampaignCreated {
+  id: string;
+}
+
+export function useCreateFuzzCampaign(): UseMutationResult<FuzzCampaignCreated, Error, VRFuzzCampaignCreatePayload> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (body) => {
+      const result = asRecord(await apiFetch<unknown>("/vr/fuzz/campaigns", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }));
+      if (!result || typeof result.id !== "string" || result.id === "") {
+        throw new Error("Invalid fuzz campaign creation response: id is required.");
+      }
+      return { id: result.id };
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["datapage", "/vr/fuzz/campaigns"] });
+    },
+  });
+}
 
 /** GET /vr/fuzz/proposals?target_id=<id>&offset=0&limit=200. */
 export function useFuzzProposals(

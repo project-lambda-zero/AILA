@@ -16,6 +16,13 @@ export type DataRow = Record<string, unknown>;
  * text; `kind` selects a shared semantic renderer (status/severity/time/cost)
  * from badges.tsx. Set `numeric` to force right alignment + tabular figures on
  * a computed column whose value has no backing row field to auto-detect. */
+export type SortDirection = "ascending" | "descending";
+
+export interface SortState {
+  field: string;
+  direction: SortDirection;
+}
+
 export interface PageColumn {
   field: string;
   label: string;
@@ -28,6 +35,12 @@ export interface PageColumn {
    * computed. Returning null/undefined keeps the row in the missing-last set. */
   sortValue?: (row: DataRow) => unknown;
   render?: (value: unknown, row: DataRow) => ReactNode;
+  /** Identifying columns stay visible and the first one is the row header. */
+  essential?: boolean;
+  /** Optional content-sizing hints. Cells wrap by default instead of clipping. */
+  width?: number | string;
+  minWidth?: number | string;
+  maxWidth?: number | string;
 }
 
 /** A filter control rendered under the page title. Filters apply to the
@@ -217,20 +230,22 @@ export interface PageListConfig {
   /** Filters rendered under the title. Each filter narrows the fetched rows
    * client-side, or is sent to the endpoint when `server` is set. */
   filters?: PageFilter[];
-  /** Server-side pagination chrome (prev/next, page N of M, total). Page size
-   * is 50 and `page`/`page_size` are sent to the endpoint, which must return
-   * a `total` (or `pages`) in the envelope. With `fetchAllPages` set,
-   * pagination slices the client-side filtered full set instead. When the
+  /** Initial single-column sort. Without an explicit value DataPage prefers a
+   * declared timestamp (newest first), then the first identity column. */
+  defaultSort?: SortState;
+  /** Server-side pagination chrome (previous/next, result range, total). The
+   * operator chooses 10/25/50/100 rows (25 by default, persisted per page).
+   * `page`/`page_size` are sent to the endpoint, which must return a `total`
+   * (or `pages`) in the envelope. With `fetchAllPages` set, pagination slices
+   * the client-side filtered full set instead. When the
    * endpoint paginates by `offset`/`limit` (and reports total in a `meta`
    * object or top-level), set `paginationParams: "offset"` to send
    * `offset`/`limit` and read `meta.total`. */
   pagination?: boolean;
   paginationParams?: "page" | "offset";
-  /** When set, the rendered (filtered, paginated) rows are partitioned into
-   * sections keyed by `row[groupBy]`. Group keys sort by localeCompare; within
-   * each group, active rows (`status`/`is_active` == "active") float to the
-   * top, then remaining rows sort by `created_at` ascending (oldest candidate
-   * first). Unset -> flat rendering. */
+  /** When set, the rendered (filtered, sorted, paginated) rows are partitioned
+   * into sections keyed by `row[groupBy]`. Group and row order remain stable;
+   * unset -> flat rendering. */
   groupBy?: string;
 }
 

@@ -13,6 +13,7 @@ forces one behavior across every module.
 """
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
@@ -21,11 +22,18 @@ from typing import TYPE_CHECKING, Any, Protocol
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import select as _select
 
+from aila.platform.agents.auto_steering import post_manual_steering
 from aila.platform.contracts import utc_now
 from aila.platform.contracts.enums import BranchStatus, InvestigationStatus
 from aila.platform.services.investigation_lifecycle import (
     branch_recovery_kwargs,
     merge_branch_recovery_state,
+)
+from aila.platform.services.outcome_review import (
+    OUTCOME_STATE_APPROVED,
+    OUTCOME_STATE_DISPATCHED,
+    OUTCOME_STATE_REJECTED,
+    VOTE_REJECT,
 )
 from aila.platform.services.specialist_registry import SpecialistAgentRegistry
 from aila.platform.uow import UnitOfWork
@@ -43,10 +51,25 @@ _log = logging.getLogger(__name__)
 
 __all__ = [
     "ActionDispatcher",
+    "MAX_REENQUEUE_CYCLES",
     "InvestigationStateBindings",
     "InvestigationStateHooks",
     "state_investigation_setup",
 ]
+
+# E-2 -- ceiling on the number of ``primary_reenqueue_after_terminal``
+# branches the setup self-heal will fork for one investigation. Each prior
+# cycle that ended ABANDONED with no accepted outcome counts once; at the
+# ceiling setup stops forking and marks the investigation STALLED
+# (resumable via recovery) rather than spinning a fresh no-progress branch
+# on every re-enqueue. One live investigation churned 47 such branches
+# before this bound landed.
+MAX_REENQUEUE_CYCLES: int = 3
+
+# Dedup key for the single operator message posted when re-enqueue thrash
+# trips the ceiling. Scoped per investigation by the auto-steering
+# partial-unique index, so exactly one un-acked stall notice exists at a time.
+_REENQUEUE_STALLED_STEERING_KEY: str = "reenqueue_thrash_stalled"
 
 # Branch dispositions past which a branch cannot resume; the setup
 # self-heal forks a fresh primary rather than driving the loop on one.
@@ -70,6 +93,64 @@ _FAILURE_ESCALATION_THRESHOLD: int = 5
 # pattern lookup. Shared across modules on the platform; escalation is a
 # log-severity signal only, so cross-module counting is harmless.
 _CONSECUTIVE_PATTERN_LOOKUP_FAILURES: int = 0
+
+# Stable case_state observable key carrying quorum-rejection feedback into a
+# re-enqueued primary branch. ``_directive.*`` keys render at PROMPT POSITION
+# 2 (active-directives section) and are exempt from the agent-side observable
+# eviction policy, so the feedback survives into the fresh branch's first
+# turn. The re-enqueue fork path copies the prior primary's case_state
+# verbatim (no directive strip), so a directive injected here persists on the
+# forked row.
+_PRIOR_REJECTION_DIRECTIVE_KEY: str = "_directive.prior_rejection_feedback"
+
+
+def _inject_rejection_feedback(
+    case_state_json: str,
+    *,
+    rejected_answer: str,
+    reviews: list[dict[str, Any]],
+) -> str:
+    """Merge a prior-rejection-feedback directive into a case_state blob.
+
+    ``reviews`` is a compact list of ``{reviewer_voice, vote, comment}``
+    dicts describing why quorum refused the prior terminal outcome. The
+    directive is a single string observable (the active-directives renderer
+    only surfaces string values) so the re-enqueued branch sees the rejected
+    answer plus each objection and does not re-emit the same refuted finding.
+    Returns ``case_state_json`` unchanged when there is nothing to inject.
+    """
+    if not reviews:
+        return case_state_json
+    try:
+        data = json.loads(case_state_json or "{}")
+    except (ValueError, TypeError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    obs = data.get("observables")
+    if not isinstance(obs, dict):
+        obs = {}
+    lines = [
+        "*** PRIOR TERMINAL FINDING WAS REJECTED BY QUORUM ***",
+        "A prior primary branch submitted a terminal outcome that sibling",
+        "review rejected. Do NOT re-submit the same refuted answer. Address",
+        "each objection below before proposing a terminal outcome.",
+        "",
+        "Rejected answer:",
+        (rejected_answer or "(no answer text)")[:1600],
+        "",
+        "Reviewer objections:",
+    ]
+    for r in reviews:
+        voice = str(r.get("reviewer_voice") or "reviewer")
+        vote = str(r.get("vote") or "")
+        comment = str(r.get("comment") or "").strip()
+        if not comment:
+            continue
+        lines.append(f"- [{voice}] {vote}: {comment[:800]}")
+    obs[_PRIOR_REJECTION_DIRECTIVE_KEY] = "\n".join(lines)
+    data["observables"] = obs
+    return json.dumps(data)
 
 
 class ActionDispatcher(Protocol):
@@ -127,6 +208,12 @@ class InvestigationStateBindings:
     module_id: str | None = None
     message_model: type[Any] | None = None
     outcome_model: type[Any] | None = None
+    # Module outcome-review table model. Bound so the re-enqueue fork path
+    # can load the reviewer objections that rejected the prior terminal
+    # outcome and inject them as a directive into the fresh primary branch
+    # (E-1). ``None`` leaves the re-enqueue path behavior-identical -- no
+    # feedback directive is injected.
+    outcome_review_model: type[Any] | None = None
     task_fn: Callable[..., Awaitable[Any]] | None = None
     track: str | None = None
     config_source: Any = None
@@ -468,6 +555,105 @@ def state_investigation_setup(
                     ).order_by(bindings.branch_model.created_at.asc()).limit(1)
                 )).first()
                 if branch is None:
+                    # E-2 -- bound the re-enqueue self-heal. Count prior
+                    # primary branches this self-heal already forked for
+                    # this investigation that ended ABANDONED; each is one
+                    # unproductive re-enqueue cycle (0-1 turns, then
+                    # abandoned). At MAX_REENQUEUE_CYCLES with no accepted
+                    # outcome, forking another fresh primary only repeats
+                    # the churn -- stop, mark the investigation STALLED
+                    # (resumable), and post ONE operator message instead of
+                    # spinning branches forever.
+                    abandoned_reenqueues = len((await uow.session.exec(
+                        _select(bindings.branch_model.id).where(
+                            bindings.branch_model.investigation_id
+                            == investigation_id,
+                            bindings.branch_model.fork_reason
+                            == "primary_reenqueue_after_terminal",
+                            bindings.branch_model.status
+                            == BranchStatus.ABANDONED.value,
+                        )
+                    )).all())
+                    has_accepted_outcome = False
+                    if bindings.outcome_model is not None:
+                        accepted_outcome = (await uow.session.exec(
+                            _select(bindings.outcome_model.id).where(
+                                bindings.outcome_model.investigation_id
+                                == investigation_id,
+                                bindings.outcome_model.state.in_(
+                                    (
+                                        OUTCOME_STATE_APPROVED,
+                                        OUTCOME_STATE_DISPATCHED,
+                                    ),
+                                ),
+                            ).limit(1)
+                        )).first()
+                        has_accepted_outcome = accepted_outcome is not None
+                    if (
+                        abandoned_reenqueues >= MAX_REENQUEUE_CYCLES
+                        and not has_accepted_outcome
+                    ):
+                        stall_reason = (
+                            f"reenqueue_thrash:"
+                            f"{abandoned_reenqueues}/{MAX_REENQUEUE_CYCLES}"
+                        )
+                        stall_now = utc_now()
+                        inv.status = InvestigationStatus.STALLED.value
+                        inv.stopped_at = stall_now
+                        inv.updated_at = stall_now
+                        uow.session.add(inv)
+                        await uow.commit()
+                        _log.warning(
+                            "investigation_setup REENQUEUE_THRASH_STALLED "
+                            "inv=%s abandoned_reenqueues=%d cap=%d -- refusing "
+                            "to fork another primary; marked STALLED",
+                            investigation_id, abandoned_reenqueues,
+                            MAX_REENQUEUE_CYCLES,
+                        )
+                        if bindings.message_model is not None:
+                            await post_manual_steering(
+                                investigation_id,
+                                None,
+                                (
+                                    "*** INVESTIGATION STALLED -- RE-ENQUEUE "
+                                    "THRASH ***\n"
+                                    f"The engine forked {abandoned_reenqueues} "
+                                    "fresh primary branches after prior "
+                                    "terminal outcomes, and every one was "
+                                    "abandoned with no accepted outcome. "
+                                    "Re-enqueueing again would only repeat the "
+                                    "churn, so the investigation is stalled "
+                                    "pending operator input. Resume it after "
+                                    "adjusting scope, evidence, or the review "
+                                    "bar."
+                                ),
+                                _REENQUEUE_STALLED_STEERING_KEY,
+                                message_model=bindings.message_model,
+                                branch_model=bindings.branch_model,
+                            )
+                        # Clean terminal exit that does NOT clobber the
+                        # STALLED status just committed: the ``status_locked:``
+                        # exit_reason maps to None in resolve_final_status,
+                        # so emit leaves the row STALLED and closes any
+                        # orphan branches under ``investigation_stalled``.
+                        return StateResult(
+                            next_state="investigation_emit",
+                            output={
+                                "investigation_id": investigation_id,
+                                "branch_id": "",
+                                "strategy_family": inv.strategy_family,
+                                "auto_pilot": inv.auto_pilot,
+                                "cost_budget_usd": inv.cost_budget_usd,
+                                "team_id": inv.team_id,
+                                "cve_intel": [],
+                                "exit_reason": f"status_locked:{stall_reason}",
+                                "last_turn_idx": 0,
+                                "last_action": "",
+                                "outcome_id": None,
+                                "_dispatch_visited": dispatch_visited_pass_through,
+                                "_auto_continue_count": auto_continue_count_pass_through,
+                            },
+                        )
                     # Either the investigation row was created without its
                     # initial primary branch (defensive -- API contract says
                     # this can't happen) OR all prior primaries reached
@@ -494,6 +680,64 @@ def state_investigation_setup(
                     if prior_primary is not None:
                         inherited_case_state = prior_primary.case_state_json or "{}"
                         inherited_turn_count = prior_primary.turn_count or 0
+
+                    # E-1 -- feed reviewer rejection comments forward. The
+                    # prior primary's rejected terminal outcome and its
+                    # reviews carry WHY quorum refused it; without this the
+                    # fresh branch re-derives and re-submits the identical
+                    # refuted finding every re-enqueue cycle. Inject the
+                    # objections as a directive observable that survives the
+                    # verbatim case_state copy above and the fork-time
+                    # rejected/resolved strip (which only clears hypothesis
+                    # lists, never observables).
+                    if (
+                        bindings.outcome_model is not None
+                        and bindings.outcome_review_model is not None
+                    ):
+                        rejected_outcome = (await uow.session.exec(
+                            _select(bindings.outcome_model).where(
+                                bindings.outcome_model.investigation_id
+                                == investigation_id,
+                                bindings.outcome_model.state
+                                == OUTCOME_STATE_REJECTED,
+                                bindings.outcome_model.superseded_at.is_(None),
+                            ).order_by(
+                                bindings.outcome_model.created_at.desc(),
+                            ).limit(1)
+                        )).first()
+                        if rejected_outcome is not None:
+                            review_rows = (await uow.session.exec(
+                                _select(bindings.outcome_review_model).where(
+                                    bindings.outcome_review_model.outcome_id
+                                    == rejected_outcome.id,
+                                ).order_by(
+                                    bindings.outcome_review_model.created_at.asc(),
+                                )
+                            )).all()
+                            rejection_reviews = [
+                                {
+                                    "reviewer_voice": rr.reviewer_persona,
+                                    "vote": rr.vote,
+                                    "comment": rr.comment or "",
+                                }
+                                for rr in review_rows
+                                if str(rr.vote) == VOTE_REJECT
+                                and (rr.comment or "").strip()
+                            ]
+                            if rejection_reviews:
+                                try:
+                                    rejected_answer = str(
+                                        json.loads(
+                                            rejected_outcome.payload_json or "{}",
+                                        ).get("answer") or "",
+                                    )
+                                except (ValueError, TypeError):
+                                    rejected_answer = ""
+                                inherited_case_state = _inject_rejection_feedback(
+                                    inherited_case_state,
+                                    rejected_answer=rejected_answer,
+                                    reviews=rejection_reviews,
+                                )
 
                     branch = bindings.branch_model(
                         investigation_id=investigation_id,

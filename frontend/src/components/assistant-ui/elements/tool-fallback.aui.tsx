@@ -140,6 +140,7 @@ function ToolFallbackDuration({
 
 function ToolFallbackTrigger({
   toolName,
+  summary,
   status,
   isError,
   responseDeliveryStatus,
@@ -147,6 +148,7 @@ function ToolFallbackTrigger({
   ...props
 }: React.ComponentProps<typeof CollapsibleTrigger> & {
   toolName: string;
+  summary?: string | undefined;
   status?: ToolCallMessagePartStatus;
   isError?: ToolCallMessagePart["isError"];
   responseDeliveryStatus?: ToolCallMessagePart["responseDeliveryStatus"];
@@ -168,16 +170,19 @@ function ToolFallbackTrigger({
       : "Failed";
 
   const Icon = statusIconMap[statusType];
+  const displayName = toolDisplayName(toolName);
   const label =
     responseDeliveryStatus === "queued"
-      ? "Reply queued, not sent yet"
+      ? `Reply queued: ${displayName}`
       : statusType === "running"
-        ? "Running tool"
+        ? `Running ${displayName}`
         : statusType === "requires-action"
-          ? "Waiting on tool"
+          ? toolName === "ask_user"
+            ? "Question needs your answer"
+            : `${displayName} needs input`
           : statusType === "incomplete"
-            ? `${incompleteLabel} tool`
-            : "Used tool";
+            ? `${incompleteLabel}: ${displayName}`
+            : displayName;
 
   return (
     <CollapsibleTrigger
@@ -205,7 +210,8 @@ function ToolFallbackTrigger({
           isRunning && "shimmer motion-reduce:animate-none",
         )}
       >
-        {label}: <b>{toolName}</b>
+        {label}
+        {summary ? <span className="text-muted-foreground font-normal"> · {summary}</span> : null}
       </span>
       <ToolFallbackDuration />
       <ChevronDownIcon
@@ -258,14 +264,118 @@ function ToolFallbackContent({
   );
 }
 
+const isToolRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value) && !(value instanceof Error);
+
+const toolValue = (value: unknown, text: string | undefined): unknown => {
+  if (value !== undefined) return value;
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return text;
+  }
+};
+
+const toolFieldLabel = (key: string): string => {
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .trim();
+  return words ? words[0].toUpperCase() + words.slice(1) : "Value";
+};
+
+const TOOL_NAME_LABELS: Record<string, string> = {
+  ask_user: "Question",
+  connector_status: "Connector status",
+};
+
+const TOOL_SERVER_LABELS: Record<string, string> = {
+  audit_mcp: "Audit",
+  rea: "REA",
+  reverser_belt: "Reverser Belt",
+  android_mcp: "Android",
+};
+
+function toolDisplayName(toolName: string): string {
+  const exact = TOOL_NAME_LABELS[toolName];
+  if (exact) return exact;
+  const separator = toolName.indexOf(".");
+  const server = separator >= 0 ? toolName.slice(0, separator) : "";
+  const name = separator >= 0 ? toolName.slice(separator + 1) : toolName;
+  const label = toolFieldLabel(name);
+  return TOOL_SERVER_LABELS[server] ? `${TOOL_SERVER_LABELS[server]} ${label}` : label;
+}
+
+function toolCallSummary(args: unknown, argsText: string | undefined): string | undefined {
+  const value = toolValue(args, argsText);
+  if (!isToolRecord(value)) return undefined;
+  for (const key of ["query", "file_path", "symbol", "name", "target", "apk_path", "path"]) {
+    const candidate = value[key];
+    if (typeof candidate !== "string" || !candidate.trim()) continue;
+    const summary = candidate.trim();
+    return summary.length > 72 ? `${summary.slice(0, 69)}…` : summary;
+  }
+  return undefined;
+}
+
+const toolValueSummary = (value: unknown): string => {
+  if (typeof value === "string") return value;
+  if (value === null || value === undefined) return "None";
+  if (Array.isArray(value)) {
+    if (value.length === 0) return "No items";
+    const preview = value.slice(0, 4).map((item) =>
+      isToolRecord(item)
+        ? `${Object.keys(item).length} fields`
+        : Array.isArray(item)
+          ? `${item.length} items`
+          : String(item),
+    );
+    return `${value.length} ${value.length === 1 ? "item" : "items"}: ${preview.join(", ")}${value.length > 4 ? ", …" : ""}`;
+  }
+  if (isToolRecord(value)) {
+    const keys = Object.keys(value);
+    if (keys.length === 0) return "No fields";
+    return `${keys.length} ${keys.length === 1 ? "field" : "fields"}: ${keys.slice(0, 4).map(toolFieldLabel).join(", ")}${keys.length > 4 ? ", …" : ""}`;
+  }
+  return formatUnknownValue(value);
+};
+
+function ToolFields({ value }: { value: unknown }) {
+  if (!isToolRecord(value)) {
+    return (
+      <p className="aui-tool-fallback-scalar text-foreground/90 text-xs break-words whitespace-pre-wrap">
+        {toolValueSummary(value)}
+      </p>
+    );
+  }
+  const entries = Object.entries(value);
+  if (entries.length === 0) {
+    return <p className="text-muted-foreground text-xs">No fields</p>;
+  }
+  return (
+    <dl className="aui-tool-fallback-fields grid grid-cols-[minmax(6rem,auto)_minmax(0,1fr)] gap-x-3 gap-y-1.5 rounded-md bg-muted/50 p-2.5 text-xs">
+      {entries.map(([key, fieldValue]) => (
+        <div key={key} className="col-span-2 grid grid-cols-subgrid gap-x-3">
+          <dt className="text-muted-foreground font-medium">{toolFieldLabel(key)}</dt>
+          <dd className="text-foreground/90 min-w-0 break-words whitespace-pre-wrap">{toolValueSummary(fieldValue)}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 function ToolFallbackArgs({
+  args,
   argsText,
   className,
   ...props
 }: React.ComponentProps<"div"> & {
+  args?: unknown;
   argsText?: string;
 }) {
-  if (!argsText) return null;
+  const value = toolValue(args, argsText);
+  if (value === undefined) return null;
 
   return (
     <div
@@ -273,9 +383,10 @@ function ToolFallbackArgs({
       className={cn("aui-tool-fallback-args", className)}
       {...props}
     >
-      <pre className="aui-tool-fallback-args-value bg-muted/50 text-foreground/90 rounded-md p-2.5 text-xs break-words whitespace-pre-wrap">
-        {argsText}
-      </pre>
+      <p className="aui-tool-fallback-args-header text-muted-foreground text-xs font-medium">
+        Arguments
+      </p>
+      <ToolFields value={value} />
     </div>
   );
 }
@@ -313,11 +424,9 @@ function ToolFallbackResult({
       {...props}
     >
       <p className="aui-tool-fallback-result-header text-muted-foreground text-xs font-medium">
-        Result:
+        Result
       </p>
-      <pre className="aui-tool-fallback-result-content bg-muted/50 text-foreground/90 mt-1 rounded-md p-2.5 text-xs break-words whitespace-pre-wrap">
-        {formatUnknownValue(result, 2)}
-      </pre>
+      <ToolFields value={result} />
     </div>
   );
 }
@@ -541,12 +650,14 @@ function ToolFallbackApprovalQuestions({
   questions,
   dismissible,
   locked,
+  failed,
   onSend,
   onDismiss,
 }: {
   questions: readonly ToolApprovalQuestion[];
   dismissible: boolean;
   locked: boolean;
+  failed: boolean;
   onSend: (answers: Record<string, ToolApprovalAnswer>) => void;
   onDismiss: () => void;
 }) {
@@ -638,12 +749,17 @@ function ToolFallbackApprovalQuestions({
                           "h-auto flex-col items-start gap-0.5 py-2 text-start whitespace-normal",
                       )}
                       aria-pressed={pressed}
+                      aria-label={option.label}
+                      aria-describedby={option.description ? `question-${question.id}-option-${option.id}-description` : undefined}
                       onClick={() => toggle(question, option.id)}
                       disabled={locked}
                     >
                       <span>{option.label}</span>
                       {option.description ? (
-                        <span className="text-xs font-normal opacity-80">
+                        <span
+                          id={`question-${question.id}-option-${option.id}-description`}
+                          className="text-xs font-normal opacity-80"
+                        >
                           {option.description}
                         </span>
                       ) : null}
@@ -679,7 +795,7 @@ function ToolFallbackApprovalQuestions({
           onClick={send}
           disabled={locked || !complete}
         >
-          Send
+          {failed ? "Retry" : "Send"}
         </Button>
         {dismissible ? (
           <Button
@@ -981,6 +1097,9 @@ function ToolFallbackApprovalImpl({
       role="alert"
       className="aui-tool-fallback-approval-error text-destructive text-xs whitespace-pre-line"
     >
+      {question
+        ? "Your answer was not sent. Your selection and text are preserved. "
+        : "Your response was not sent. "}
       {error}
     </p>
   ) : null;
@@ -1012,7 +1131,24 @@ function ToolFallbackApprovalImpl({
     </div>
   ) : null;
 
-  if (approval?.display === "questions" && respondToApproval) {
+  if (question && respondToApproval && approval) {
+    const grouped = approval.display === "questions";
+    const questionId = approval.id;
+    const questions: readonly ToolApprovalQuestion[] = grouped
+      ? approval.questions ?? []
+      : [{
+          id: questionId,
+          prompt: approval.prompt ?? "Answer",
+          options: declaredOptions?.map((option) => ({
+            id: option.id,
+            label: approvalOptionLabel(option),
+            ...(option.description !== undefined
+              ? { description: option.description }
+              : {}),
+          })),
+          allowFreeform: acceptsText,
+          multiple: false,
+        }];
     return (
       <div
         data-slot="tool-fallback-approval"
@@ -1024,12 +1160,34 @@ function ToolFallbackApprovalImpl({
         {...props}
         ref={setPendingGroup}
       >
-        {promptText}
+        {grouped ? promptText : null}
         <ToolFallbackApprovalQuestions
-          questions={approval.questions ?? []}
-          dismissible={approval.dismissible === true}
+          questions={questions}
+          dismissible={dismissible}
           locked={locked}
-          onSend={(answers) => submit(() => respondToApproval({ answers }))}
+          failed={error !== null}
+          onSend={(answers) => {
+            if (grouped) {
+              submit(() => respondToApproval({ answers }));
+              return;
+            }
+            const response = answers[questionId]!;
+            const optionId = response.optionIds?.[0];
+            const text = response.text;
+            if (optionId === undefined) {
+              if (text !== undefined) {
+                submit(() => respondToApproval({ text }));
+              }
+              return;
+            }
+            const option = declaredOptions?.find((candidate) => candidate.id === optionId);
+            const answerText = text !== undefined ? { text } : {};
+            submit(() => respondToApproval(
+              option && !isKnownKind(option.kind)
+                ? { optionId, approved: true, ...answerText }
+                : { optionId, ...answerText },
+            ));
+          }}
           onDismiss={dismiss}
         />
         {errorText}
@@ -1213,6 +1371,7 @@ function ToolFallbackApprovalImpl({
 
 const ToolFallbackImpl: ToolCallMessagePartComponent = ({
   toolName,
+  args,
   argsText,
   result,
   isError,
@@ -1268,16 +1427,20 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
     <ToolFallbackRoot open={open} onOpenChange={setOpen}>
       <ToolFallbackTrigger
         toolName={toolName}
+        summary={toolCallSummary(args, argsText)}
         status={status}
         isError={isError}
         responseDeliveryStatus={responseDeliveryStatus}
       />
       <ToolFallbackContent>
         <ToolFallbackError status={status} />
-        <ToolFallbackArgs
-          argsText={argsText}
-          className={cn(isCancelled && "opacity-60")}
-        />
+        {(toolName !== "ask_user" || !shouldRenderApproval) && (
+          <ToolFallbackArgs
+            args={args}
+            argsText={argsText}
+            className={cn(isCancelled && "opacity-60")}
+          />
+        )}
         {shouldRenderApproval && (
           <ToolFallbackApproval
             addResult={addResult}

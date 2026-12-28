@@ -12,12 +12,13 @@ import type { JSX } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { formatCost } from "../badges";
 
 /* -------------------------------- types ---------------------------------- */
 
-export type Segment = "overview" | "detail" | "configs";
-export const SEGMENTS: Segment[] = ["overview", "detail", "configs"];
+export type Segment = "overview" | "estimates" | "detail" | "configs";
+export const SEGMENTS: Segment[] = ["overview", "estimates", "detail", "configs"];
 
 export type DimKind = "model" | "task_type" | "module";
 
@@ -100,7 +101,21 @@ export function monthShort(ym: string): string {
 }
 
 export function apiErrMessage(err: unknown): string {
-  if (err instanceof Error && err.message) return err.message;
+  if (err instanceof Error && err.message) {
+    try {
+      const parsed: unknown = JSON.parse(err.message);
+      if (typeof parsed === "string") return parsed;
+      if (parsed && typeof parsed === "object") {
+        const detail = "detail" in parsed ? parsed.detail : null;
+        const message = "message" in parsed ? parsed.message : null;
+        if (typeof detail === "string") return detail;
+        if (typeof message === "string") return message;
+      }
+    } catch {
+      // Plain-text errors are already readable.
+    }
+    return err.message;
+  }
   return "request failed";
 }
 
@@ -146,55 +161,78 @@ export function SpendChart(props: {
   height?: number;
 }): JSX.Element {
   const points = props.points;
-  const H = props.height ?? 160;
-  const W = 560;
+  const height = props.height ?? 190;
   if (points.length === 0) {
     return (
-      <Empty style={{ minHeight: H }}>
+      <Empty style={{ minHeight: height }}>
         <EmptyHeader><EmptyTitle>no spend recorded in this window</EmptyTitle></EmptyHeader>
       </Empty>
     );
   }
-  const padL = 6;
-  const padR = 6;
-  const padB = 20;
-  const padT = 10;
-  const max = Math.max(1e-9, ...points.map((p) => p.value));
-  const n = points.length;
-  const bandW = (W - padL - padR) / n;
-  const barW = Math.max(2, Math.min(bandW * 0.62, 46));
+  const width = Math.max(560, points.length * 72);
+  const padL = 12;
+  const padR = 12;
+  const padB = 36;
+  const padT = 16;
+  const max = Math.max(1e-9, ...points.map((point) => point.value));
+  const bandW = (width - padL - padR) / points.length;
+  const barW = Math.max(4, Math.min(bandW * 0.62, 48));
+  const summary = points.map((point) => `${point.label}: ${fmtUsd(point.value)}`).join("; ");
   return (
-    <svg
-      viewBox={`0 0 ${W} ${H}`}
-      className="block h-auto w-full"
-      preserveAspectRatio="xMidYMid meet"
-      role="img"
-      aria-label="spend over time"
-    >
-      <line x1={padL} y1={H - padB} x2={W - padR} y2={H - padB} stroke={CHART.grid} strokeWidth={1} />
-      {points.map((p, i) => {
-        const h = (p.value / max) * (H - padB - padT);
-        const x = padL + i * bandW + (bandW - barW) / 2;
-        const y = H - padB - h;
-        return (
-          <g key={`${p.label}-${i}`}>
-            <rect x={x} y={y} width={barW} height={Math.max(0, h)} fill={CHART.accent} rx={1}>
-              <title>{`${p.label}: ${fmtUsd(p.value)}`}</title>
-            </rect>
-            <text
-              x={padL + i * bandW + bandW / 2}
-              y={H - padB + 12}
-              fill={CHART.axis}
-              fontSize={12}
-              fontFamily="monospace"
-              textAnchor="middle"
-            >
-              {p.label}
-            </text>
-          </g>
-        );
-      })}
-    </svg>
+    <>
+      <div role="region" aria-label="Spend chart" tabIndex={0} className="max-w-full overflow-x-auto">
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          className="block h-auto w-full"
+          style={{ minWidth: width }}
+          preserveAspectRatio="xMidYMid meet"
+          role="img"
+          aria-label="spend over time"
+        >
+          <desc>{summary}</desc>
+          <line x1={padL} y1={height - padB} x2={width - padR} y2={height - padB} stroke={CHART.grid} strokeWidth={1} />
+          {points.map((point, index) => {
+            const barHeight = (point.value / max) * (height - padB - padT);
+            const x = padL + index * bandW + (bandW - barW) / 2;
+            const y = height - padB - barHeight;
+            return (
+              <g key={`${point.label}-${index}`}>
+                <rect x={x} y={y} width={barW} height={Math.max(0, barHeight)} fill={CHART.accent} rx={2}>
+                  <title>{`${point.label}: ${fmtUsd(point.value)}`}</title>
+                </rect>
+                <text
+                  x={padL + index * bandW + bandW / 2}
+                  y={height - padB + 24}
+                  fill={CHART.axis}
+                  fontSize={14}
+                  fontFamily="var(--font-sans)"
+                  textAnchor="middle"
+                >
+                  {point.label}
+                </text>
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+      <details>
+        <summary className="cursor-pointer text-sm text-muted-foreground">View exact spend values</summary>
+        <div role="region" aria-label="Exact spend values" tabIndex={0} className="max-w-full overflow-x-auto rounded-md border border-border">
+          <Table>
+            <TableCaption className="sr-only">Exact monthly spend values</TableCaption>
+            <TableHeader><TableRow><TableHead scope="col">Month</TableHead><TableHead scope="col" className="text-right">Cost</TableHead></TableRow></TableHeader>
+            <TableBody>
+              {points.map((point, index) => (
+                <TableRow key={`${point.label}-value-${index}`}>
+                  <TableCell className="font-medium">{point.label}</TableCell>
+                  <TableCell className="text-right">{fmtUsd(point.value)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      </details>
+    </>
   );
 }
 
@@ -232,6 +270,10 @@ export function BreakdownBars(props: {
           {items.map((item) => {
             const pct = (item.value / max) * 100;
             const active = props.activeKey === item.key;
+            const dimension = props.title.replace(/^by\s+/i, "");
+            const callCount = item.count == null
+              ? null
+              : `${fmtInt(item.count)} ${item.count === 1 ? "call" : "calls"}`;
             return (
               <Button
                 key={item.key}
@@ -240,6 +282,9 @@ export function BreakdownBars(props: {
                 disabled={!props.onPick}
                 onClick={() => props.onPick?.(item.key)}
                 aria-pressed={active}
+                aria-label={props.onPick
+                  ? `Filter by ${dimension}: ${item.label}. Cost ${fmtUsd(item.value)}${callCount ? `, ${callCount}` : ""}.`
+                  : undefined}
                 className={`grid h-auto w-full grid-cols-[minmax(90px,150px)_1fr_minmax(90px,auto)] items-center gap-2 whitespace-normal rounded-md border px-2 py-1 text-left ${active ? "border-primary bg-primary/10" : "border-transparent"}`}
               >
                 <span className="overflow-hidden text-ellipsis whitespace-nowrap font-mono text-[13px]" title={item.label}>
@@ -249,7 +294,7 @@ export function BreakdownBars(props: {
                   <span className="block h-full bg-primary/70" style={{ width: `${pct}%` }} />
                 </span>
                 <span className="text-right whitespace-nowrap font-mono text-[13px] text-muted-foreground">
-                  {fmtUsd(item.value)}{item.count != null ? ` · ${fmtInt(item.count)}` : ""}
+                  {fmtUsd(item.value)}{callCount ? ` · ${callCount}` : ""}
                 </span>
               </Button>
             );

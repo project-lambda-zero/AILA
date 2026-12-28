@@ -1,8 +1,9 @@
 import type { CSSProperties } from "react";
 
-import { css } from "../../css";
+import "../../ui/ui.css";
+import "./xray.css";
 
-// The five X-Ray layouts, switched by the status-bar buttons or number keys 1-5.
+// The five X-Ray layouts, switched by canonical tabs or number keys 1-5.
 export type XRayView = "overview" | "records" | "graphs" | "oracle" | "finding";
 
 export const VIEWS = [
@@ -36,8 +37,8 @@ export function parseView(section: string | null): XRayView {
 // Ordered pane ids per layout -- h/k and l/j cycle focus through these.
 export type LayoutPanes = Readonly<Record<XRayView, readonly string[]>>;
 
-// The overview layout's collapsible drawer columns, in mock order (right of the
-// wide turns panel). Each is a 30px vertical title strip that expands on hover.
+// Overview drawers share a responsive region beside/below the transcript.
+// Each has a native disclosure button and a separate pinned state.
 export const OVERVIEW_DRAWERS = ["brief", "records", "engine", "activity"] as const satisfies readonly string[];
 export type OverviewDrawer = (typeof OVERVIEW_DRAWERS)[number];
 
@@ -53,16 +54,19 @@ export const SHORTCUTS = [
   ["P", "pin / unpin a drawer"],
   ["p", "pause / resume the run"],
   ["?", "toggle this help"],
-  ["/  \u00b7  \u2318K", "command palette"],
+  ["/ · Ctrl/Cmd+K", "command palette"],
   ["Esc", "close zoom / help / palette"],
 ] as const satisfies readonly (readonly [key: string, action: string])[];
 
-// Per-pane focus ring + zoom style, spread onto each Panel as {...pv(id)}.
+// Per-pane focus, zoom, and responsive classes, spread onto each Panel as
+// {...pv(id)}. CSS classes serve every panel implementation; the canonical
+// X-Ray Panel also exposes semantic focus and inline geometry directly.
 export interface PaneProps {
   focused: boolean;
   style?: CSSProperties;
+  className?: string;
 }
-export type PaneView = (id: string) => PaneProps;
+export type PaneView = (id: string, className?: string) => PaneProps;
 
-// Shared grid for the four-pane layouts.
-export const grid2 = css("flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:var(--space-3);padding:var(--space-3);");
+// Shared responsive grid for the four-pane layouts.
+export const grid2 = "xray-grid-2";

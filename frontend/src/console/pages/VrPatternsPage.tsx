@@ -7,7 +7,7 @@ import { fetchFieldOptions } from "../../api/mutations";
 import type { FieldOption } from "../../api/mutations";
 import { asRecord } from "../../api/parse";
 import type { PageOpenerProps, WindowChromeProps } from "../contract";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -74,8 +74,7 @@ function ApplicablePreview({
 
   const canRun = workspaceId !== "" && query.trim() !== "" && !running;
 
-  const run = async (e: FormEvent): Promise<void> => {
-    e.preventDefault();
+  const runPreview = async (): Promise<void> => {
     if (!canRun) return;
     setRunning(true);
     setError(null);
@@ -89,11 +88,15 @@ function ApplicablePreview({
       const raw = await apiFetch<unknown>(`/vr/patterns/applicable?${params.toString()}`);
       setResults(toRanked(raw));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "request failed");
-      setResults(null);
+      setError(err instanceof Error ? err.message : "The preview request failed.");
     } finally {
       setRunning(false);
     }
+  };
+
+  const run = (event: FormEvent): void => {
+    event.preventDefault();
+    void runPreview();
   };
 
   return (
@@ -117,6 +120,13 @@ function ApplicablePreview({
             simulate the retrieval gate an agent hits: only active patterns in the workspace/team/global scope chain are ranked and returned.
           </DialogDescription>
           <FieldGroup className="gap-3">
+            {wsQ.isError ? (
+              <Alert variant="destructive">
+                <AlertTitle>Could not load workspaces</AlertTitle>
+                <AlertDescription>{wsQ.error instanceof Error ? wsQ.error.message : "The workspace request failed."}</AlertDescription>
+                <AlertAction><Button type="button" variant="outline" size="sm" disabled={wsQ.isFetching} onClick={() => void wsQ.refetch()}>Retry workspaces</Button></AlertAction>
+              </Alert>
+            ) : null}
             <div className="grid gap-3 sm:grid-cols-2">
               <Field>
                 <FieldLabel htmlFor="pattern-preview-workspace">workspace *</FieldLabel>
@@ -124,7 +134,7 @@ function ApplicablePreview({
                   value={workspaceId || "__none__"}
                   onValueChange={(value) => setWorkspaceId(value === null || value === "__none__" ? "" : value)}
                 >
-                  <SelectTrigger id="pattern-preview-workspace" className="w-full" aria-label="workspace">
+                  <SelectTrigger id="pattern-preview-workspace" className="w-full" aria-label="workspace" disabled={wsQ.isLoading || wsQ.isError}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -189,15 +199,16 @@ function ApplicablePreview({
         <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-auto px-4 py-3">
           {error ? (
             <Alert variant="destructive">
-              <AlertTitle>Preview failed</AlertTitle>
+              <AlertTitle>{results !== null ? "Showing the previous pattern results" : "Preview failed"}</AlertTitle>
               <AlertDescription>{error}</AlertDescription>
+              <AlertAction><Button type="button" variant="outline" size="sm" disabled={!canRun} onClick={() => void runPreview()}>Retry preview</Button></AlertAction>
             </Alert>
           ) : null}
-          {results === null ? (
+          {results === null && !error ? (
             <Empty className="gap-0 border-0 p-4">
               <EmptyDescription>choose a workspace and question, then run a preview.</EmptyDescription>
             </Empty>
-          ) : results.length === 0 ? (
+          ) : results === null ? null : results.length === 0 ? (
             <Empty className="gap-0 border-0 p-4">
               <EmptyDescription>no applicable patterns for this query.</EmptyDescription>
             </Empty>
@@ -212,8 +223,8 @@ function ApplicablePreview({
                 return (
                   <Card key={id} className="gap-2 py-2">
                     <CardHeader className="flex-row items-center justify-between gap-2 px-3">
-                      <CardTitle className="min-w-0 break-words text-sm font-normal">{String(p["summary"] ?? "—")}</CardTitle>
-                      <span className="shrink-0 font-mono text-[13px] tabular-nums text-primary">{r.score.toFixed(3)}</span>
+                      <CardTitle className="min-w-0 break-words text-sm font-normal">{String(p["summary"] ?? p["title"] ?? "Untitled pattern")}</CardTitle>
+                      <span className="shrink-0 font-mono text-[13px] tabular-nums text-primary" aria-label={`Relevance score ${r.score.toFixed(3)}`}>{r.score.toFixed(3)}</span>
                     </CardHeader>
                     <CardContent className="flex flex-wrap items-center gap-1.5 px-3">
                       <StatusBadge value={String(p["kind"] ?? "—").replace(/_/g, " ")} tone="muted" />

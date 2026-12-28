@@ -48,7 +48,8 @@ const STATUS_TONE: Record<string, Tone> = {
   created: "info",
   queued: "info",
   waiting: "info",
-  paused: "warn",
+  // A deliberate hold is neutral; an unhealthy stall needs attention.
+  paused: "info",
   stalled: "warn",
   // terminal states
   completed: "ok",
@@ -85,6 +86,34 @@ function toneFor(map: Record<string, Tone>, raw: unknown): Tone {
   return map[key] ?? "muted";
 }
 
+function badgeText(raw: unknown): string {
+  const text = String(raw ?? "").trim().replace(/[_.]+/g, " ").replace(/\s+/g, " ");
+  if (!text) return "Unknown";
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function SemanticBadge({ value, tone, kind }: { value: unknown; tone: Tone; kind: "Status" | "Severity" | "Workflow status" }): ReactNode {
+  const label = badgeText(value);
+  const color = TONE_COLOR[tone];
+  const icon = kind === "Severity" ? "\u25c6" : kind === "Workflow status" ? "\u25a0" : "\u25cf";
+  return (
+    <Badge
+      variant="outline"
+      aria-label={`${kind}: ${label}`}
+      data-badge-kind={kind === "Severity" ? "severity" : kind === "Status" ? "status" : "workflow"}
+      className="h-auto gap-1.5 rounded-sm px-2 py-0.5 font-sans text-sm font-normal"
+      style={{
+        borderColor: `${color}55`,
+        color,
+        background: `color-mix(in srgb, ${color} 8%, transparent)`,
+      }}
+    >
+      <span aria-hidden="true" className="shrink-0 text-xs">{icon}</span>
+      <span>{label}</span>
+    </Badge>
+  );
+}
+
 export function StatusBadge({ value, tone, label }: { value: unknown; tone?: Tone; label?: string }): ReactNode {
   const resolvedTone = tone ?? toneFor(STATUS_TONE, value);
   const Icon = TONE_ICON[resolvedTone];
@@ -97,7 +126,7 @@ export function StatusBadge({ value, tone, label }: { value: unknown; tone?: Ton
 }
 
 export function SeverityBadge({ value }: { value: unknown }): ReactNode {
-  return <StatusBadge value={value} tone={toneFor(SEVERITY_TONE, value)} />;
+  return <SemanticBadge value={value} tone={toneFor(SEVERITY_TONE, value)} kind="Severity" />;
 }
 
 /** Tone map for the platform finding-workflow lifecycle. Base states
@@ -128,7 +157,7 @@ const WORKFLOW_TONE: Record<string, Tone> = {
  * unrecognized value (module registered after this bundle shipped) so the
  * state text always renders instead of vanishing. */
 export function WorkflowStateBadge({ value }: { value: unknown }): ReactNode {
-  return <StatusBadge value={value} tone={toneFor(WORKFLOW_TONE, value)} />;
+  return <SemanticBadge value={value} tone={toneFor(WORKFLOW_TONE, value)} kind="Workflow status" />;
 }
 
 /** Left-edge ribbon color for a row, keyed on its status string. Returns a CSS

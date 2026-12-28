@@ -155,7 +155,7 @@ describe("Systems tag mutation feedback", () => {
     expect(await screen.findByText("tag environment assigned")).toBeTruthy();
     expect(screen.getAllByText("tag environment assigned")).toHaveLength(1);
     expect(screen.getByText("tag environment assigned").closest("[role=status]")).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "dismiss" }));
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss success notification" }));
   });
 
   it("announces a deleted system tag exactly once", async () => {
@@ -177,6 +177,6 @@ describe("Systems tag mutation feedback", () => {
     expect(await screen.findByText("tag environment deleted")).toBeTruthy();
     expect(screen.getAllByText("tag environment deleted")).toHaveLength(1);
     expect(screen.getByText("tag environment deleted").closest("[role=status]")).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "dismiss" }));
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss success notification" }));
   });
 });

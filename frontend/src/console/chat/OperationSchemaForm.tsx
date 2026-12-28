@@ -268,7 +268,11 @@ export function validateOperationArguments(root: JsonSchema, value: unknown): st
           schema.required?.includes(name) ?? false,
         );
       }
-      if (schema.additionalProperties) {
+      if (schema.additionalProperties === false) {
+        for (const name of Object.keys(object)) {
+          if (!(name in properties)) errors.push(`${pathLabel([...path, name])} is not declared by the tool schema.`);
+        }
+      } else if (schema.additionalProperties) {
         const dynamicSchema = typeof schema.additionalProperties === "object" ? schema.additionalProperties : {};
         for (const [name, item] of Object.entries(object)) {
           if (!(name in properties)) visit(dynamicSchema, item, [...path, name], true, true);

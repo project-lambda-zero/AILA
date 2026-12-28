@@ -49,9 +49,9 @@ export interface ForensicsCfg {
 
 export const INTAKE = {
   vr: {
-    title: "new investigation",
-    newLabel: "new investigation",
-    launch: "open investigation \u25b8",
+    title: "New investigation",
+    newLabel: "New investigation",
+    launch: "Launch investigation",
     invKinds: [
       "discovery",
       "audit",
@@ -91,9 +91,9 @@ export const INTAKE = {
     ],
   },
   malware: {
-    title: "upload sample",
-    newLabel: "upload sample",
-    launch: "upload + detonate \u25b8",
+    title: "Upload sample",
+    newLabel: "Upload sample",
+    launch: "Upload and detonate",
     invKinds: [
       "full_analysis",
       "triage",
@@ -107,8 +107,9 @@ export const INTAKE = {
       ["static_triage", "imports \u00b7 strings \u00b7 signatures"],
       ["behavior_profile", "detonate + observe (target_analysis)"],
     ],
-    groups: [["sample", "sample"]],
+    groups: [["source", "source"], ["sample", "sample"]],
     kinds: [
+      { k: "source_repo", l: "source repo", g: "source", inv: "full_analysis", fields: [["repo_url", "repo url", "https://github.com/org/proj"], ["ref", "ref / branch", "main"]] },
       { k: "pe_sample", l: "pe sample", g: "sample", fields: [["archive_password", "archive password (opt)", "infected"]] },
       { k: "elf_sample", l: "elf sample", g: "sample", fields: [["archive_password", "archive password (opt)", ""]] },
       { k: "mach_o_sample", l: "mach-o sample", g: "sample", fields: [] },
@@ -120,7 +121,7 @@ export const INTAKE = {
     ],
   },
   forensics: {
-    title: "spin up a forensic scene",
+    title: "New forensics case",
     projectKinds: [
       { k: "disk_evidence", l: "Disk Evidence", sub: "E01 / raw / memory / pcap -- full pipeline runs", explain: "the analyzer runs the standard intake -> collection -> deep_analysis pipeline over disk images / memory dumps / pcaps in the directory." },
       { k: "raw_directory", l: "Raw Directory", sub: "rootfs / loose logs -- intake only, ask directly", explain: "the analyzer runs intake only over a mounted rootfs or loose log set, then answers questions directly against the normalized artifacts." },

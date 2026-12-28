@@ -57,20 +57,20 @@ describe("SandboxHistoryTab request states and accessible table", () => {
     states.history.current = { data: undefined, isPending: true, isError: false, isFetching: true, error: null, refetch: vi.fn() };
     const view = render(<SandboxHistoryTab />);
     expect(screen.getByText("Loading recent executions…")).toBeTruthy();
-    expect(screen.queryByText("No recent execution records found.")).toBeNull();
+    expect(screen.queryByText("No recent executions. Commands run in the terminal will appear here.")).toBeNull();
     expect(screen.queryByRole("table")).toBeNull();
 
     const refetch = vi.fn();
     states.history.current = { data: undefined, isPending: false, isError: true, isFetching: false, error: new Error("offline"), refetch };
     view.rerender(<SandboxHistoryTab />);
     expect(screen.getByText("Could not load recent executions")).toBeTruthy();
-    expect(screen.queryByText("No recent execution records found.")).toBeNull();
+    expect(screen.queryByText("No recent executions. Commands run in the terminal will appear here.")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(refetch).toHaveBeenCalledOnce();
 
     states.history.current = { data: [], isPending: false, isError: false, isFetching: false, error: null, refetch };
     view.rerender(<SandboxHistoryTab />);
-    expect(screen.getByText("No recent execution records found.")).toBeTruthy();
+    expect(screen.getByText("No recent executions. Commands run in the terminal will appear here.")).toBeTruthy();
     expect(screen.queryByRole("table")).toBeNull();
   });
 

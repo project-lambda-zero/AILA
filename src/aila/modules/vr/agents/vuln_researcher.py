@@ -602,6 +602,26 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
                 )
                 .order_by(VRInvestigationOutcomeRecord.created_at.asc()),
             )).all()
+            # E-1 -- load the sibling reviews for these outcomes so the
+            # prompt can show WHY a prior submission was refuted. Without
+            # feeding the rejection comments forward, a re-enqueued branch
+            # re-derives and re-submits the same rejected finding.
+            reviews_by_outcome: dict[str, list[dict[str, Any]]] = {}
+            outcome_ids = [row.id for row in rows]
+            if outcome_ids:
+                review_rows = (await uow.session.exec(
+                    _select(VRInvestigationOutcomeReviewRecord)
+                    .where(
+                        VRInvestigationOutcomeReviewRecord.outcome_id.in_(outcome_ids),
+                    )
+                    .order_by(VRInvestigationOutcomeReviewRecord.created_at.asc()),
+                )).all()
+                for rr in review_rows:
+                    reviews_by_outcome.setdefault(rr.outcome_id, []).append({
+                        "reviewer_persona": rr.reviewer_persona,
+                        "vote": rr.vote,
+                        "comment": rr.comment or "",
+                    })
         out: list[dict[str, Any]] = []
         for row in rows:
             try:
@@ -624,6 +644,7 @@ class HonestVulnResearcher(AgentTurnRunnerBase):
                 "answer": payload.get("answer") or "",
                 "variant_hunt_orders": payload.get("variant_hunt_orders") or [],
                 "affected_components": payload.get("affected_components") or [],
+                "reviews": reviews_by_outcome.get(row.id, []),
             })
         return out
 
@@ -3575,6 +3596,20 @@ def _render_prior_submissions_section(
         lines.append("")
         lines.append(excerpt or "(empty)")
         lines.append("")
+        # E-1 -- surface the sibling objections that rejected this
+        # submission so the agent addresses them instead of re-emitting
+        # the same refuted answer.
+        reject_reviews = [
+            r for r in (o.get("reviews") or [])
+            if str(r.get("vote")) == "reject" and str(r.get("comment") or "").strip()
+        ]
+        if reject_reviews:
+            lines.append("Reviewer objections (this submission was rejected):")
+            for r in reject_reviews:
+                voice = str(r.get("reviewer_persona") or "reviewer")
+                comment = str(r.get("comment") or "").strip()[:800]
+                lines.append(f"- [{voice}] {comment}")
+            lines.append("")
     lines.append("# What this run must do")
     lines.append("")
     if investigation_kind == "variant_hunt":

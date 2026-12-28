@@ -362,7 +362,7 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
   const statusStrip = (
     <StatusStrip status={detailStatus} inactive={!detailActive} view={view} onNavigate={onNavigate} shell={shell}>
       <span style={{ display: "flex", alignItems: "center", padding: "0 var(--space-3)", textTransform: "none", letterSpacing: "0.04em" }}>1-5 layout &#183; hjkl focus &#183; f zoom &#183; / find &#183; p pause &#183; ? keys</span>
-      <span style={{ display: "flex", alignItems: "center", padding: "0 var(--space-3)", borderLeft: "1px solid var(--border-soft)", textTransform: "none" }}>{branchList.length} live loops</span>
+      <span style={{ display: "flex", alignItems: "center", padding: "0 var(--space-3)", borderLeft: "1px solid var(--border-soft)", textTransform: "none" }}>{branchList.length} {invRunning ? "live loops" : "branches"}</span>
     </StatusStrip>
   );
 

@@ -92,7 +92,7 @@ describe("EntriesPanel accessible table", () => {
     expect(queries.current.at(-1)?.offset).toBe(0);
 
     fireEvent.click(screen.getByRole("button", { name: "Go to next page" }));
-    expect(queries.current.at(-1)?.offset).toBe(50);
+    expect(queries.current.at(-1)?.offset).toBe(25);
     expect(screen.getByRole("button", { name: "Page 2" }).getAttribute("aria-current")).toBe("page");
   });
 });

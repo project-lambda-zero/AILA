@@ -10,7 +10,7 @@ import { useState } from "react";
 import type { JSX } from "react";
 
 import { useFuzzTelemetry, type FuzzTelemetryPoint } from "../../api/fuzz";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
@@ -66,8 +66,9 @@ export interface FuzzTelemetryChartProps {
 export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryChartProps): JSX.Element {
   const [metric, setMetric] = useState<MetricKey>("execs_per_sec");
   const q = useFuzzTelemetry(campaignId, live);
+  const points = q.data ?? [];
 
-  if (q.isLoading) {
+  if (q.isLoading && !q.data) {
     return (
       <div className="flex items-center gap-2 font-mono text-[13px] text-muted-foreground" role="status">
         <Spinner aria-label="Loading telemetry" />
@@ -75,16 +76,16 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
       </div>
     );
   }
-  if (q.isError) {
+  if (q.isError && points.length === 0) {
     return (
       <Alert variant="destructive">
         <AlertTitle>could not load telemetry</AlertTitle>
         <AlertDescription>{q.error.message}</AlertDescription>
+        <AlertAction><Button type="button" variant="outline" size="sm" disabled={q.isFetching} onClick={() => void q.refetch()}>Retry telemetry</Button></AlertAction>
       </Alert>
     );
   }
-  const points = q.data ?? [];
-  if (points.length === 0) {
+  if (!q.isError && points.length === 0) {
     return (
       <Empty className="gap-0 border-0 p-3">
         <EmptyDescription>no telemetry samples recorded for this campaign yet.</EmptyDescription>
@@ -123,9 +124,10 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
           viewBox={`0 0 ${VIEW_W} ${VIEW_H}`}
           preserveAspectRatio="none"
           role="img"
-          aria-label={`${spec.label} over time`}
-          className="block h-40 w-full"
+          aria-label={`${spec.label} over ${data.length} samples${latest ? `; latest value ${spec.format(latest.v)}` : ""}`}
+          className="block h-40 w-full min-w-0"
         >
+          <title>{`${spec.label} from ${TIME_FMT.format(t0)} to ${TIME_FMT.format(t1)}`}</title>
           {[0, 0.5, 1].map((f) => (
             <line
               key={f}
@@ -152,9 +154,9 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
           )}
         </svg>
         <span />
-        <div className="flex justify-between font-mono text-xs text-muted-foreground">
-          <span>{TIME_FMT.format(t0)}</span>
-          <span>{TIME_FMT.format(t1)}</span>
+        <div className="flex flex-wrap justify-between gap-2 font-mono text-xs text-muted-foreground">
+          <time dateTime={new Date(t0).toISOString()}>{TIME_FMT.format(t0)}</time>
+          <time dateTime={new Date(t1).toISOString()}>{TIME_FMT.format(t1)}</time>
         </div>
       </div>
     );
@@ -162,7 +164,7 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
 
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div role="group" aria-label="Telemetry metric" className="flex flex-wrap items-center gap-1.5">
         {METRIC_KEYS.map((k) => (
           <Button
             key={k}
@@ -183,6 +185,13 @@ export default function FuzzTelemetryChart({ campaignId, live }: FuzzTelemetryCh
           {q.isFetching ? ` · refreshing` : ""}
         </span>
       </div>
+      {q.isError ? (
+        <Alert variant="destructive">
+          <AlertTitle>Showing the last loaded telemetry</AlertTitle>
+          <AlertDescription>{q.error.message}</AlertDescription>
+          <AlertAction><Button type="button" variant="outline" size="sm" disabled={q.isFetching} onClick={() => void q.refetch()}>Retry telemetry</Button></AlertAction>
+        </Alert>
+      ) : null}
       {plot}
     </div>
   );

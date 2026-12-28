@@ -52,9 +52,12 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { StatusBadge } from "./badges";
+import CodeBlock from "./CodeBlock";
+import { CopyButton } from "./PromptViewer";
 import StructuredValue from "./StructuredValue";
 import SastAuditResults from "./SastAuditResults";
-import TargetInvestigations from "./TargetInvestigations";
+import TargetInvestigations, { parseInvestigationRows } from "./TargetInvestigations";
+import { VRTargetInvestigationSettings } from "./VRInvestigationSettings";
 import "./VRTargetDetail.css";
 
 
@@ -191,8 +194,6 @@ const sectionTitleCss = "text-xs uppercase tracking-widest text-foreground";
 const metaCss = "text-xs uppercase tracking-wider text-muted-foreground";
 const stageCardCss = "flex min-w-0 flex-col gap-1 rounded-md border border-border bg-muted/30 px-3 py-2";
 const stageHeadCss = "flex flex-wrap items-center gap-2";
-const errBoxCss = "m-0 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-md border border-destructive bg-destructive/10 px-2 py-1 font-mono text-[13px] leading-normal text-destructive";
-const stateBoxCss = "m-0 whitespace-pre-wrap break-words rounded-md border border-border bg-muted/30 px-2 py-1 font-mono text-[13px] leading-normal text-foreground";
 
 /** analysis_state has no entry in the shared status tone map for ready /
  * ingesting; map it here so ready reads success-green and ingesting reads
@@ -263,15 +264,34 @@ function KV({ label, children }: { label: string; children: ReactNode }): JSX.El
   );
 }
 
+function ErrorEvidence({ label, text }: { label: string; text: string }): JSX.Element {
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <strong>{label}</strong>
+        <CopyButton text={text} label={`Copy ${label.toLowerCase()}`} />
+      </div>
+      <CodeBlock code={text} language="text" />
+    </div>
+  );
+}
+
 function DomainInvestigations({
   investigations,
   onOpenXray,
+  onNewInvestigation,
 }: {
   investigations: readonly Investigation[];
   onOpenXray: (inv: Investigation) => void;
+  onNewInvestigation?: () => void;
 }): JSX.Element {
   if (investigations.length === 0) {
-    return <Empty className="target-investigations__state gap-0 border-0 p-3"><EmptyDescription>no investigation is running for this target.</EmptyDescription></Empty>;
+    return (
+      <Empty className="target-investigations__state gap-2 border-0 p-3">
+        <EmptyDescription>No investigations for this target yet. Create one to populate this result domain with evidence-backed records.</EmptyDescription>
+        {onNewInvestigation ? <Button type="button" size="sm" onClick={onNewInvestigation}>New investigation</Button> : null}
+      </Empty>
+    );
   }
   return (
     <div className="target-investigations">
@@ -283,6 +303,7 @@ function DomainInvestigations({
           variant="ghost"
           className="target-investigations__row h-auto w-full justify-start rounded-none"
           title={`open x-ray for ${inv.title}`}
+          aria-label={`Open X-Ray for ${inv.title}`}
           onClick={() => onOpenXray(inv)}
         >
           <StatusBadge value={inv.status} />
@@ -291,7 +312,8 @@ function DomainInvestigations({
           {typeof inv.branch_count === "number" ? (
             <span className="target-investigations__branches">{inv.branch_count} br</span>
           ) : null}
-          <ChevronRight className="target-investigations__open" aria-hidden="true" />
+          <span className="target-investigations__open">Open X-Ray</span>
+          <ChevronRight aria-hidden="true" />
         </Button>
       ))}
     </div>
@@ -333,9 +355,11 @@ export interface VRTargetDetailProps {
   row: Record<string, unknown>;
   /** Opens the X-Ray for one investigation, optionally at a focused layout. */
   onOpenXray: (inv: Investigation, section?: VRXraySection) => void;
+  /** Opens the existing intake flow with this target preselected. */
+  onNewInvestigation?: () => void;
 }
 
-export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps): JSX.Element {
+export default function VRTargetDetail({ row, onOpenXray, onNewInvestigation }: VRTargetDetailProps): JSX.Element {
   const id = readStr(row, "id") ?? "";
   const qc = useQueryClient();
 
@@ -356,7 +380,9 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
 
   const investigationsQ = useQuery({
     queryKey: ["target-investigations", "/vr/investigations", id],
-    queryFn: () => apiFetch<Investigation[]>(`/vr/investigations?target_id=${encodeURIComponent(id)}&limit=100`),
+    queryFn: async () => parseInvestigationRows(await apiFetch<unknown>(
+      `/vr/investigations?target_id=${encodeURIComponent(id)}&limit=100`,
+    )),
     enabled: entityLoaded,
     retry: false,
     refetchInterval: 15000,
@@ -545,6 +571,11 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
         >
           Open X-Ray
         </Button>
+        {onNewInvestigation ? (
+          <Button type="button" variant="default" className="vr-target-overview__new-investigation" onClick={onNewInvestigation}>
+            New investigation
+          </Button>
+        ) : null}
 
         <div className="vr-target-phase-strip" aria-label="Target analysis phases">
           {nativePhases.map((phase) => (
@@ -603,6 +634,7 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
             <DomainInvestigations
               investigations={investigations}
               onOpenXray={(inv) => onOpenXray(inv, selectedDomain.section)}
+              onNewInvestigation={onNewInvestigation}
             />
           </div>
         </section>
@@ -726,11 +758,7 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
           <KV label="analysis completed">{t.analysis_completed_at ?? NOT_RECORDED}</KV>
         </div>
 
-        {t.analysis_state_message ? (
-          <pre className={failed ? errBoxCss : stateBoxCss}>
-            {t.analysis_state_message}
-          </pre>
-        ) : null}
+        {t.analysis_state_message ? <ErrorEvidence label={failed ? "Analysis failure" : "Analysis state"} text={t.analysis_state_message} /> : null}
 
         <div className="flex flex-col gap-2">
           <div className={metaCss}>stages ({relevantStages.length})</div>
@@ -751,7 +779,7 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
                       started {info.started_at ?? NOT_RECORDED} {"\u00b7"} completed {info.completed_at ?? NOT_RECORDED}
                     </div>
                   ) : null}
-                  {stageFailed && info.error ? <pre className={errBoxCss}>{info.error}</pre> : null}
+                  {stageFailed && info.error ? <ErrorEvidence label={`${name.replace(/_/g, " ")} failure`} text={info.error} /> : null}
                 </div>
               );
             })
@@ -795,9 +823,14 @@ export default function VRTargetDetail({ row, onOpenXray }: VRTargetDetailProps)
         </Section>
       ) : null}
 
+      {/* Investigation-scoped secondary target ownership and comparison links. */}
+      <Section sectionKey="invSettings" title="investigation settings" open={open.invSettings ?? false} onToggle={() => toggle("invSettings")}>
+        <VRTargetInvestigationSettings targetId={id} />
+      </Section>
+
       {/* Investigations scoped to this target. */}
       <Section sectionKey="investigations" title="investigations" open={open.investigations ?? false} onToggle={() => toggle("investigations")}>
-        <TargetInvestigations targetId={id} endpoint="/vr/investigations" onOpenXray={onOpenXray} />
+        <TargetInvestigations targetId={id} endpoint="/vr/investigations" onOpenXray={onOpenXray} onNewInvestigation={onNewInvestigation} />
       </Section>
       </section>
     </div>

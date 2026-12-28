@@ -249,7 +249,7 @@ These are Vitest/jsdom tests, not evidence of a real-browser E2E pass. Do not de
 | `make coverage` | Backend pytest with coverage, excluding the two E2E files |
 | `make lint-frontend` | Shell oxlint/anti-slop lint |
 | `make build` or `make frontend-build` | Shell TypeScript check, Vite production build, and entry-bundle check |
-| `make security-scan` | `pip-audit --strict --desc` and Bandit |
+| `make security-scan` | `pip-audit --strict --desc --vulnerability-service osv` and Bandit |
 | Main GitHub CI backend job | Ruff, compileall, honesty, liveness, and liveness guard |
 | Main GitHub CI frontend job | Frozen pnpm install, workspace typecheck, shell production build, and oxlint |
 | Main GitHub CI test coverage | No pytest or Vitest step currently runs in that workflow |

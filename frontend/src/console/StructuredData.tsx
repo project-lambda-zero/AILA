@@ -1,6 +1,8 @@
+import { useId, useState } from "react";
 import type { JSX } from "react";
 
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   Table,
   TableBody,
@@ -14,6 +16,7 @@ import { cn } from "@/lib/utils";
 
 import { asRecord } from "../api/parse";
 import { formatTimestamp } from "./pages/badges";
+import { CopyButton } from "./pages/PromptViewer";
 
 const MAX_DEPTH = 8;
 const MAX_ITEMS = 50;
@@ -59,12 +62,45 @@ export function structuredEntries(record: Record<string, unknown>): [string, unk
   return Object.entries(record).filter(([key, value]) => !isInternalStructuredField(key, value));
 }
 
-function MissingValue({ children = "—" }: { children?: string }): JSX.Element {
+function MissingValue({ children = "Not provided" }: { children?: string }): JSX.Element {
   return <span className="text-muted-foreground" title="No value">{children}</span>;
 }
 
+function LongText({ value, detail }: { value: string; detail: boolean }): JSX.Element {
+  const [expanded, setExpanded] = useState(false);
+  const textId = useId();
+  const capped = value.length > CODE_LOOK_MAX;
+  const shown = capped && !expanded ? `${value.slice(0, CODE_LOOK_MAX)}…` : value;
+  return (
+    <div className="min-w-0">
+      <div
+        id={textId}
+        className={cn(
+          "whitespace-pre-wrap break-words text-[13px] leading-relaxed text-foreground",
+          detail && "max-h-80 overflow-auto rounded-md border border-border bg-muted/30 p-2 font-mono tabular-nums",
+        )}
+      >
+        {shown}
+      </div>
+      {capped ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-expanded={expanded}
+          aria-controls={textId}
+          onClick={() => setExpanded((current) => !current)}
+        >
+          {expanded ? "Show less" : "Show full text"}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 function Scalar({ value, detail }: { value: unknown; detail: boolean }): JSX.Element {
-  if (value === null || value === undefined || value === "") return <MissingValue />;
+  if (value === null || value === undefined) return <MissingValue />;
+  if (value === "") return <MissingValue>Empty text</MissingValue>;
   if (typeof value === "boolean") {
     if (!detail) return <span>{value ? "Yes" : "No"}</span>;
     return (
@@ -85,13 +121,7 @@ function Scalar({ value, detail }: { value: unknown; detail: boolean }): JSX.Ele
     if (/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.test(value.trim())) {
       return <time dateTime={value}>{formatTimestamp(value)}</time>;
     }
-    if (detail && (value.length > CODE_LOOK_MAX || value.includes("\n"))) {
-      return (
-        <pre className="m-0 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/30 p-2 font-mono text-[13px] leading-snug text-foreground tabular-nums">
-          {value}
-        </pre>
-      );
-    }
+    if (value.length > CODE_LOOK_MAX || /[\r\n]/.test(value)) return <LongText value={value} detail={detail} />;
     return <span className="whitespace-pre-wrap">{value}</span>;
   }
   if (typeof value === "number" || typeof value === "bigint") {
@@ -131,6 +161,278 @@ function unionKeys(rows: Record<string, unknown>[]): string[] {
   return order;
 }
 
+function formatRaw(value: unknown): string {
+  const ancestors: object[] = [];
+  try {
+    const text = JSON.stringify(
+      value,
+      function (this: unknown, _key, nested: unknown) {
+        if (typeof nested === "bigint") return nested.toString();
+        if (typeof nested !== "object" || nested === null) return nested;
+        while (ancestors.length > 0 && ancestors[ancestors.length - 1] !== this) ancestors.pop();
+        if (ancestors.includes(nested)) return "[Circular]";
+        ancestors.push(nested);
+        return nested;
+      },
+      2,
+    );
+    return text ?? String(value);
+  } catch {
+    return "Unable to serialize this value.";
+  }
+}
+
+function RawJsonDisclosure({ value }: { value: unknown }): JSX.Element {
+  const [raw, setRaw] = useState<string | null>(null);
+  return (
+    <details
+      className="mt-2 min-w-0"
+      onToggle={(event) => {
+        setRaw(event.currentTarget.open ? formatRaw(value) : null);
+      }}
+    >
+      <summary className="cursor-pointer text-sm text-muted-foreground">Raw JSON</summary>
+      {raw !== null ? (
+        <div className="mt-1 min-w-0">
+          <div className="mb-1 flex justify-end"><CopyButton text={raw} label="Copy JSON" /></div>
+          <pre className="m-0 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border bg-muted/30 p-2 font-mono text-[13px] leading-relaxed text-foreground"><code>{raw}</code></pre>
+        </div>
+      ) : null}
+    </details>
+  );
+}
+
+function CollectionToggle({ id, expanded, count, noun, onToggle }: {
+  id: string;
+  expanded: boolean;
+  count: number;
+  noun: string;
+  onToggle: () => void;
+}): JSX.Element {
+  return (
+    <Button type="button" variant="ghost" size="sm" aria-expanded={expanded} aria-controls={id} onClick={onToggle}>
+      {expanded ? `Show fewer ${noun}` : `Show all ${count} ${noun}`}
+    </Button>
+  );
+}
+
+function PrimitiveBadges({ values, label }: { values: unknown[]; label: string }): JSX.Element {
+  const [expanded, setExpanded] = useState(false);
+  const listId = useId();
+  const shown = expanded ? values : values.slice(0, MAX_ITEMS);
+  return (
+    <div className="min-w-0">
+      <span id={listId} className="inline-flex max-w-full flex-wrap gap-1" aria-label={label}>
+        {shown.map((item, index) => (
+          <Badge key={index} variant="outline" className="h-auto whitespace-normal break-words bg-muted/30 font-normal">
+            {item === null || item === undefined
+              ? "Not provided"
+              : item === ""
+                ? "Empty text"
+                : String(item)}
+          </Badge>
+        ))}
+      </span>
+      {values.length > MAX_ITEMS ? (
+        <CollectionToggle id={listId} expanded={expanded} count={values.length} noun="items" onToggle={() => setExpanded((current) => !current)} />
+      ) : null}
+    </div>
+  );
+}
+
+function StructuredList({ values, label, depth, detail }: {
+  values: unknown[];
+  label: string;
+  depth: number;
+  detail: boolean;
+}): JSX.Element {
+  const [expanded, setExpanded] = useState(false);
+  const listId = useId();
+  const shown = expanded ? values : values.slice(0, MAX_ITEMS);
+  const listDepth = detail ? depth + 1 : depth;
+  return (
+    <div className="min-w-0">
+      <ol id={listId} aria-label={detail ? "Structured list" : label} className="m-0 flex flex-col gap-1.5 pl-5">
+        {shown.map((item, index) => (
+          <li key={index}>
+            <StructuredData
+              value={item}
+              label={detail ? `Structured list item ${index + 1}` : `${label} item ${index + 1}`}
+              depth={listDepth + 1}
+              detail={false}
+            />
+          </li>
+        ))}
+      </ol>
+      {values.length > MAX_ITEMS ? (
+        <CollectionToggle id={listId} expanded={expanded} count={values.length} noun="items" onToggle={() => setExpanded((current) => !current)} />
+      ) : null}
+    </div>
+  );
+}
+
+function RecordTable({ rows, nonObjectItems, label, depth, detail }: {
+  rows: (Record<string, unknown> | null)[];
+  nonObjectItems: number;
+  label: string;
+  depth: number;
+  detail: boolean;
+}): JSX.Element {
+  const [allRows, setAllRows] = useState(false);
+  const [allColumns, setAllColumns] = useState(false);
+  const tableId = useId();
+  const visibleRecords = rows.map((item) => Object.fromEntries(structuredEntries(item ?? {})));
+  const availableColumns = unionKeys(visibleRecords);
+  const maxColumns = detail ? DETAIL_MAX_TABLE_COLUMNS : MAX_TABLE_COLUMNS;
+  const maxRows = detail ? DETAIL_MAX_TABLE_ROWS : MAX_ITEMS;
+  const columns = allColumns ? availableColumns : availableColumns.slice(0, maxColumns);
+  const shown = allRows ? visibleRecords : visibleRecords.slice(0, maxRows);
+  const tableLabel = detail ? "Structured records" : label;
+  if (columns.length === 0) return <MissingValue>No fields</MissingValue>;
+
+  const numericColumns = new Set(columns.filter((key) => visibleRecords.some((item) => {
+    const cell = item[key];
+    return typeof cell === "number" || typeof cell === "bigint";
+  })));
+  const table = (
+    <Table id={tableId} aria-label={tableLabel} className="bg-card text-[13px] text-card-foreground">
+      {!detail && !allRows && visibleRecords.length > maxRows ? <TableCaption>{maxRows} / {visibleRecords.length}</TableCaption> : null}
+      <TableHeader>
+        <TableRow>
+          {columns.map((key) => (
+            <TableHead
+              key={key}
+              scope="col"
+              className={cn(
+                "h-8 whitespace-normal break-words text-xs text-muted-foreground",
+                numericColumns.has(key) && "text-right font-mono tabular-nums",
+              )}
+            >
+              {structuredFieldLabel(key)}
+            </TableHead>
+          ))}
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {shown.map((item, index) => (
+          <TableRow key={index}>
+            {columns.map((key) => (
+              <TableCell
+                key={key}
+                className={cn(
+                  "max-w-70 align-top whitespace-normal break-words",
+                  numericColumns.has(key) && "text-right font-mono whitespace-nowrap tabular-nums",
+                )}
+              >
+                <StructuredData
+                  value={item[key]}
+                  label={detail ? "Structured value" : `${label} ${structuredFieldLabel(key).toLocaleLowerCase()}`}
+                  depth={depth + 1}
+                  detail={detail}
+                />
+              </TableCell>
+            ))}
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+  const omittedRows = visibleRecords.length - shown.length;
+  const omittedColumns = availableColumns.length - columns.length;
+  const notices = detail ? [
+    `Showing ${shown.length} of ${rows.length} object rows and ${columns.length} of ${availableColumns.length} columns.`,
+    omittedRows > 0 ? `${omittedRows} object row${omittedRows === 1 ? "" : "s"} omitted by the row limit.` : "",
+    omittedColumns > 0 ? `${omittedColumns} column${omittedColumns === 1 ? "" : "s"} omitted by the column limit.` : "",
+    nonObjectItems > 0 ? `${nonObjectItems} non-object item${nonObjectItems === 1 ? "" : "s"} omitted from the table.` : "",
+  ].filter(Boolean).join(" ") : "";
+  const controls = visibleRecords.length > maxRows || availableColumns.length > maxColumns ? (
+    <div className="flex flex-wrap gap-1">
+      {visibleRecords.length > maxRows ? (
+        <CollectionToggle id={tableId} expanded={allRows} count={visibleRecords.length} noun="rows" onToggle={() => setAllRows((current) => !current)} />
+      ) : null}
+      {availableColumns.length > maxColumns ? (
+        <CollectionToggle id={tableId} expanded={allColumns} count={availableColumns.length} noun="fields" onToggle={() => setAllColumns((current) => !current)} />
+      ) : null}
+    </div>
+  ) : null;
+
+  if (!detail) {
+    return (
+      <div className="max-w-full min-w-0">
+        <div className="overflow-auto rounded-md border border-border bg-card">{table}</div>
+        {controls}
+      </div>
+    );
+  }
+  return (
+    <div className="min-w-0">
+      <div
+        role="region"
+        aria-label={tableLabel}
+        tabIndex={0}
+        className="max-w-full min-w-0 overflow-x-auto rounded-md border border-border bg-card"
+      >
+        <p className="m-0 border-b border-border px-3 py-2 text-xs leading-relaxed text-muted-foreground">{notices}</p>
+        {table}
+      </div>
+      {controls}
+    </div>
+  );
+}
+
+function StructuredFields({ record, label, depth, detail }: {
+  record: Record<string, unknown>;
+  label: string;
+  depth: number;
+  detail: boolean;
+}): JSX.Element {
+  const [expanded, setExpanded] = useState(false);
+  const fieldsId = useId();
+  const allEntries = structuredEntries(record);
+  const entries = expanded ? allEntries : allEntries.slice(0, MAX_FIELDS);
+  if (allEntries.length === 0) return <MissingValue>No fields</MissingValue>;
+  return (
+    <div className="min-w-0">
+      <dl
+        id={fieldsId}
+        aria-label={label}
+        className={cn(
+          "m-0 grid min-w-0 content-start gap-x-3 gap-y-1 font-sans text-[13px] leading-snug",
+          detail
+            ? "grid-cols-[minmax(120px,150px)_minmax(0,1fr)]"
+            : "grid-cols-[minmax(110px,max-content)_minmax(0,1fr)]",
+        )}
+      >
+        {entries.map(([key, item]) => {
+          const nested = asRecord(item) !== null || Array.isArray(item);
+          return (
+            <div key={key} className="contents">
+              <dt className={cn("break-words text-muted-foreground", detail && "text-xs tracking-wide")}>{structuredFieldLabel(key)}</dt>
+              <dd
+                className={cn(
+                  "m-0 min-w-0 break-words text-foreground",
+                  nested && "border-l border-border pl-2",
+                  nested && detail && "rounded-r-md bg-muted/30 py-1.5 pr-2",
+                )}
+              >
+                <StructuredData
+                  value={item}
+                  label={`${label} ${structuredFieldLabel(key).toLocaleLowerCase()}`}
+                  depth={depth + 1}
+                  detail={detail}
+                />
+              </dd>
+            </div>
+          );
+        })}
+      </dl>
+      {allEntries.length > MAX_FIELDS ? (
+        <CollectionToggle id={fieldsId} expanded={expanded} count={allEntries.length} noun="fields" onToggle={() => setExpanded((current) => !current)} />
+      ) : null}
+    </div>
+  );
+}
+
 interface StructuredDataProps {
   value: unknown;
   label?: string;
@@ -139,7 +441,7 @@ interface StructuredDataProps {
   detail?: boolean;
 }
 
-export function StructuredData({
+function StructuredDataView({
   value,
   label = "Structured data",
   depth = 0,
@@ -175,163 +477,42 @@ export function StructuredData({
   }
 
   if (Array.isArray(renderedValue)) {
-    if (renderedValue.length === 0) return <MissingValue />;
+    if (renderedValue.length === 0) return <MissingValue>No items</MissingValue>;
 
     if (detail && renderedValue.every((item) => item === null || typeof item !== "object")) {
-      return (
-        <span className="inline-flex max-w-full flex-wrap gap-1" aria-label={label}>
-          {renderedValue.map((item, index) => (
-            <Badge key={index} variant="outline" className="h-auto whitespace-normal break-words bg-muted/30 font-normal">
-              {item === null || item === undefined || item === "" ? "—" : String(item)}
-            </Badge>
-          ))}
-        </span>
-      );
+      return <PrimitiveBadges values={renderedValue} label={label} />;
     }
 
-    const sourceRows = detail ? renderedValue : renderedValue.slice(0, MAX_ITEMS);
+    const sourceRows = renderedValue;
     const sourceRecords = sourceRows.map(asRecord);
     const objectRows = detail
       ? sourceRecords.filter((item): item is Record<string, unknown> => item !== null)
       : sourceRecords;
     const nonObjectItems = detail ? renderedValue.length - objectRows.length : 0;
     if (objectRows.length > 0 && (detail || objectRows.length === sourceRows.length)) {
-      const visibleRecords = objectRows.map((item) => Object.fromEntries(structuredEntries(item ?? {})));
-      const allColumns = unionKeys(visibleRecords);
-      const maxColumns = detail ? DETAIL_MAX_TABLE_COLUMNS : MAX_TABLE_COLUMNS;
-      const maxRows = detail ? DETAIL_MAX_TABLE_ROWS : MAX_ITEMS;
-      const columns = allColumns.slice(0, maxColumns);
-      if (columns.length === 0) return <MissingValue />;
-      const shown = visibleRecords.slice(0, maxRows);
-      const numericColumns = new Set(columns.filter((key) => visibleRecords.some((item) => {
-        const cell = item[key];
-        return typeof cell === "number" || typeof cell === "bigint";
-      })));
-      const tableLabel = detail ? "Structured records" : label;
-      const table = (
-        <Table aria-label={tableLabel} className="bg-card text-[13px] text-card-foreground">
-          {!detail && renderedValue.length > maxRows ? <TableCaption>{maxRows} / {renderedValue.length}</TableCaption> : null}
-          <TableHeader>
-            <TableRow>
-              {columns.map((key) => (
-                <TableHead
-                  key={key}
-                  scope="col"
-                  className={cn(
-                    "h-8 whitespace-normal break-words text-xs text-muted-foreground",
-                    numericColumns.has(key) && "text-right font-mono tabular-nums",
-                  )}
-                >
-                  {structuredFieldLabel(key)}
-                </TableHead>
-              ))}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {shown.map((item, index) => (
-              <TableRow key={index}>
-                {columns.map((key) => (
-                  <TableCell
-                    key={key}
-                    className={cn(
-                      "max-w-70 align-top whitespace-normal break-words",
-                      numericColumns.has(key) && "text-right font-mono whitespace-nowrap tabular-nums",
-                    )}
-                  >
-                    <StructuredData
-                      value={item[key]}
-                      label={detail ? "Structured value" : `${label} ${structuredFieldLabel(key).toLocaleLowerCase()}`}
-                      depth={depth + 1}
-                      detail={detail}
-                    />
-                  </TableCell>
-                ))}
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      );
-      if (!detail) return <div className="max-w-full min-w-0 overflow-auto rounded-md border border-border bg-card">{table}</div>;
-
-      const omittedRows = visibleRecords.length - shown.length;
-      const omittedColumns = allColumns.length - columns.length;
-      const notices = [
-        `Showing ${shown.length} of ${objectRows.length} object rows and ${columns.length} of ${allColumns.length} columns.`,
-        omittedRows > 0 ? `${omittedRows} object row${omittedRows === 1 ? "" : "s"} omitted by the row limit.` : "",
-        omittedColumns > 0 ? `${omittedColumns} column${omittedColumns === 1 ? "" : "s"} omitted by the column limit.` : "",
-        nonObjectItems > 0 ? `${nonObjectItems} non-object item${nonObjectItems === 1 ? "" : "s"} omitted from the table.` : "",
-      ].filter(Boolean).join(" ");
-      return (
-        <div
-          role="region"
-          aria-label={tableLabel}
-          tabIndex={0}
-          className="max-w-full min-w-0 overflow-x-auto rounded-md border border-border bg-card"
-        >
-          <p className="m-0 border-b border-border px-3 py-2 text-xs leading-relaxed text-muted-foreground">{notices}</p>
-          {table}
-        </div>
-      );
+      return <RecordTable rows={objectRows} nonObjectItems={nonObjectItems} label={label} depth={depth} detail={detail} />;
     }
 
-    if (detail && objectRows.length > 0) return <MissingValue />;
-    const listDepth = detail ? depth + 1 : depth;
-    const rows = renderedValue.slice(0, MAX_ITEMS);
-    return (
-      <ol aria-label={detail ? "Structured list" : label} className="m-0 flex flex-col gap-1.5 pl-5">
-        {rows.map((item, index) => (
-          <li key={index}>
-            <StructuredData
-              value={item}
-              label={detail ? `Structured list item ${index + 1}` : `${label} item ${index + 1}`}
-              depth={listDepth + 1}
-              detail={false}
-            />
-          </li>
-        ))}
-        {renderedValue.length > MAX_ITEMS ? <li className="text-muted-foreground">{renderedValue.length - MAX_ITEMS} more</li> : null}
-      </ol>
-    );
+    if (detail && objectRows.length > 0) return <MissingValue>No fields</MissingValue>;
+    return <StructuredList values={renderedValue} label={label} depth={depth} detail={detail} />;
   }
 
-  const allEntries = structuredEntries(record ?? {});
-  const entries = detail ? allEntries : allEntries.slice(0, MAX_FIELDS);
-  if (entries.length === 0) return <MissingValue />;
+  return <StructuredFields record={record ?? {}} label={label} depth={depth} detail={detail} />;
+}
+
+export function StructuredData({
+  value,
+  label = "Structured data",
+  depth = 0,
+  detail = false,
+}: StructuredDataProps): JSX.Element {
+  const view = <StructuredDataView value={value} label={label} depth={depth} detail={detail} />;
+  if (depth !== 0 || (!Array.isArray(value) && asRecord(value) === null)) return view;
   return (
-    <dl
-      aria-label={label}
-      className={cn(
-        "m-0 grid min-w-0 content-start gap-x-3 gap-y-1 font-sans text-[13px] leading-snug",
-        detail
-          ? "grid-cols-[minmax(120px,150px)_minmax(0,1fr)]"
-          : "grid-cols-[minmax(110px,max-content)_minmax(0,1fr)]",
-      )}
-    >
-      {entries.map(([key, item]) => {
-        const nested = asRecord(item) !== null || Array.isArray(item);
-        return (
-          <div key={key} className="contents">
-            <dt className={cn("break-words text-muted-foreground", detail && "text-xs tracking-wide")}>{structuredFieldLabel(key)}</dt>
-            <dd
-              className={cn(
-                "m-0 min-w-0 break-words text-foreground",
-                nested && "border-l border-border pl-2",
-                nested && detail && "rounded-r-md bg-muted/30 py-1.5 pr-2",
-              )}
-            >
-              <StructuredData
-                value={item}
-                label={`${label} ${structuredFieldLabel(key).toLocaleLowerCase()}`}
-                depth={depth + 1}
-                detail={detail}
-              />
-            </dd>
-          </div>
-        );
-      })}
-      {!detail && allEntries.length > MAX_FIELDS ? (
-        <div className="contents"><dt className="text-muted-foreground">…</dt><dd className="m-0 text-foreground">{allEntries.length - MAX_FIELDS} more</dd></div>
-      ) : null}
-    </dl>
+    <div className="min-w-0">
+      {view}
+      <RawJsonDisclosure value={value} />
+    </div>
   );
 }
+

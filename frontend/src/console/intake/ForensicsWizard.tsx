@@ -11,6 +11,7 @@ import { fetchWorkerResult } from "../../api/workerJobs";
 import type { TaskActionResponse } from "../../api/workerJobs";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -42,6 +43,9 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
   // readiness-check result. `fxBusy` gates the launch button; the readiness
   // stages come from the backend result, not a local animation.
   const [fxSystems, setFxSystems] = useState<Array<{ id: number; name: string; host: string; distro: string }>>([]);
+  const [fxSystemsLoading, setFxSystemsLoading] = useState(true);
+  const [fxSystemsError, setFxSystemsError] = useState<string | null>(null);
+  const [fxSystemsReload, setFxSystemsReload] = useState(0);
   const [fxBusy, setFxBusy] = useState<boolean>(false);
   // The project this wizard created and the create request body it was
   // created from. Retry reuses it while that body is unchanged, so a failed
@@ -52,20 +56,25 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
   const [fxError, setFxError] = useState<string | null>(null);
 
   // The analyzer select needs real registered systems (the backend requires a
-  // numeric system_id, not a display label). Fetch once on mount.
+  // numeric system_id, not a display label). Retry keeps the current entries.
   useEffect(() => {
     let live = true;
+    setFxSystemsLoading(true);
+    setFxSystemsError(null);
     apiFetch<{ items?: Array<{ id: number; name: string; host: string; distro: string }> }>("/systems?page_size=100")
       .then((data) => {
         if (live) setFxSystems(data.items ?? []);
       })
-      .catch(() => {
-        if (live) setFxSystems([]);
+      .catch((error: unknown) => {
+        if (live) setFxSystemsError(error instanceof Error ? error.message : "Request failed");
+      })
+      .finally(() => {
+        if (live) setFxSystemsLoading(false);
       });
     return () => {
       live = false;
     };
-  }, []);
+  }, [fxSystemsReload]);
 
   const setDescField = (name: string, value: string): void => {
     setDesc((d) => ({ ...d, [name]: value }));
@@ -216,7 +225,7 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
           </Field>
           <Field>
             <FieldLabel htmlFor="forensics-analyzer-machine">Analyzer Machine</FieldLabel>
-            <Select value={machineId || null} onValueChange={(value) => setDescField("analyzer_machine", value ?? "")}>
+            <Select value={machineId || null} onValueChange={(value) => setDescField("analyzer_machine", value ?? "")} disabled={fxSystemsLoading || fxSystemsError !== null}>
               <SelectTrigger id="forensics-analyzer-machine" aria-label="Analyzer Machine" className="w-full font-mono text-[13px]">
                 <SelectValue placeholder="Select a system…" />
               </SelectTrigger>
@@ -228,8 +237,17 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
                 ))}
               </SelectContent>
             </Select>
-            {fxSystems.length === 0 ? (
-              <FieldDescription>no systems registered — add one on the systems page first</FieldDescription>
+            {fxSystemsLoading ? <FieldDescription role="status">Loading registered systems…</FieldDescription> : null}
+            {fxSystemsError ? (
+              <Alert variant="destructive">
+                <AlertDescription className="flex flex-wrap items-center gap-2">
+                  <span className="flex-1">Could not load analyzer systems: {fxSystemsError}. Your entries are preserved.</span>
+                  <Button type="button" variant="outline" size="sm" onClick={() => setFxSystemsReload((value) => value + 1)}>Retry loading systems</Button>
+                </AlertDescription>
+              </Alert>
+            ) : null}
+            {!fxSystemsLoading && !fxSystemsError && fxSystems.length === 0 ? (
+              <FieldDescription>No systems are registered. Add one on the Systems page first.</FieldDescription>
             ) : null}
           </Field>
           <FieldSet>

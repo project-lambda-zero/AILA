@@ -168,7 +168,7 @@ describe("UploadForm VR source ingestion", () => {
     await chooseConnection("github");
     fireEvent.change(screen.getByLabelText(/owner \/ repo/), { target: { value: "owner/repo" } });
     fireEvent.click(screen.getByRole("button", { name: "create target" }));
-    await screen.findByText("ICUHUB unavailable");
+    await screen.findByText(/ICUHUB unavailable/);
     expect(mocks.createVr).toHaveBeenCalledOnce();
     expect(mocks.createVr.mock.calls[0][0].descriptor).toMatchObject({
       source_type: "icuhub",

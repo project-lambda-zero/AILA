@@ -27,6 +27,7 @@ export interface OidcAuthorizeResponse {
 export interface Investigation {
   id: string;
   title: string;
+  workspace_id?: string | null;
   target_id?: string | null;
   status?: string;
   phase?: string;
@@ -60,6 +61,9 @@ export interface Investigation {
   updated_at?: string;
 }
 
+/** Opaque structured body shared by conversational turns and outcomes. */
+export type Payload = Record<string, unknown>;
+
 /** One conversational turn. `payload` shape depends on `payload_kind`. */
 export interface Message {
   id: string;
@@ -69,7 +73,7 @@ export interface Message {
   sender_id?: string | null;
   persona_voice?: string | null; // owning branch's persona (abandoned branches still resolve)
   payload_kind: string; // text | tool_call | hypothesis_update | taint_flow | ...
-  payload: Record<string, unknown>;
+  payload: Payload;
   operator_intent?: string | null;
   at_turn?: number | null;
   evidence_refs?: string[];
@@ -149,7 +153,7 @@ export interface VrOutcome {
   investigation_id: string;
   branch_id: string;
   outcome_kind: string;
-  payload: Record<string, unknown>;
+  payload: Payload;
   confidence: string;
   evidence_refs: string[];
   accepted_by_operator: boolean;
@@ -188,9 +192,11 @@ export interface VrPoc {
 /** VR finding, narrowed to the fields the X-Ray PoC panel reads. */
 export interface VrFinding {
   id: string | null;
+  title?: string | null;
   root_cause: string;
   vulnerable_function: string;
   poc: VrPoc | null;
+  poc_skip_reason: string | null;
 }
 
 /** One MCP bridge call logged during an investigation. */

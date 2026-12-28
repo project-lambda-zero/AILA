@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 
 import { KEY_TO_VIEW, isOverviewDrawer, isViewKey, type LayoutPanes, type PaneView, type XRayView } from "./layout";
+import { pad2 } from "./parsers";
 import { PV_HIDE, PV_ZOOM } from "./theme";
 
 // The pause / resume half of an investigation control mutation.
@@ -178,10 +179,32 @@ export function useXRayShell({
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, []);
 
-  const pv: PaneView = (id) => {
-    if (zoom) return zoom === id ? { focused: true, style: PV_ZOOM } : { focused: false, style: PV_HIDE };
-    return { focused: focus === id };
+  const pv: PaneView = (id, className) => {
+    const classes = ["xray-pane", className];
+    if (zoom) {
+      const active = zoom === id;
+      classes.push(active ? "xray-pane-focused xray-pane-zoom" : "xray-pane-hidden");
+      return { className: classes.filter(Boolean).join(" "), focused: active, style: active ? PV_ZOOM : PV_HIDE };
+    }
+    const active = focus === id;
+    if (active) classes.push("xray-pane-focused");
+    return { className: classes.filter(Boolean).join(" "), focused: active };
   };
 
   return { focus, setFocus, zoom, setZoom, pinned, setPinned, help, setHelp, palette, setPalette, palQuery, setPalQuery, palSel, setPalSel, pv };
+}
+
+// Local HH:MM:SS wall clock, ticking once a second.
+export function useWallClock(): string {
+  const [clock, setClock] = useState("");
+  useEffect(() => {
+    const tick = (): void => {
+      const d = new Date();
+      setClock(`${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`);
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    return () => clearInterval(id);
+  }, []);
+  return clock;
 }

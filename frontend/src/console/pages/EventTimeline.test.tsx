@@ -11,7 +11,7 @@ const clients: QueryClient[] = [];
 function renderTimeline(endpoint: string, events: unknown[]): void {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(queryClient);
-  queryClient.setQueryData(["detail-events", endpoint], events);
+  queryClient.setQueryData(["detail-events", endpoint, "items"], events);
   render(
     <QueryClientProvider client={queryClient}>
       <EventTimeline endpoint={endpoint} />
@@ -46,6 +46,6 @@ describe("EventTimeline", () => {
 
   it("renders the shared empty state", () => {
     renderTimeline("/audit/events?run_id=empty", []);
-    expect(screen.getByText("no events.")).toBeTruthy();
+    expect(screen.getByText("No activity yet. Events for this record will appear here.")).toBeTruthy();
   });
 });

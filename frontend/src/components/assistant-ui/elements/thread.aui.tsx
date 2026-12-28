@@ -172,6 +172,7 @@ export type ThreadProps = {
   draft?: string | undefined;
   onDraftChange?: ((draft: string) => void) | undefined;
   composerPlaceholder?: string | undefined;
+  attachmentHint?: string | undefined;
   composerLabel?: string | undefined;
   messageLabel?: string | undefined;
   sendLabel?: string | undefined;
@@ -532,10 +533,12 @@ const ThreadSuggestionItem: FC = () => {
 
 const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
   const keyboardHintId = useId();
+  const attachmentHintId = useId();
   const {
     draft,
     onDraftChange,
     composerPlaceholder = "Send a message...",
+    attachmentHint,
     composerLabel = "Message composer",
     messageLabel = "Message input",
     composerTestId,
@@ -566,28 +569,36 @@ const Composer: FC<{ autoFocus: boolean }> = ({ autoFocus }) => {
             unstable_insertNewlineOnTouchEnter
             wrap="soft"
             aria-label={messageLabel}
-            aria-describedby={keyboardHintId}
+            aria-describedby={attachmentHint ? `${keyboardHintId} ${attachmentHintId}` : keyboardHintId}
             addAttachmentOnPaste
             onChange={(event) => onDraftChange?.(event.target.value)}
           />
-          <ComposerAction keyboardHintId={keyboardHintId} />
+          <ComposerAction keyboardHintId={keyboardHintId} attachmentHint={attachmentHint} attachmentHintId={attachmentHintId} />
         </div>
       </ComposerPrimitive.AttachmentDropzone>
     </ComposerPrimitive.Root>
   );
 };
 
-const ComposerAction: FC<{ keyboardHintId: string }> = ({
-  keyboardHintId,
-}) => {
+const ComposerAction: FC<{
+  keyboardHintId: string;
+  attachmentHint?: string | undefined;
+  attachmentHintId: string;
+}> = ({ keyboardHintId, attachmentHint, attachmentHintId }) => {
   const { ComposerExtra } = useContext(ThreadComponentsContext);
   const { sendLabel = "Send message" } = useContext(ThreadOptionsContext);
+  const empty = useAuiState((s) => s.composer.isEmpty);
   const stopLabel = "Stop generating";
 
   return (
     <div className="aui-composer-action-wrapper relative flex items-center justify-between gap-2">
       <div className="aui-composer-action-start flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
         <ComposerAddAttachment />
+        {attachmentHint ? (
+          <span id={attachmentHintId} className="text-muted-foreground/80 text-xs leading-5">
+            {attachmentHint}
+          </span>
+        ) : null}
         {ComposerExtra ? <ComposerExtra /> : null}
         <span
           id={keyboardHintId}
@@ -623,6 +634,7 @@ const ComposerAction: FC<{ keyboardHintId: string }> = ({
       </AuiIf>
       <AuiIf condition={(s) => !s.thread.isRunning}>
         <ComposerPrimitive.Send
+          disabled={empty}
           render={
             <TooltipIconButton
               tooltip="Send message"

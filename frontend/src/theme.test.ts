@@ -170,7 +170,7 @@ describe("presentation foundation", () => {
 
   it("loads every declared local brand font and keeps native shell metrics", () => {
     expect(shellCss).not.toMatch(/Segoe UI|Consolas/);
-    expect(shellCss).toContain("--aila-shell-inset: 22px");
+    expect(shellCss).toContain("--aila-shell-inset: 0px");
     expect(shellCss).toContain("--aila-header-height: 54px");
     const fontUrls = new Set(Array.from(globalsCss.matchAll(/url\("(\/fonts\/[^"]+)"\)/g), (match) => match[1]));
     expect(fontUrls.size).toBe(4);
@@ -199,5 +199,14 @@ describe("presentation foundation", () => {
     expect(printCss).toMatch(/\*,\s*\*::before,\s*\*::after[\s\S]*color:\s*#111111 !important/);
     expect(printCss).toContain("background-color: transparent !important");
     expect(printCss).toContain("position: static !important");
+  });
+});
+
+describe("theme previews", () => {
+  it("uses a matching semantic preview token for every theme", () => {
+    for (const [name, , , preview] of THEMES) {
+      expect(preview).toBe(`var(--theme-preview-${slugifyTheme(name)})`);
+      expect(globalsCss).toContain(`--theme-preview-${slugifyTheme(name)}:`);
+    }
   });
 });

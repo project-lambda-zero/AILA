@@ -17,7 +17,7 @@
  * chip. Every other affordance (detail, tags, heartbeat, create/edit) is
  * carried over unchanged.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
 
 import {
@@ -76,6 +76,7 @@ import { toast } from "../../toast";
 import { SeverityBadge, StatusBadge } from "../badges";
 
 import SystemForm from "./SystemForm";
+import SystemsImportDialog from "./SystemsImportDialog";
 import TagVocabularyModal from "./TagVocabularyModal";
 import "./Systems.css";
 
@@ -97,6 +98,7 @@ function connectionTone(status: string | null | undefined): "ok" | "err" | "mute
 
 function SystemsSection({ initialVocabOpen = false }: { initialVocabOpen?: boolean }): JSX.Element {
   const [roleFilter, setRoleFilter] = useState<string>("");
+  const [nameDirection, setNameDirection] = useState<"ascending" | "descending">("ascending");
   // `probe` toggles a live-heartbeat pass on the list endpoint. Setting it
   // true changes the react-query key, so the query refetches with probe=true;
   // once the fetch settles we reset it so subsequent refetches (react-query's
@@ -104,10 +106,13 @@ function SystemsSection({ initialVocabOpen = false }: { initialVocabOpen?: boole
   const [probe, setProbe] = useState<boolean>(false);
   const systemsQ = useSystems(1, 200, roleFilter.trim() || undefined, probe);
   const [formMode, setFormMode] = useState<"create" | { edit: SystemEnriched } | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const role = useAuth((s) => s.user?.role);
   const isAdmin = roleRank(role) >= ROLE_RANK.admin;
   const [vocabOpen, setVocabOpen] = useState<boolean>(false);
+  const registerRef = useRef<HTMLButtonElement>(null);
+  const inspectRefs = useRef(new Map<number, HTMLButtonElement>());
 
   // Wizard-registry entry (tag-vocabulary, chat picker) opens this page with
   // section "systems:tags"; raise the modal when that section lands, whether
@@ -120,8 +125,25 @@ function SystemsSection({ initialVocabOpen = false }: { initialVocabOpen?: boole
     if (probe && !systemsQ.isFetching) setProbe(false);
   }, [probe, systemsQ.isFetching]);
 
-  const items = systemsQ.data?.items ?? [];
+  const items = (systemsQ.data?.items ?? []).slice().sort((a, b) => {
+    const byName = a.name.localeCompare(b.name);
+    return (nameDirection === "ascending" ? byName : -byName) || a.id - b.id;
+  });
   const selected = items.find((s) => s.id === selectedId) ?? null;
+
+  const closeDetail = (): void => {
+    const closingId = selectedId;
+    setSelectedId(null);
+    requestAnimationFrame(() => {
+      const target = closingId === null ? null : inspectRefs.current.get(closingId);
+      (target ?? registerRef.current)?.focus();
+    });
+  };
+
+  const afterDelete = (): void => {
+    setSelectedId(null);
+    requestAnimationFrame(() => registerRef.current?.focus());
+  };
 
   const rightAction = (
     <ButtonGroup className="systems-actions">
@@ -140,7 +162,10 @@ function SystemsSection({ initialVocabOpen = false }: { initialVocabOpen?: boole
           manage tags
         </Button>
       ) : null}
-      <Button type="button" size="sm" onClick={() => setFormMode("create")}>
+      <Button type="button" variant="outline" size="sm" onClick={() => setImportOpen(true)}>
+        import CSV
+      </Button>
+      <Button ref={registerRef} type="button" size="sm" onClick={() => setFormMode("create")}>
         {"+ register system"}
       </Button>
     </ButtonGroup>
@@ -178,7 +203,17 @@ function SystemsSection({ initialVocabOpen = false }: { initialVocabOpen?: boole
             <Table className="systems-table" aria-label="Registered systems">
               <TableHeader>
                 <TableRow>
-                  <TableHead scope="col">Name</TableHead>
+                  <TableHead scope="col" aria-sort={nameDirection}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => setNameDirection((direction) => direction === "ascending" ? "descending" : "ascending")}
+                      aria-label={`Sort systems by name ${nameDirection === "ascending" ? "descending" : "ascending"}`}
+                    >
+                      Name
+                    </Button>
+                  </TableHead>
                   <TableHead scope="col">Host</TableHead>
                   <TableHead scope="col">Role</TableHead>
                   <TableHead scope="col">Distro</TableHead>
@@ -222,6 +257,10 @@ function SystemsSection({ initialVocabOpen = false }: { initialVocabOpen?: boole
                           size="sm"
                           data-system-select
                           id={`system-record-${s.id}`}
+                          ref={(button) => {
+                            if (button) inspectRefs.current.set(s.id, button);
+                            else inspectRefs.current.delete(s.id);
+                          }}
                           className="systems-record__select"
                           aria-label={`select system ${s.name}`}
                           aria-pressed={isSel}
@@ -270,7 +309,7 @@ function SystemsSection({ initialVocabOpen = false }: { initialVocabOpen?: boole
             <SystemDetailPanel
               id={selected.id}
               row={selected}
-              onClose={() => setSelectedId(null)}
+              onClose={closeDetail}
               onEdit={() => setFormMode({ edit: selected })}
               onOpenVocabulary={() => setVocabOpen(true)}
             />
@@ -282,10 +321,11 @@ function SystemsSection({ initialVocabOpen = false }: { initialVocabOpen?: boole
         <SystemForm
           mode={formMode}
           onClose={() => setFormMode(null)}
-          onDone={(row) => { if (!row) setSelectedId(null); else setSelectedId(row.id); }}
+          onDone={(row) => { if (!row) afterDelete(); else setSelectedId(row.id); }}
         />
       ) : null}
 
+      {importOpen ? <SystemsImportDialog onClose={() => setImportOpen(false)} /> : null}
       {vocabOpen ? <TagVocabularyModal onClose={() => setVocabOpen(false)} /> : null}
     </section>
   );

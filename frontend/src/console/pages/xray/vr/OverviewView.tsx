@@ -73,9 +73,9 @@ export function OverviewView({
     if (id === "engine") {
       return (
         <div style={kv}>
-          <span style={kLabel}>loops</span><span style={kVal}>{branchList.length} &#183; {activeBr} active</span>
+          <span style={kLabel}>loops</span><span style={kVal}><span>{branchList.length} total</span>{" · "}<span>{activeBr} active</span></span>
           <span style={kLabel}>turns</span><span style={kVal}>{turnCount}</span>
-          <span style={kLabel}>hypotheses</span><span style={kVal}>{liveHyps} live &#183; {rejectedHyps} rej &#183; {hypList.length} total</span>
+          <span style={kLabel}>hypotheses</span><span style={kVal}><span>{liveHyps} live</span>{" · "}<span>{rejectedHyps} rejected</span>{" · "}<span>{hypList.length} total</span></span>
           <span style={kLabel}>promoted</span><span style={kVal}>{promoted}</span>
           <span style={kLabel}>budget</span><span style={kVal}>{usd(d?.cost_actual_usd)} / {usd(d?.cost_budget_usd)}</span>
           {d?.primary_outcome_kind ? (<><span style={kLabel}>outcome</span><span style={kVal}>{d.primary_outcome_kind}{d.primary_outcome_confidence ? ` \u00b7 ${d.primary_outcome_confidence}` : ""}</span></>) : null}

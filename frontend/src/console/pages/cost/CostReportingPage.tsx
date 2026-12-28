@@ -23,12 +23,14 @@ import type { WindowChromeProps } from "../../contract";
 import { ConsoleWindow } from "../../window";
 import CostConfigs from "./CostConfigs";
 import CostDetail from "./CostDetail";
+import CostEstimates from "./CostEstimates";
 import CostOverview from "./CostOverview";
 import { EMPTY_DETAIL_FILTERS, SEGMENTS } from "./kit";
 import type { DetailFilters, Dim, Segment } from "./kit";
 
 const SEGMENT_LABEL: Record<Segment, string> = {
   overview: "overview",
+  estimates: "estimates",
   detail: "detail",
   configs: "configs",
 };
@@ -94,7 +96,7 @@ export default function CostReportingPage(props: WindowChromeProps): JSX.Element
       <header className="flex flex-none flex-wrap items-center gap-3 border-b border-border bg-muted/50 px-4 py-2 text-[13px] uppercase tracking-[0.12em] text-muted-foreground">
         <span className="size-2 rounded-sm bg-primary shadow-[0_0_7px_var(--primary)]" />
         <span className="font-medium tracking-[0.16em] text-foreground">admin · cost &amp; reporting</span>
-        <span className="normal-case tracking-[0.04em]">spend, breakdowns, ROI, and cost configuration</span>
+        <span className="normal-case tracking-[0.04em]">spend, estimates, breakdowns, ROI, and cost configuration</span>
       </header>
 
       <Tabs value={segment} onValueChange={(value) => goSegment(value as Segment)} className="min-h-0 flex-1 gap-0">
@@ -109,6 +111,9 @@ export default function CostReportingPage(props: WindowChromeProps): JSX.Element
         <main className="flex min-h-0 flex-1 flex-col p-3">
           <TabsContent value="overview" className="flex min-h-0 flex-1 flex-col">
             <CostOverview dim={dim} onDim={applyDim} />
+          </TabsContent>
+          <TabsContent value="estimates" className="flex min-h-0 flex-1 flex-col">
+            <CostEstimates onViewRoi={() => goSegment("overview")} />
           </TabsContent>
           <TabsContent value="detail" className="flex min-h-0 flex-1 flex-col">
             <CostDetail filters={detailFilters} onFilters={setDetailFilters} />

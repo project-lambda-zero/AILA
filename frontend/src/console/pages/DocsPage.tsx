@@ -4,11 +4,9 @@
  *   GET /docs/topics             -- left rail (topics that exist on disk)
  *   GET /docs/topics/{slug}      -- right pane raw markdown body
  *
- * v1 renders the raw markdown text inside a mono <pre>. No markdown
- * renderer is currently in the workspace (react-markdown / marked /
- * markdown-it / remark are all absent from frontend/package.json) and
- * the slice ships with no new dependencies. A future renderer can be
- * dropped in without touching the fetch layer.
+ * The dependency-free document renderer presents headings, prose, lists,
+ * tables, links, quotes, and code with narrative typography. Exact code stays
+ * in the canonical CodeBlock; raw markdown is never the default view.
  *
  * Follows the SandboxPage window-chrome convention: self-wraps in
  * <ConsoleWindow>, spreads ModulePageProps for the shell-provided
@@ -17,7 +15,7 @@
  */
 
 import { useEffect, useState } from "react";
-import type { JSX } from "react";
+import type { JSX, ReactNode } from "react";
 
 import { ApiError } from "../../api/client";
 import { useDocTopic, useDocTopics } from "../../api/docs";
@@ -29,6 +27,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "cn";
 import type { WindowChromeProps } from "../contract";
 import { ConsoleWindow } from "../window";
+import CodeBlock from "./CodeBlock";
 
 /* ------------------------------- styles ---------------------------------- */
 
@@ -37,17 +36,7 @@ const panelTitle = "flex flex-row items-center gap-2.5 border-b border-border bg
 const dot = "size-2 shrink-0 rounded-sm bg-primary shadow-[0_0_6px_var(--primary)]";
 const scroll = "min-h-0 flex-1 overflow-auto";
 const emptyNote = "min-h-32 flex-1 border-0 p-5 font-mono text-sm tracking-[0.04em]";
-const monoBlock = "m-0 whitespace-pre-wrap break-words px-4 py-0 font-mono text-sm leading-relaxed text-foreground";
 const docBody = "py-3";
-const HEADING_CLASSES = [
-  "",
-  "mx-0 mb-1 mt-4 px-4 font-[var(--font-display)] text-[17px] font-semibold tracking-[0.02em] text-foreground",
-  "mx-0 mb-1 mt-4 px-4 font-[var(--font-display)] text-[15px] font-semibold tracking-[0.02em] text-foreground",
-  "mx-0 mb-1 mt-3 px-4 font-[var(--font-display)] text-[13.5px] font-semibold tracking-[0.02em] text-foreground",
-  "mx-0 mb-1 mt-3 px-4 font-[var(--font-display)] text-[12.5px] font-semibold tracking-[0.02em] text-foreground",
-  "mx-0 mb-1 mt-3 px-4 font-[var(--font-display)] text-xs font-semibold tracking-[0.02em] text-foreground",
-  "mx-0 mb-1 mt-3 px-4 font-[var(--font-display)] text-sm font-semibold tracking-[0.02em] text-foreground",
-] as const;
 
 /* ------------------------------- helpers --------------------------------- */
 
@@ -57,39 +46,200 @@ function errMessage(err: unknown): string {
   return String(err);
 }
 
-const HEADING_RE = /^(#{1,6})\s+(.*)$/;
+const INLINE_RE = /(`[^`\n]+`|\[[^\]\n]+\]\([^\s)]+\)|\*\*[^*\n]+\*\*|__[^_\n]+__|\*[^*\n]+\*)/g;
+const HEADING_RE = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/;
+const FENCE_RE = /^\s*```\s*([^\s`]*)/;
+const HR_RE = /^\s{0,3}((\*\s*){3,}|(-\s*){3,}|(_\s*){3,})$/;
 
-// No markdown renderer ships in the workspace (docs-page.md req 29: no new dep
-// for v1), so the body renders as a monospace pre-block with a heading pass:
-// ATX `#`-prefixed lines lift into the display face; every other line stays
-// verbatim so code blocks and indentation survive.
+function renderInline(text: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  INLINE_RE.lastIndex = 0;
+  while ((match = INLINE_RE.exec(text)) !== null) {
+    if (match.index > cursor) nodes.push(text.slice(cursor, match.index));
+    const token = match[0];
+    const key = `inline-${match.index}`;
+    if (token.startsWith("`")) {
+      nodes.push(<code className="rounded bg-muted px-1 font-mono text-[0.9em]" key={key}>{token.slice(1, -1)}</code>);
+    } else if (token.startsWith("[")) {
+      const parts = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
+      const label = parts?.[1] ?? token;
+      const href = parts?.[2] ?? "";
+      let safeHref: string | null = null;
+      if (href.startsWith("#")) safeHref = href;
+      else {
+        try {
+          const url = new URL(href);
+          if (url.protocol === "https:" || url.protocol === "http:") safeHref = url.toString();
+        } catch {
+          safeHref = null;
+        }
+      }
+      nodes.push(safeHref ? (
+        <a key={key} href={safeHref} target={safeHref.startsWith("#") ? undefined : "_blank"} rel="noreferrer" className="text-primary underline underline-offset-2">{label}</a>
+      ) : (
+        <span key={key}>{label} <code className="rounded bg-muted px-1 font-mono text-[0.9em]">{href}</code></span>
+      ));
+    } else if (token.startsWith("**") || token.startsWith("__")) {
+      nodes.push(<strong key={key}>{token.slice(2, -2)}</strong>);
+    } else {
+      nodes.push(<em key={key}>{token.slice(1, -1)}</em>);
+    }
+    cursor = match.index + token.length;
+  }
+  if (cursor < text.length) nodes.push(text.slice(cursor));
+  return nodes;
+}
+
+function renderHeading(level: number, id: string, text: string): JSX.Element {
+  const children = renderInline(text);
+  if (level === 1) return <h1 id={id} className="mx-0 mb-2 mt-4 px-4 text-2xl font-semibold">{children}</h1>;
+  if (level === 2) return <h2 id={id} className="mx-0 mb-2 mt-4 px-4 text-xl font-semibold">{children}</h2>;
+  if (level === 3) return <h3 id={id} className="mx-0 mb-1 mt-3 px-4 text-lg font-semibold">{children}</h3>;
+  if (level === 4) return <h4 id={id} className="mx-0 mb-1 mt-3 px-4 text-base font-semibold">{children}</h4>;
+  if (level === 5) return <h5 id={id} className="mx-0 mb-1 mt-3 px-4 text-sm font-semibold">{children}</h5>;
+  return <h6 id={id} className="mx-0 mb-1 mt-3 px-4 text-sm font-semibold">{children}</h6>;
+}
+
+function tableCells(line: string): string[] {
+  const trimmed = line.trim();
+  if (!trimmed.includes("|")) return [];
+  return trimmed.replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
+}
+
+function tableSeparator(line: string): boolean {
+  const cells = tableCells(line);
+  return cells.length > 0 && cells.every((cell) => /^:?-{3,}:?$/.test(cell));
+}
+
+function startsBlock(lines: string[], index: number): boolean {
+  const line = lines[index] ?? "";
+  return (
+    HEADING_RE.test(line) ||
+    FENCE_RE.test(line) ||
+    HR_RE.test(line) ||
+    /^\s*(?:[-+*]|\d+[.)])\s+/.test(line) ||
+    /^\s*>/.test(line) ||
+    /^ {4}\S/.test(line) ||
+    (line.includes("|") && index + 1 < lines.length && tableSeparator(lines[index + 1] ?? ""))
+  );
+}
+
+/** Dependency-free renderer for the console's CommonMark-style documents.
+ * All text passes through React; links are restricted to HTTP(S) and anchors. */
 function renderDocBody(text: string): JSX.Element[] {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const out: JSX.Element[] = [];
-  let buf: string[] = [];
+  let index = 0;
   let key = 0;
-  const flush = (): void => {
-    if (buf.length === 0) return;
-    out.push(
-      <pre key={`t${key++}`} className={monoBlock}>
-        {buf.join("\n")}
-      </pre>,
-    );
-    buf = [];
-  };
-  for (const line of text.split("\n")) {
-    const m = HEADING_RE.exec(line);
-    if (m) {
-      flush();
+  while (index < lines.length) {
+    const line = lines[index] ?? "";
+    if (!line.trim()) {
+      index += 1;
+      continue;
+    }
+
+    const heading = HEADING_RE.exec(line);
+    if (heading) {
+      out.push(<div key={`block-${key}`}>{renderHeading(heading[1].length, `docs-heading-${key}`, heading[2])}</div>);
+      key += 1;
+      index += 1;
+      continue;
+    }
+
+    const fence = FENCE_RE.exec(line);
+    if (fence) {
+      const language = fence[1] || undefined;
+      const code: string[] = [];
+      index += 1;
+      while (index < lines.length && !/^\s*```\s*$/.test(lines[index] ?? "")) {
+        code.push(lines[index] ?? "");
+        index += 1;
+      }
+      if (index < lines.length) index += 1;
+      out.push(<div className="my-3 px-4" key={`block-${key++}`}><CodeBlock code={code.join("\n")} language={language} /></div>);
+      continue;
+    }
+
+    if (line.includes("|") && index + 1 < lines.length && tableSeparator(lines[index + 1] ?? "")) {
+      const headers = tableCells(line);
+      const rows: string[][] = [];
+      index += 2;
+      while (index < lines.length && (lines[index] ?? "").includes("|") && (lines[index] ?? "").trim()) {
+        rows.push(tableCells(lines[index] ?? ""));
+        index += 1;
+      }
       out.push(
-        <div key={`h${key++}`} className={HEADING_CLASSES[m[1].length]}>
-          {m[2]}
+        <div className="mx-4 my-3 max-w-[calc(100%-2rem)] overflow-x-auto rounded-md border border-border" role="region" aria-label="Document table" tabIndex={0} key={`block-${key++}`}>
+          <table className="w-full border-collapse text-sm">
+            <caption className="sr-only">Table from the selected documentation topic</caption>
+            <thead><tr>{headers.map((cell, cellIndex) => <th scope="col" className="border-b border-border bg-muted/50 px-3 py-2 text-left" key={cellIndex}>{renderInline(cell)}</th>)}</tr></thead>
+            <tbody>{rows.map((row, rowIndex) => (
+              <tr key={rowIndex}>{headers.map((_, cellIndex) => cellIndex === 0 ? (
+                <th scope="row" className="border-b border-border px-3 py-2 text-left font-medium" key={cellIndex}>{renderInline(row[cellIndex] ?? "")}</th>
+              ) : (
+                <td className="border-b border-border px-3 py-2 align-top" key={cellIndex}>{renderInline(row[cellIndex] ?? "")}</td>
+              ))}</tr>
+            ))}</tbody>
+          </table>
         </div>,
       );
-    } else {
-      buf.push(line);
+      continue;
     }
+
+    const listMatch = /^\s*([-+*]|\d+[.)])\s+(.+)$/.exec(line);
+    if (listMatch) {
+      const ordered = /^\d/.test(listMatch[1]);
+      const items: string[] = [];
+      while (index < lines.length) {
+        const item = /^\s*([-+*]|\d+[.)])\s+(.+)$/.exec(lines[index] ?? "");
+        if (!item || /^\d/.test(item[1]) !== ordered) break;
+        items.push(item[2]);
+        index += 1;
+      }
+      out.push(ordered ? (
+        <ol className="my-2 list-decimal px-12" key={`block-${key++}`}>{items.map((item, itemIndex) => <li key={itemIndex}>{renderInline(item)}</li>)}</ol>
+      ) : (
+        <ul className="my-2 list-disc px-12" key={`block-${key++}`}>{items.map((item, itemIndex) => <li key={itemIndex}>{renderInline(item)}</li>)}</ul>
+      ));
+      continue;
+    }
+
+    if (/^\s*>/.test(line)) {
+      const quote: string[] = [];
+      while (index < lines.length && /^\s*>/.test(lines[index] ?? "")) {
+        quote.push((lines[index] ?? "").replace(/^\s*>\s?/, ""));
+        index += 1;
+      }
+      out.push(<blockquote className="mx-4 my-3 border-l-2 border-primary pl-3 text-muted-foreground" key={`block-${key++}`}><p>{renderInline(quote.join(" "))}</p></blockquote>);
+      continue;
+    }
+
+    if (HR_RE.test(line)) {
+      out.push(<hr className="mx-4 my-4 border-border" key={`block-${key++}`} />);
+      index += 1;
+      continue;
+    }
+
+    if (/^ {4}\S/.test(line)) {
+      const code: string[] = [];
+      while (index < lines.length && (/^ {4}/.test(lines[index] ?? "") || !(lines[index] ?? "").trim())) {
+        code.push((lines[index] ?? "").slice(4));
+        index += 1;
+      }
+      out.push(<div className="my-3 px-4" key={`block-${key++}`}><CodeBlock code={code.join("\n")} /></div>);
+      continue;
+    }
+
+    const paragraph = [line.trim()];
+    index += 1;
+    while (index < lines.length && (lines[index] ?? "").trim() && !startsBlock(lines, index)) {
+      paragraph.push((lines[index] ?? "").trim());
+      index += 1;
+    }
+    out.push(<p className="mx-0 my-2 px-4 leading-relaxed" key={`block-${key++}`}>{renderInline(paragraph.join(" "))}</p>);
   }
-  flush();
   return out;
 }
 

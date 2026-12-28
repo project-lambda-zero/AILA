@@ -117,7 +117,7 @@ describe("CostOverview request states", () => {
   it("renders populated history, ROI, and breakdowns", () => {
     renderOverview();
     expect(screen.getByRole("img", { name: "spend over time" })).toBeTruthy();
-    expect(screen.getByText("$1.25")).toBeTruthy();
+    expect(screen.getAllByText("$1.25")).toHaveLength(2);
     expect(screen.getAllByText("model-1").length).toBeGreaterThan(0);
     expect(screen.getByText("vr.research")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
@@ -166,7 +166,7 @@ describe("CostOverview request states", () => {
     renderOverview();
 
     expect(screen.getByRole("img", { name: "spend over time" }).querySelector("title")?.textContent).toBe("26-12: $2.00");
-    expect(screen.getByText("$0.75 · 0")).toBeTruthy();
+    expect(screen.getByText("$0.75 · 0 calls")).toBeTruthy();
     expect(screen.getByText("configured $1.25 + recorded legacy $0.75")).toBeTruthy();
     expect(screen.getByText("80.0%")).toBeTruthy();
   });
@@ -216,7 +216,7 @@ describe("CostOverview request states", () => {
     expect(screen.queryByText("malware.analysis")).toBeNull();
     expect(screen.queryByText("forensics.review")).toBeNull();
     expect(screen.getByText("free.research")).toBeTruthy();
-    expect(screen.getAllByText("$0 · 1")).toHaveLength(2);
+    expect(screen.getAllByText("$0 · 1 call")).toHaveLength(2);
     expect(screen.getAllByText(/1 unpriced · 1 unknown pricing excluded from configured cost/)).toHaveLength(2);
     expect(screen.getAllByText(/2 unpriced excluded from configured cost/)).toHaveLength(2);
     expect(screen.getByText(/2 unknown pricing excluded from configured cost/)).toBeTruthy();

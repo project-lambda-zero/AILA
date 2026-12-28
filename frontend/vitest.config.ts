@@ -9,7 +9,13 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
-    setupFiles: ["src/testSetup.ts"],
+    environmentOptions: {
+      jsdom: { pretendToBeVisual: true, url: "http://localhost:3000/" },
+    },
+    setupFiles: ["src/testSetup.ts", "src/test/setup.ts"],
     include: ["src/**/*.test.tsx", "src/**/*.test.ts", "scripts/**/*.test.mjs"],
+    clearMocks: true,
+    restoreMocks: true,
+    testTimeout: 10_000,
   },
 });

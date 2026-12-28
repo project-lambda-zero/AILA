@@ -42,9 +42,11 @@ from aila.api.auth import AuthContext, require_user_or_api_key
 from aila.api.constants import ROLE_ADMIN
 from aila.api.limiter import limiter
 from aila.api.schemas.envelope import DataEnvelope, PaginatedMeta
+from aila.platform.mcp.client import ResolvedInstance
 from aila.platform.mcp.factory import make_bridge
 from aila.platform.mcp.instance_catalog import (
     TRANSPORT_HTTP,
+    TRANSPORT_MCP_HTTP,
     TRANSPORT_STDIO,
     McpInstanceCatalog,
     McpServerInstance,
@@ -57,7 +59,7 @@ _log = logging.getLogger(__name__)
 
 _CATALOG = McpInstanceCatalog()
 
-_ALLOWED_TRANSPORTS: frozenset[str] = frozenset({TRANSPORT_HTTP, TRANSPORT_STDIO})
+_ALLOWED_TRANSPORTS: frozenset[str] = frozenset({TRANSPORT_HTTP, TRANSPORT_MCP_HTTP, TRANSPORT_STDIO})
 
 
 async def _require_admin(
@@ -373,11 +375,11 @@ async def delete_instance(
 def _canonical_schema_hash(specs: list[dict[str, Any]]) -> str:
     """Compute the sha256 pin for an MCP server's tool catalogue.
 
-    The projection is deliberately narrow: only the tool ``name`` and
-    the parameter shape (name, type, required, default) enter the hash.
+    The projection covers the callable surface: tool ``name``, parameter
+    shape, structured input/output schemas, annotations, and metadata.
     Free-text descriptions do NOT, so a server rewording a description
     without changing the callable surface does not force a re-approval
-    (drift signals real schema change, not doc drift).
+    (drift signals real schema or authority change, not doc drift).
     """
     payload: list[dict[str, Any]] = []
     for entry in sorted(specs, key=lambda item: str(item.get("name") or "")):
@@ -393,7 +395,14 @@ def _canonical_schema_hash(specs: list[dict[str, Any]]) -> str:
             if "default" in p:
                 entry_out["default"] = p["default"]
             params_out.append(entry_out)
-        payload.append({"name": name, "params": params_out})
+        payload.append({
+            "name": name,
+            "params": params_out,
+            "inputSchema": entry.get("inputSchema") or {},
+            "outputSchema": entry.get("outputSchema"),
+            "annotations": entry.get("annotations") or {},
+            "_meta": entry.get("_meta") or {},
+        })
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -408,6 +417,14 @@ async def _fetch_live_specs(row: Any) -> list[dict[str, Any]]:
     """
     module_id = row.module_scope or "platform"
     bridge = make_bridge(row.name, module_id=module_id)
+    bridge._resolved = ResolvedInstance(
+        url=row.endpoint,
+        source="catalog",
+        instance_id=row.id,
+        name=row.name,
+        module_scope=row.module_scope,
+        transport=row.transport,
+    )
     try:
         return await bridge.list_tool_specs()
     finally:
@@ -423,6 +440,8 @@ async def _fetch_server_card(row: Any) -> str | None:
     card as informational -- the operator still gets to pin the schema
     hash even when the server exposes no card.
     """
+    if row.name == "icuhub":
+        return None
     module_id = row.module_scope or "platform"
     bridge = make_bridge(row.name, module_id=module_id)
     try:

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
 
 import StructuredValue from "./StructuredValue";
@@ -8,7 +9,8 @@ import StructuredValue from "./StructuredValue";
 afterEach(cleanup);
 
 describe("StructuredValue shared tables", () => {
-  it("names the focusable table region and reports every omitted item", () => {
+  it("names the focusable table region and reports every omitted item", async () => {
+    const user = userEvent.setup();
     const rows = Array.from({ length: 41 }, (_, index) => ({
       alpha: index,
       beta: `b-${index}`,
@@ -38,6 +40,14 @@ describe("StructuredValue shared tables", () => {
     const numericCell = within(table).getByText("0").closest("td");
     expect(numericHeader).toHaveProperty("scope", "col");
     expect(numericCell).toBeTruthy();
+
+    await user.click(screen.getByRole("button", { name: "Show all 41 rows" }));
+    expect(within(table).getAllByRole("row")).toHaveLength(42);
+    expect(screen.queryByText(/object row omitted by the row limit/)).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Show all 9 fields" }));
+    expect(within(table).getAllByRole("columnheader")).toHaveLength(9);
+    expect(within(table).getByRole("columnheader", { name: "Omitted column" })).toBeTruthy();
   });
 
   it("uses one coherent missing-value treatment for absent fields", () => {
@@ -47,7 +57,7 @@ describe("StructuredValue shared tables", () => {
     const secondRow = rows[2];
     if (!(secondRow instanceof HTMLTableRowElement)) throw new Error("second structured row not rendered");
     const missing = within(secondRow).getByTitle("No value");
-    expect(missing.textContent).toBe("—");
+    expect(missing.textContent).toBe("Not provided");
     expect(missing.closest("td")).toBe(secondRow.cells[0]);
   });
 
@@ -75,5 +85,38 @@ describe("StructuredValue shared tables", () => {
     render(<StructuredValue depth={4} value={{ evidence_class: "technology", technology: "React" }} />);
     expect(screen.getByText("2 fields")).toBeTruthy();
     expect(screen.queryByText(/evidence_class|React/)).toBeNull();
+  });
+
+  it("bounds long text until the operator expands it", async () => {
+    const user = userEvent.setup();
+    const text = "x".repeat(4001);
+    render(<StructuredValue value={{ notes: text }} />);
+
+    const expand = screen.getByRole("button", { name: "Show full text" });
+    expect(expand).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText(text)).toBeNull();
+    await user.click(expand);
+
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Show less" })).toHaveAttribute("aria-expanded", "true");
+  });
+
+  it("reveals exact raw JSON only on explicit disclosure", async () => {
+    const user = userEvent.setup();
+    const value = { finding: "SQL injection", confirmed: true, attempts: 2 };
+    const raw = JSON.stringify(value, null, 2);
+    render(<StructuredValue value={value} />);
+
+    const disclosure = screen.getByText("Raw JSON");
+    const details = disclosure.closest("details");
+    expect(details?.querySelector("pre code")).toBeNull();
+    await user.click(disclosure);
+
+    expect(details).toHaveAttribute("open");
+    await waitFor(() => expect(details?.querySelector("pre code")?.textContent).toBe(raw));
+
+    await user.click(disclosure);
+    expect(details).not.toHaveAttribute("open");
+    await waitFor(() => expect(details?.querySelector("pre code")).toBeNull());
   });
 });

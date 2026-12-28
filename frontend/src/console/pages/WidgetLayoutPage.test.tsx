@@ -67,7 +67,7 @@ describe("WidgetLayoutPage action controls", () => {
 
     const saveButton = await screen.findByRole<HTMLButtonElement>("button", { name: "save" });
     expect(saveButton.disabled).toBe(true);
-    const visibilityToggle = await screen.findByRole("checkbox", { name: "show queue depth" });
+    const visibilityToggle = await screen.findByRole("checkbox", { name: "show Queue depth" });
     expect(visibilityToggle.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(visibilityToggle);
 
@@ -98,7 +98,7 @@ describe("WidgetLayoutPage action controls", () => {
   it("resets the draft only after alert dialog confirmation", async () => {
     render(<WidgetLayoutPage {...windowProps} />);
 
-    const visibilityToggle = await screen.findByRole("checkbox", { name: "show queue depth" });
+    const visibilityToggle = await screen.findByRole("checkbox", { name: "show Queue depth" });
     expect(visibilityToggle.getAttribute("aria-checked")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "reset to default" }));
 

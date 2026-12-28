@@ -9,6 +9,7 @@ import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
 import { KvGrid } from "./admin/kit";
 import { StatusBadge } from "./badges";
+import StructuredValue from "./StructuredValue";
 
 /** Shape of GET /platform/mcp/instances/{id}/tools (apiFetch unwraps the
  * envelope so the returned body is the McpInstanceToolsResponse itself). */
@@ -81,10 +82,18 @@ export function McpInstanceToolsDetail({
               tools.map((t, i) => {
                 const name = String(t["name"] ?? `tool-${i}`);
                 const desc = String(t["description"] ?? "");
+                const details = Object.fromEntries(
+                  Object.entries(t).filter(([key]) => key !== "name" && key !== "description"),
+                );
                 return (
                   <Card key={name + ":" + i} size="sm" className="gap-1 rounded-md py-2">
                     <CardHeader className="px-2"><CardTitle className="font-mono text-sm font-normal">{name}</CardTitle></CardHeader>
                     {desc ? <CardContent className="px-2 text-sm leading-relaxed text-muted-foreground">{desc}</CardContent> : null}
+                    {Object.keys(details).length > 0 ? (
+                      <CardContent className="min-w-0 overflow-auto px-2 pb-2">
+                        <StructuredValue value={details} />
+                      </CardContent>
+                    ) : null}
                   </Card>
                 );
               })

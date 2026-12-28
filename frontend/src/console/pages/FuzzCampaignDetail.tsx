@@ -28,8 +28,8 @@ import {
   type FuzzProposalRow,
 } from "../../api/fuzz";
 import { asRecord } from "../../api/parse";
-import { toast } from "../toast";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { errorText, toast } from "../toast";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -40,7 +40,10 @@ import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
+import { SeverityBadge, StatusBadge } from "./badges";
+import CodeBlock from "./CodeBlock";
 import FuzzTelemetryChart from "./FuzzTelemetryChart";
+import { CopyButton } from "./PromptViewer";
 
 export interface FuzzCampaignDetailProps {
   campaignId: string;
@@ -57,8 +60,6 @@ const ROW_CSS = "flex flex-col gap-1.5 rounded-md border border-border bg-muted/
 const META_LINE_CSS = "flex flex-wrap gap-2.5 font-mono text-xs text-muted-foreground";
 const KEY_CSS = "mr-1 text-xs uppercase tracking-wider text-muted-foreground";
 const CODE_LABEL_CSS = "text-xs uppercase tracking-wider text-muted-foreground";
-const CODE_BLOCK_CSS = "max-h-56 overflow-auto whitespace-pre rounded-md border border-border bg-muted/40 px-2.5 py-2 font-mono text-[13px] text-foreground";
-const HEX_BLOCK_CSS = "max-h-32 overflow-auto break-all rounded-md border border-border bg-muted/40 px-2.5 py-2 font-mono text-[13px] text-foreground";
 const STATUS_LINE_CSS = "px-2.5 py-2 font-mono text-[13px] text-muted-foreground";
 const EMPTY_CSS = "gap-0 border-0 px-2.5 py-2 font-mono text-[13px]";
 const PANEL_CSS = "flex flex-col gap-2 rounded-md border border-border bg-card p-2.5 text-card-foreground";
@@ -71,6 +72,18 @@ function metaChip(label: string, value: string | number | null | undefined): JSX
       <span className={KEY_CSS}>{label}</span>
       <span>{String(value)}</span>
     </Badge>
+  );
+}
+
+function CodeEvidence({ label, code, language = "text" }: { label: string; code: string; language?: string }): JSX.Element {
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className={CODE_LABEL_CSS}>{label}</div>
+        <CopyButton text={code} label={`Copy ${label.split(" · ")[0].toLowerCase()}`} />
+      </div>
+      <CodeBlock code={code} language={language} />
+    </div>
   );
 }
 
@@ -206,6 +219,7 @@ function AcceptProposalForm({
         </div>
       </div>
       {error ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert> : null}
+      {accept.isError ? <Alert variant="destructive"><AlertDescription>Could not accept the proposal: {errorText(accept.error)}. Your entries are preserved; try again.</AlertDescription></Alert> : null}
       <div className="flex justify-end gap-2">
         <Button type="button" variant="outline" onClick={onClose} disabled={accept.isPending}>cancel</Button>
         <Button type="button" onClick={submit} disabled={accept.isPending}>{accept.isPending ? "preparing…" : "accept"}</Button>
@@ -244,6 +258,7 @@ function RejectProposalForm({
         <FieldLabel htmlFor={`reject-reason-${row.id}`}>reason (required)</FieldLabel>
         <Textarea id={`reject-reason-${row.id}`} className="min-h-12 resize-y" value={reason} maxLength={2048} onChange={(event) => setReason(event.target.value)} />
       </Field>
+      {reject.isError ? <Alert variant="destructive"><AlertDescription>Could not reject the proposal: {errorText(reject.error)}. Your reason is preserved; try again.</AlertDescription></Alert> : null}
       <div className="flex justify-end gap-2">
         <Button type="button" variant="outline" onClick={onClose} disabled={reject.isPending}>cancel</Button>
         <Button type="button" variant="destructive" onClick={submit} disabled={reject.isPending || !trimmed}>{reject.isPending ? "rejecting…" : "reject"}</Button>
@@ -257,27 +272,25 @@ function ProposalCard({ row, targetId }: { row: FuzzProposalRow; targetId: strin
   const pending = row.status === "pending";
   return (
     <div className={ROW_CSS}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <code className="break-all text-xs text-muted-foreground">{row.id}</code>
+        <CopyButton text={row.id} label="Copy proposal ID" />
+      </div>
       <div className={META_LINE_CSS}>
+        <StatusBadge value={row.status} />
         {metaChip("profile", row.profile)}
         {metaChip("confidence", row.confidence)}
-        {metaChip("status", row.status)}
         {metaChip("language", row.harness_language)}
         {metaChip("engine", row.suggested_engine_id)}
         {metaChip("strategy", row.suggested_strategy_id)}
       </div>
-      {row.harness_build_command ? (
-        <div>
-          <div className={CODE_LABEL_CSS}>build command</div>
-          <div className={CODE_BLOCK_CSS}>{row.harness_build_command}</div>
-        </div>
-      ) : null}
+      {row.harness_build_command ? <CodeEvidence label="Build command" code={row.harness_build_command} language="bash" /> : null}
       {row.harness_source ? (
-        <div>
-          <div className={CODE_LABEL_CSS}>
-            harness source{row.harness_target_path ? ` · ${row.harness_target_path}` : ""}
-          </div>
-          <div className={CODE_BLOCK_CSS}>{row.harness_source}</div>
-        </div>
+        <CodeEvidence
+          label={`Harness source${row.harness_target_path ? ` · ${row.harness_target_path}` : ""}`}
+          code={row.harness_source}
+          language={row.harness_language ?? "text"}
+        />
       ) : null}
       {row.rationale ? <div className="font-mono text-[13px] text-muted-foreground">{row.rationale}</div> : null}
       {row.accepted_campaign_id ? <div className={META_LINE_CSS}>{metaChip("campaign", row.accepted_campaign_id)}</div> : null}
@@ -352,6 +365,7 @@ function CrashTriageControl({ row }: { row: FuzzCrashRow }): JSX.Element {
         <FieldLabel htmlFor={`triage-notes-${row.id}`}>notes</FieldLabel>
         <Textarea id={`triage-notes-${row.id}`} className="min-h-10 resize-y" value={notes} onChange={(event) => setNotes(event.target.value)} />
       </Field>
+      {triage.isError ? <Alert variant="destructive"><AlertDescription>Could not record triage: {errorText(triage.error)}. Your entries are preserved; try again.</AlertDescription></Alert> : null}
       <div className="flex justify-end">
         <Button type="button" onClick={submit} disabled={triage.isPending || !actor}>{triage.isPending ? "saving…" : "record triage"}</Button>
       </div>
@@ -367,25 +381,19 @@ function CrashCard({ row }: { row: FuzzCrashRow }): JSX.Element {
       : "";
   return (
     <div className={ROW_CSS}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <code className="break-all text-xs text-muted-foreground">{row.id}</code>
+        <CopyButton text={row.id} label="Copy crash ID" />
+      </div>
       <div className={META_LINE_CSS}>
+        <SeverityBadge value={row.severity} />
+        <StatusBadge value={VERDICT_LABEL[row.triage_verdict]} />
         {metaChip("stack_hash", row.stack_hash)}
         {metaChip("type", row.crash_type)}
-        {metaChip("verdict", VERDICT_LABEL[row.triage_verdict])}
-        {metaChip("severity", row.severity)}
       </div>
       {row.triage_reason ? <div className="font-mono text-[13px] text-muted-foreground">{row.triage_reason}</div> : null}
-      {row.stack_trace ? (
-        <div>
-          <div className={CODE_LABEL_CSS}>stack trace</div>
-          <div className={CODE_BLOCK_CSS}>{row.stack_trace}</div>
-        </div>
-      ) : null}
-      {row.reproducer_head_hex ? (
-        <div>
-          <div className={CODE_LABEL_CSS}>reproducer head (hex){hexNote}</div>
-          <div className={HEX_BLOCK_CSS}>{row.reproducer_head_hex}</div>
-        </div>
-      ) : null}
+      {row.stack_trace ? <CodeEvidence label="Stack trace" code={row.stack_trace} /> : null}
+      {row.reproducer_head_hex ? <CodeEvidence label={`Reproducer head (hex)${hexNote}`} code={row.reproducer_head_hex} /> : null}
       {row.triage_chain.length > 0 ? (
         <div>
           <div className={CODE_LABEL_CSS}>triage chain</div>
@@ -421,6 +429,7 @@ interface SectionProps {
 
 function Section({ sectionKey, label, count, expanded, onToggle, children }: SectionProps): JSX.Element {
   const bodyId = `fuzz-detail-${sectionKey}-body`;
+  const headerId = `${bodyId}-header`;
   const onKey = (e: KeyboardEvent<HTMLButtonElement>): void => {
     // <button> already handles Enter/Space activation; keep the handler for
     // clarity + to guard against user-agent quirks that swallow one of them.
@@ -434,6 +443,7 @@ function Section({ sectionKey, label, count, expanded, onToggle, children }: Sec
       <Button
         type="button"
         variant="ghost"
+        id={headerId}
         aria-expanded={expanded}
         aria-controls={bodyId}
         onClick={onToggle}
@@ -444,7 +454,7 @@ function Section({ sectionKey, label, count, expanded, onToggle, children }: Sec
         <span className="flex-1 text-left">{label}</span>
         {count !== null ? <Badge variant="secondary">{count}</Badge> : null}
       </Button>
-      {expanded ? <div id={bodyId} className={SECTION_BODY_CSS}>{children}</div> : null}
+      {expanded ? <div id={bodyId} role="region" aria-labelledby={headerId} className={SECTION_BODY_CSS}>{children}</div> : null}
     </div>
   );
 }
@@ -461,16 +471,23 @@ export default function FuzzCampaignDetail({ campaignId, targetId, campaignStatu
 
   const proposalsBody = ((): JSX.Element => {
     if (!targetId) return <Empty className={EMPTY_CSS}><EmptyDescription>no target bound to this campaign.</EmptyDescription></Empty>;
-    if (proposalsQ.isLoading) return <div className={`${STATUS_LINE_CSS} flex items-center gap-2`} role="status"><Spinner aria-label="Loading proposals" /><span>loading proposals…</span></div>;
-    if (proposalsQ.isError) {
+    if (proposalsQ.isLoading && !proposalsQ.data) return <div className={`${STATUS_LINE_CSS} flex items-center gap-2`} role="status"><Spinner aria-label="Loading proposals" /><span>loading proposals…</span></div>;
+    if (proposalsQ.isError && proposals.length === 0) {
       const msg = proposalsQ.error instanceof Error ? proposalsQ.error.message : "request failed";
-      return <Alert variant="destructive"><AlertTitle>could not load proposals</AlertTitle><AlertDescription>{msg}</AlertDescription></Alert>;
+      return <Alert variant="destructive"><AlertTitle>could not load proposals</AlertTitle><AlertDescription>{msg}</AlertDescription><AlertAction><Button type="button" variant="outline" size="sm" disabled={proposalsQ.isFetching} onClick={() => void proposalsQ.refetch()}>Retry proposals</Button></AlertAction></Alert>;
     }
-    if (proposals.length === 0) {
+    if (!proposalsQ.isError && proposals.length === 0) {
       return <Empty className={EMPTY_CSS}><EmptyDescription>no fuzz proposals for this target yet.</EmptyDescription></Empty>;
     }
     return (
       <>
+        {proposalsQ.isError ? (
+          <Alert variant="destructive">
+            <AlertTitle>Showing the last loaded proposals</AlertTitle>
+            <AlertDescription>{proposalsQ.error instanceof Error ? proposalsQ.error.message : "The latest refresh failed."}</AlertDescription>
+            <AlertAction><Button type="button" variant="outline" size="sm" disabled={proposalsQ.isFetching} onClick={() => void proposalsQ.refetch()}>Retry proposals</Button></AlertAction>
+          </Alert>
+        ) : null}
         {proposals.map((p) => (
           <ProposalCard key={p.id} row={p} targetId={targetId} />
         ))}
@@ -480,16 +497,23 @@ export default function FuzzCampaignDetail({ campaignId, targetId, campaignStatu
 
   const crashesBody = ((): JSX.Element => {
     if (!campaignId) return <Empty className={EMPTY_CSS}><EmptyDescription>no campaign selected.</EmptyDescription></Empty>;
-    if (crashesQ.isLoading) return <div className={`${STATUS_LINE_CSS} flex items-center gap-2`} role="status"><Spinner aria-label="Loading crashes" /><span>loading crashes…</span></div>;
-    if (crashesQ.isError) {
+    if (crashesQ.isLoading && !crashesQ.data) return <div className={`${STATUS_LINE_CSS} flex items-center gap-2`} role="status"><Spinner aria-label="Loading crashes" /><span>loading crashes…</span></div>;
+    if (crashesQ.isError && crashes.length === 0) {
       const msg = crashesQ.error instanceof Error ? crashesQ.error.message : "request failed";
-      return <Alert variant="destructive"><AlertTitle>could not load crashes</AlertTitle><AlertDescription>{msg}</AlertDescription></Alert>;
+      return <Alert variant="destructive"><AlertTitle>could not load crashes</AlertTitle><AlertDescription>{msg}</AlertDescription><AlertAction><Button type="button" variant="outline" size="sm" disabled={crashesQ.isFetching} onClick={() => void crashesQ.refetch()}>Retry crashes</Button></AlertAction></Alert>;
     }
-    if (crashes.length === 0) {
+    if (!crashesQ.isError && crashes.length === 0) {
       return <Empty className={EMPTY_CSS}><EmptyDescription>no crashes recorded for this campaign yet.</EmptyDescription></Empty>;
     }
     return (
       <>
+        {crashesQ.isError ? (
+          <Alert variant="destructive">
+            <AlertTitle>Showing the last loaded crashes</AlertTitle>
+            <AlertDescription>{crashesQ.error instanceof Error ? crashesQ.error.message : "The latest refresh failed."}</AlertDescription>
+            <AlertAction><Button type="button" variant="outline" size="sm" disabled={crashesQ.isFetching} onClick={() => void crashesQ.refetch()}>Retry crashes</Button></AlertAction>
+          </Alert>
+        ) : null}
         {crashes.map((c) => (
           <CrashCard key={c.id} row={c} />
         ))}
@@ -502,6 +526,11 @@ export default function FuzzCampaignDetail({ campaignId, targetId, campaignStatu
 
   return (
     <div className="col-span-full flex min-w-0 flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2 px-1">
+        <StatusBadge value={campaignStatus || "Unknown"} />
+        {campaignId ? <><code className="break-all text-xs text-muted-foreground">Campaign {campaignId}</code><CopyButton text={campaignId} label="Copy campaign ID" /></> : null}
+        {targetId ? <><code className="break-all text-xs text-muted-foreground">Target {targetId}</code><CopyButton text={targetId} label="Copy target ID" /></> : null}
+      </div>
       <Section
         sectionKey="telemetry"
         label="telemetry"

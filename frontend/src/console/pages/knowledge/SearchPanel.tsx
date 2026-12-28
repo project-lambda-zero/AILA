@@ -54,7 +54,7 @@ export function SearchPanel(): JSX.Element {
         <form onSubmit={submit}>
           <FieldGroup>
             <Field>
-              <FieldLabel htmlFor="knowledge-search-query">query</FieldLabel>
+              <FieldLabel htmlFor="knowledge-search-query">Query</FieldLabel>
               <Input
                 id="knowledge-search-query"
                 value={state.query}
@@ -65,7 +65,7 @@ export function SearchPanel(): JSX.Element {
             </Field>
             <div className="grid grid-cols-[1fr_120px_auto] items-end gap-2">
               <Field>
-                <FieldLabel htmlFor="knowledge-search-namespace">namespace prefix (optional)</FieldLabel>
+                <FieldLabel htmlFor="knowledge-search-namespace">Namespace prefix (optional)</FieldLabel>
                 <Input
                   id="knowledge-search-namespace"
                   value={state.namespacePrefix}
@@ -75,7 +75,7 @@ export function SearchPanel(): JSX.Element {
                 />
               </Field>
               <Field>
-                <FieldLabel htmlFor="knowledge-search-top-k">top k</FieldLabel>
+                <FieldLabel htmlFor="knowledge-search-top-k">Top K</FieldLabel>
                 <Input
                   id="knowledge-search-top-k"
                   type="number"
@@ -89,7 +89,7 @@ export function SearchPanel(): JSX.Element {
                 />
               </Field>
               <Button type="submit" disabled={state.query.trim() === "" || search.isPending}>
-                {search.isPending ? "searching…" : "search"}
+                {search.isPending ? "Searching…" : "Search"}
               </Button>
             </div>
           </FieldGroup>
@@ -129,15 +129,25 @@ export function SearchPanel(): JSX.Element {
 }
 
 function HitCard({ hit }: { hit: KnowledgeHit }): JSX.Element {
+  const headingId = `knowledge-hit-${hit.id}`;
+  const scoreId = `${headingId}-score`;
+  const score = `Retrieval score: ${fmtScore(hit.score)}`;
   return (
-    <article className="flex min-w-0 flex-col gap-1.5 rounded-md border border-border border-l-2 border-l-primary bg-card/60 p-2.5">
+    <article aria-labelledby={headingId} className="flex min-w-0 flex-col gap-1.5 rounded-md border border-border border-l-2 border-l-primary bg-card/60 p-2.5">
       <div className="flex flex-wrap items-center gap-2">
-        <Badge variant="outline" title="post-routing similarity score">score {fmtScore(hit.score)}</Badge>
-        <Badge variant="secondary" title="namespace">{hit.namespace || "—"}</Badge>
+        <Badge
+          variant="outline"
+          title="post-routing similarity score"
+          aria-label={score}
+          render={<output id={scoreId} htmlFor={headingId} />}
+        >
+          {score}
+        </Badge>
+        <h3 id={headingId} aria-describedby={scoreId} className="m-0 text-sm font-medium">{hit.namespace || "Unscoped entry"}</h3>
         {hit.source_type ? <Badge>{hit.source_type}</Badge> : null}
         {hit.model_id ? <Badge variant="outline">model {hit.model_id}</Badge> : null}
         <span className="flex-1" />
-        <span className="font-mono text-xs text-muted-foreground">{hit.id}</span>
+        <span className="font-mono text-xs text-muted-foreground">Entry {hit.id}</span>
       </div>
       <ContentBody text={hit.content ?? ""} />
     </article>

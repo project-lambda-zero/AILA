@@ -4,8 +4,18 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+
 import App from "./App";
 import type { ModulePageProps } from "./console/contract";
+
+const queryClients: QueryClient[] = [];
+
+function renderApp() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  queryClients.push(client);
+  return render(<QueryClientProvider client={client}><App /></QueryClientProvider>);
+}
 
 vi.mock("./api/auth", () => {
   const state = {
@@ -15,6 +25,9 @@ vi.mock("./api/auth", () => {
   return { useAuth: <T,>(selector: (current: typeof state) => T): T => selector(state) };
 });
 vi.mock("./api/onboarding", () => ({ usePlatformSchema: () => ({ data: { onboardingCompleted: true } }) }));
+vi.mock("./api/cost", () => ({
+  useCostRoi: () => ({ data: { run_count: 0, roi_percentage: 0, llm_cost_usd: 0 } }),
+}));
 vi.mock("./api/liveEvents", () => ({
   LiveEventsProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));
@@ -83,6 +96,9 @@ vi.mock("./console/wizards", () => ({ resolveWizard: () => null }));
 
 beforeEach(() => {
   localStorage.clear();
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ data: { total: 0, items: [] } }), {
+    headers: { "content-type": "application/json" },
+  })));
   window.history.replaceState(null, "", "/");
   vi.stubGlobal("matchMedia", vi.fn((media: string) => ({
     media,
@@ -98,6 +114,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  for (const client of queryClients.splice(0)) client.clear();
   localStorage.clear();
   window.history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
@@ -124,7 +141,7 @@ describe("console page browser history", () => {
       "/?settings=icuhub&icuhub_auth=verify#token=email-capability&request_id=opaque-request",
     );
 
-    const first = render(<App />);
+    const first = renderApp();
     expect(await screen.findByTestId("settings-fixture")).toBeTruthy();
     expect(window.location.search).toContain("settings=icuhub");
     expect(window.location.search).toContain("icuhub_auth=verify");
@@ -133,7 +150,7 @@ describe("console page browser history", () => {
     expect(window.location.hash).toBe("#token=email-capability&request_id=opaque-request");
     first.unmount();
 
-    render(<App />);
+    renderApp();
     expect(await screen.findByTestId("settings-fixture")).toBeTruthy();
     expect(window.location.search).toContain("settings=icuhub");
     expect(window.location.search).toContain("icuhub_auth=verify");
@@ -149,11 +166,10 @@ describe("console page browser history", () => {
       "/?module=pentest&page=pentest%3Aassessments&section=assessments%3Aresults%3Arun-42%3Aattempt-7&entity=endpoint-9",
     );
 
-    render(<App />);
+    renderApp();
 
     expectSection("assessments:results:run-42:attempt-7");
     expect(screen.getByTestId("page-fixture").getAttribute("data-entity-id")).toBe("endpoint-9");
-    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     expect(screen.getByTestId("rail-module").textContent).toBe("pentest");
     expect(screen.queryByText("chat fixture")).toBeNull();
     expect(window.location.search).toContain("page=pentest%3Aassessments");
@@ -166,7 +182,7 @@ describe("console page browser history", () => {
       "/?module=vr&page=xray&section=overview&entity=00000000-0000-0000-0000-000000000000",
     );
 
-    render(<App />);
+    renderApp();
 
     await waitFor(() => expect(screen.getByTestId("page-fixture").getAttribute("data-registry-key")).toBe("platform:not-found"));
     expect(window.location.search).not.toContain("00000000");
@@ -177,7 +193,7 @@ describe("console page browser history", () => {
   it("replaces an unknown page key with Page Not Found in the UI and URL", async () => {
     window.history.replaceState(null, "", "/?module=vr&page=not-a-real-page&section=bogus");
 
-    render(<App />);
+    renderApp();
 
     await waitFor(() => expect(screen.getByTestId("page-fixture").getAttribute("data-registry-key")).toBe("platform:not-found"));
     expect(window.location.search).toContain("page=platform%3Anot-found");
@@ -192,7 +208,7 @@ describe("console page browser history", () => {
       "",
       "/?module=pentest&page=pentest%3Aassessments&section=assessments%3Atarget",
     );
-    render(<App />);
+    renderApp();
     const initialLength = window.history.length;
     const windowId = screen.getByTestId("page-fixture").getAttribute("data-window-id");
 
@@ -222,8 +238,7 @@ describe("console page browser history", () => {
   });
 
   it("canonical-chat back hides the active page and forward restores its existing window", async () => {
-    render(<App />);
-    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
+    renderApp();
     fireEvent.click(screen.getByRole("button", { name: "docs" }));
     expect(screen.getByTestId("page-fixture").getAttribute("data-registry-key")).toBe("platform:docs");
     const windowId = screen.getByTestId("page-fixture").getAttribute("data-window-id");
@@ -246,14 +261,13 @@ describe("console page browser history", () => {
 
   it("returns to chat without a dock and restores the same focused page", () => {
     window.history.replaceState(null, "", "/?module=platform&page=platform%3Adocs&section=docs");
-    render(<App />);
+    renderApp();
     const windowId = screen.getByTestId("page-fixture").getAttribute("data-window-id");
 
     fireEvent.click(screen.getByRole("button", { name: "minimize page" }));
     expectChatRoute();
     expect(document.querySelector(".shell-dock")).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
     fireEvent.click(screen.getByRole("button", { name: "docs" }));
     expect(window.location.search).toContain("page=platform%3Adocs");
     expect(screen.getByTestId("page-fixture").getAttribute("data-window-id")).toBe(windowId);

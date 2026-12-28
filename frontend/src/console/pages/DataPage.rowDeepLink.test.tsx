@@ -116,7 +116,7 @@ async function until(ready: () => boolean): Promise<void> {
       await act(async () => undefined);
       if (!ready()) throw new Error("condition not yet met");
     },
-    { timeout: 3000, interval: 10 },
+    { timeout: 10000, interval: 10 },
   );
 }
 

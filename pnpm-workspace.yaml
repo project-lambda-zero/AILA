@@ -7,19 +7,14 @@ packages:
 # pnpm 10+ reads overrides from this file's top-level `overrides:` key;
 # the equivalent `pnpm.overrides` block in package.json is silently ignored.
 overrides:
-  postcss: ">=8.5.23"
-  nanoid: ">=3.3.18"
-  dompurify: ">=3.5.0"
-  source-map-js: ">=1.2.2"
-  "@opentelemetry/api": "1.9.0"
-  chokidar: "4.0.3"
-  basic-ftp: "6.2.4"
-  gcp-metadata: "7.0.1"
-  "@hono/node-server": "2.1.6"
-  glob: "14.0.6"
-  minimatch: "11.0.10"
-  cross-spawn: ">=7.1.1"
-  ws: ">=8.23.0"
+  postcss>nanoid: ">=3.3.18 <4"
+  dompurify: ">=3.5.0 <4"
+  source-map-js: ">=1.2.2 <2"
+  "@hono/node-server": ">=2.1.6 <3"
+  glob: ">=14.0.6 <15"
+  minimatch: ">=11.0.10 <12"
+  cross-spawn: ">=7.1.1 <8"
+  ws: ">=8.23.0 <9"
 
 catalog:
   typescript: 6.0.2
@@ -32,7 +27,7 @@ catalogs:
     "@types/react-dom": 19.2.3
 
   vite:
-    vite: 8.3.5
+    vite: 8.3.7
     "@vitejs/plugin-react": 6.1.2
 
   query:
@@ -45,8 +40,6 @@ catalogs:
     class-variance-authority: 0.7.1
     cmdk: 1.1.1
     cn: 0.5.2
-    next-themes: 0.4.6
-    sonner: 2.0.8
     lucide-react: 1.94.0
     remark-gfm: 4.0.1
     shadcn: 4.24.1
@@ -65,15 +58,17 @@ catalogs:
     oxlint: 1.76.0
     "@oxlint/plugins": 1.76.0
 
+  test:
+    "@testing-library/dom": 10.4.2
+    "@testing-library/jest-dom": 6.9.1
+    "@testing-library/react": 16.3.3
+    "@testing-library/user-event": 14.6.14
+    axe-core: 4.14.1
+    jsdom: 31.0.0
+    vitest: 5.1.0
+
   types:
     "@types/node": 24.7.2
-
-  test:
-    vitest: 5.1.0
-    jsdom: 31.0.0
-    "@testing-library/react": 16.3.3
-    "@testing-library/dom": 10.4.2
-    "@testing-library/user-event": 14.6.1
 
   pentest:
     promptfoo: 0.125.1

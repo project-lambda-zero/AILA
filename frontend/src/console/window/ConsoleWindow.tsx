@@ -24,14 +24,15 @@
  * close does not fire (see XRayPage). Cross-window focus cycling (Ctrl+`) is a
  * host concern and lives in App.tsx, not here. */
 
-import { Component, useEffect, useRef, useState } from "react";
-import type { CSSProperties, ErrorInfo, JSX, MouseEvent as ReactMouseEvent, ReactNode } from "react";
+import { Component, useEffect, useId, useRef, useState } from "react";
+import type { CSSProperties, ErrorInfo, JSX, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactNode } from "react";
 import { Maximize2, Minimize2, Minus, X } from "lucide-react";
 
 import { Alert, AlertAction, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { inertOutside } from "../useDialogFocus";
-import type { ConsoleWindowProps } from "./types";
+import type { ConsoleWindowProps, WindowRect } from "./types";
+import { isEditableTarget } from "./useModalFocus";
 
 export type { ConsoleWindowProps } from "./types";
 
@@ -72,7 +73,14 @@ class WindowBodyBoundary extends Component<{ children: ReactNode }, WindowBodyBo
 export type { WindowKind, WindowRect, WindowState } from "./types";
 
 const DEFAULT_MIN = { w: 320, h: 200 };
-const DEFAULT_FLOATER_RECT = { x: 140, y: 96, w: 560, h: 380 };
+const VIEWPORT_GUTTER = 8;
+const KEYBOARD_STEP = 16;
+const GEOMETRY_DIRECTIONS: Record<string, { x: number; y: number }> = {
+  ArrowLeft: { x: -1, y: 0 },
+  ArrowRight: { x: 1, y: 0 },
+  ArrowUp: { x: 0, y: -1 },
+  ArrowDown: { x: 0, y: 1 },
+};
 const FOCUSABLE_SELECTOR = [
   "a[href]",
   "button:not([disabled])",
@@ -83,13 +91,19 @@ const FOCUSABLE_SELECTOR = [
   "[contenteditable='true']",
 ].join(",");
 
-function isEditableTarget(t: EventTarget | null): boolean {
-  return (
-    t instanceof HTMLInputElement ||
-    t instanceof HTMLTextAreaElement ||
-    t instanceof HTMLSelectElement ||
-    (t instanceof HTMLElement && t.isContentEditable)
-  );
+function clampRect(rect: WindowRect, minSize: { w: number; h: number }): WindowRect {
+  const availableWidth = Math.max(160, window.innerWidth - VIEWPORT_GUTTER * 2);
+  const availableHeight = Math.max(140, window.innerHeight - VIEWPORT_GUTTER * 2);
+  const minimumWidth = Math.min(minSize.w, availableWidth);
+  const minimumHeight = Math.min(minSize.h, availableHeight);
+  const width = Math.min(Math.max(rect.w, minimumWidth), availableWidth);
+  const height = Math.min(Math.max(rect.h, minimumHeight), availableHeight);
+  return {
+    x: Math.min(Math.max(VIEWPORT_GUTTER, rect.x), Math.max(VIEWPORT_GUTTER, window.innerWidth - width - VIEWPORT_GUTTER)),
+    y: Math.min(Math.max(VIEWPORT_GUTTER, rect.y), Math.max(VIEWPORT_GUTTER, window.innerHeight - height - VIEWPORT_GUTTER)),
+    w: width,
+    h: height,
+  };
 }
 
 export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | null {
@@ -113,7 +127,9 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
     children,
   } = props;
 
-  const [rect, setRect] = useState(initialRect ?? DEFAULT_FLOATER_RECT);
+  const [rect, setRect] = useState<WindowRect>(() =>
+    clampRect(initialRect ?? { x: 24, y: 72, w: 720, h: 520 }, minSize),
+  );
   const dragRef = useRef<{
     mode: "move" | "resize";
     sx: number;
@@ -123,7 +139,8 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
     ow: number;
     oh: number;
   } | null>(null);
-
+  const titleId = useId();
+  const instructionsId = useId();
   const showFullscreen = canFullscreen && !!onToggleFullscreen;
   const isModal = kind === "overlay" || kind === "floater";
   const windowRef = useRef<HTMLDivElement>(null);
@@ -209,36 +226,29 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
           e.preventDefault();
           onToggleFullscreen();
         }
-        return;
-      }
-      if (e.key === "M") {
-        if (canMinimize) {
-          e.preventDefault();
-          onMinimize();
-        }
-        return;
+      } else if (e.key === "M" && canMinimize) {
+        e.preventDefault();
+        onMinimize();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [isFocused, isMinimized, isModal, canClose, canMinimize, showFullscreen, onClose, onMinimize, onToggleFullscreen]);
 
-  // Floater drag + resize. The pointer capture lives on `window` so a fast drag
-  // that outruns the handle keeps tracking. Non-floater kinds never register.
   useEffect(() => {
     if (kind !== "floater") return undefined;
-    const onMove = (e: MouseEvent): void => {
-      const d = dragRef.current;
-      if (!d) return;
-      if (d.mode === "move") {
-        setRect((r) => ({ ...r, x: d.ox + (e.clientX - d.sx), y: d.oy + (e.clientY - d.sy) }));
-      } else {
-        setRect((r) => ({
-          ...r,
-          w: Math.max(minSize.w, d.ow + (e.clientX - d.sx)),
-          h: Math.max(minSize.h, d.oh + (e.clientY - d.sy)),
-        }));
-      }
+    const onMove = (event: MouseEvent): void => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      setRect((current) => clampRect(drag.mode === "move" ? {
+        ...current,
+        x: drag.ox + event.clientX - drag.sx,
+        y: drag.oy + event.clientY - drag.sy,
+      } : {
+        ...current,
+        w: drag.ow + event.clientX - drag.sx,
+        h: drag.oh + event.clientY - drag.sy,
+      }, minSize));
     };
     const onUp = (): void => {
       dragRef.current = null;
@@ -251,16 +261,40 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
     };
   }, [kind, minSize.w, minSize.h]);
 
+  useEffect(() => {
+    if (kind !== "floater") return undefined;
+    const onResize = () => setRect((current) => clampRect(current, minSize));
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [kind, minSize.w, minSize.h]);
+
   if (isMinimized) return null;
 
   const raise = (): void => {
     if (onFocus && !isFocused) onFocus();
   };
 
-  const startDrag = (e: ReactMouseEvent, mode: "move" | "resize"): void => {
-    if (mode === "move" && (e.target as HTMLElement).closest("button")) return;
-    e.preventDefault();
-    dragRef.current = { mode, sx: e.clientX, sy: e.clientY, ox: rect.x, oy: rect.y, ow: rect.w, oh: rect.h };
+  const startDrag = (event: ReactMouseEvent, mode: "move" | "resize"): void => {
+    if (mode === "move" && (event.target as HTMLElement).closest("button")) return;
+    event.preventDefault();
+    dragRef.current = { mode, sx: event.clientX, sy: event.clientY, ox: rect.x, oy: rect.y, ow: rect.w, oh: rect.h };
+    raise();
+  };
+
+  const onGeometryKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, mode: "move" | "resize"): void => {
+    const direction = GEOMETRY_DIRECTIONS[event.key];
+    if (!direction) return;
+    event.preventDefault();
+    const step = event.shiftKey ? 1 : KEYBOARD_STEP;
+    setRect((current) => clampRect(mode === "move" ? {
+      ...current,
+      x: current.x + direction.x * step,
+      y: current.y + direction.y * step,
+    } : {
+      ...current,
+      w: current.w + direction.x * step,
+      h: current.h + direction.y * step,
+    }, minSize));
     raise();
   };
 
@@ -304,17 +338,52 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
       ref={windowRef}
       role="dialog"
       className={`console-window console-window--${kind}${isFullscreen ? " console-window--fullscreen" : ""} ${surfaceClass}`}
-      aria-label={title}
+      aria-labelledby={titleId}
+      aria-describedby={kind === "floater" && !isFullscreen ? instructionsId : undefined}
       aria-modal={isModal ? true : undefined}
       tabIndex={-1}
       style={wrapStyle}
       onMouseDownCapture={raise}
     >
+      <span className="sr-only" id={titleId}>{title}</span>
+      {kind === "floater" && !isFullscreen ? (
+        <span className="sr-only" id={instructionsId}>
+          Use the Move and Resize buttons with arrow keys to position or size this window. Hold Shift for one-pixel adjustments.
+        </span>
+      ) : null}
       {body}
       <footer
         className={`window-footer ${kind === "floater" && !isFullscreen ? "cursor-move" : "cursor-default"}`}
         onMouseDown={kind === "floater" && !isFullscreen ? (e) => startDrag(e, "move") : undefined}
       >
+        {kind === "floater" && !isFullscreen ? (
+          <button
+            className="window-control window-move-control"
+            type="button"
+            title="Move with arrow keys; hold Shift for one-pixel steps"
+            onMouseDown={(event) => {
+              event.stopPropagation();
+              startDrag(event, "move");
+            }}
+            onKeyDown={(event) => onGeometryKeyDown(event, "move")}
+          >
+            Move
+          </button>
+        ) : null}
+        {kind === "floater" && !isFullscreen ? (
+          <button
+            className="window-control window-resize-control"
+            type="button"
+            title="Resize with arrow keys; hold Shift for one-pixel steps"
+            onMouseDown={(event) => {
+              event.stopPropagation();
+              startDrag(event, "resize");
+            }}
+            onKeyDown={(event) => onGeometryKeyDown(event, "resize")}
+          >
+            Resize
+          </button>
+        ) : null}
         {footerExtras ?? (
           <>
             <span className="flex items-center overflow-hidden px-3 text-ellipsis whitespace-nowrap">{title}</span>
@@ -366,6 +435,7 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
       </footer>
       {kind === "floater" && !isFullscreen ? (
         <div
+          aria-hidden="true"
           onMouseDown={(e) => startDrag(e, "resize")}
           title="resize"
           className="absolute right-0 bottom-7 size-4 cursor-nwse-resize"

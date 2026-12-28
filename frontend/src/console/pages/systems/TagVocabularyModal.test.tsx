@@ -112,7 +112,7 @@ describe("TagVocabularyModal mutation feedback", () => {
 
     expect(screen.getAllByText("tag key environment created")).toHaveLength(1);
     expect(screen.getByText("tag key environment created").closest("[role=status]")).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "dismiss", hidden: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss success notification", hidden: true }));
   });
 
   it("announces a deleted vocabulary key exactly once", () => {
@@ -133,6 +133,6 @@ describe("TagVocabularyModal mutation feedback", () => {
     expect(mutate).toHaveBeenCalledOnce();
     expect(screen.getAllByText("tag key environment deleted")).toHaveLength(1);
     expect(screen.getByText("tag key environment deleted").closest("[role=status]")).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "dismiss", hidden: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss success notification", hidden: true }));
   });
 });

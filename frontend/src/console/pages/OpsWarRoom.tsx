@@ -33,6 +33,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { cn } from "cn";
 import type { PageOpenerProps, WindowChromeProps } from "../contract";
 import { ConsoleWindow } from "../window";
+import { StructuredData } from "../StructuredData";
 
 /* ------------------------------- data ------------------------------------ */
 
@@ -118,6 +119,24 @@ function since(iso: string | null): string {
 
 function errorLine(err: unknown): string {
   return err instanceof Error ? err.message : "request failed";
+}
+
+/** LiveEvent retains a compact summary for non-investigation events. Parse it
+ * back into the structured payload instead of presenting that JSON as prose. */
+function eventValue(event: LiveEvent): unknown {
+  if (event.investigation) {
+    return {
+      Module: event.investigation.module,
+      "Investigation ID": event.investigation.investigationId,
+      "Previous status": event.investigation.previousStatus ?? "new",
+      Status: event.investigation.status,
+    };
+  }
+  try {
+    return JSON.parse(event.summary) as unknown;
+  } catch {
+    return event.summary;
+  }
 }
 
 function WarSection({ label, title, children, className }: { label: string; title: string; children: ReactNode; className?: string }): JSX.Element {
@@ -331,18 +350,23 @@ function LiveFeed({ events }: { events: LiveEvent[] }): JSX.Element {
       </div>
       <div className="min-h-0 overflow-auto rounded-md border border-border">
         {shown.length === 0 ? (
-          <div className="p-3 text-sm text-muted-foreground">no events received on this session yet.</div>
+          <div className="p-3 text-sm text-muted-foreground">{events.length === 0 ? "No events received during this session yet." : "No events match the selected types. Clear or change the filters."}</div>
         ) : (
           <Table>
-            <TableHeader><TableRow><TableHead>Time</TableHead><TableHead>Type</TableHead><TableHead>Summary</TableHead></TableRow></TableHeader>
+            <TableHeader><TableRow><TableHead scope="col">Time</TableHead><TableHead scope="col">Type</TableHead><TableHead scope="col">Details</TableHead></TableRow></TableHeader>
             <TableBody>
-              {shown.map((e) => (
-                <TableRow key={e.seq}>
-                  <TableCell className="w-24 text-xs text-muted-foreground">{new Date(e.timestamp).toLocaleTimeString()}</TableCell>
-                  <TableCell className="w-56 truncate text-primary">{e.type}</TableCell>
-                  <TableCell className="max-w-0 truncate" title={e.summary}>{e.summary}</TableCell>
-                </TableRow>
-              ))}
+              {shown.map((event) => {
+                const parsedTime = new Date(event.timestamp);
+                return (
+                  <TableRow key={event.seq}>
+                    <TableCell className="w-40 text-xs text-muted-foreground">
+                      <time dateTime={Number.isNaN(parsedTime.getTime()) ? undefined : parsedTime.toISOString()}>{Number.isNaN(parsedTime.getTime()) ? event.timestamp : parsedTime.toLocaleString()}</time>
+                    </TableCell>
+                    <TableCell className="w-56 text-primary">{event.type}</TableCell>
+                    <TableCell className="min-w-0 align-top"><StructuredData label={`${event.type} details`} value={eventValue(event)} /></TableCell>
+                  </TableRow>
+                );
+              })}
             </TableBody>
           </Table>
         )}

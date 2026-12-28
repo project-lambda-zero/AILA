@@ -5,9 +5,14 @@
 export function apiErrMessage(err: unknown): string {
   if (err instanceof Error) {
     try {
-      const parsed = JSON.parse(err.message);
-      if (parsed && typeof parsed === "object" && parsed.detail) {
-        return String(parsed.detail);
+      const parsed: unknown = JSON.parse(err.message);
+      if (typeof parsed === "string") return parsed;
+      if (parsed && typeof parsed === "object") {
+        const detail = "detail" in parsed ? parsed.detail : null;
+        const message = "message" in parsed ? parsed.message : null;
+        if (typeof detail === "string") return detail;
+        if (typeof message === "string") return message;
+        return "The request failed. Check the sandbox configuration and try again.";
       }
     } catch {
       // not JSON, use message directly

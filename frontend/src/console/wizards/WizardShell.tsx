@@ -25,9 +25,33 @@ import { ButtonGroup } from "@/components/ui/button-group";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Popover, PopoverContent, PopoverDescription, PopoverTrigger } from "@/components/ui/popover";
 import { Progress } from "@/components/ui/progress";
-import type { WizardShellProps } from "./types";
+import type { WizardShellProps, WizardSummaryItem } from "./types";
 
-export type { WizardShellProps, WizardStepDef, WizardFieldIssue } from "./types";
+export type { WizardShellProps, WizardStepDef, WizardFieldIssue, WizardSummaryItem } from "./types";
+
+export function WizardSummaryList({
+  items,
+  title = "Your choices",
+}: {
+  items: WizardSummaryItem[];
+  title?: string;
+}): JSX.Element {
+  return (
+    <section aria-label={title} className="min-w-0">
+      <h3 className="m-0 mb-2 font-mono text-xs font-normal uppercase tracking-[0.12em] text-muted-foreground">{title}</h3>
+      <dl className="m-0 flex flex-col gap-2">
+        {items.map((item, index) => (
+          <div key={`${item.label}-${index}`} className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-3 text-[13px]">
+            <dt className="text-muted-foreground">{item.label}</dt>
+            <dd className="m-0 min-w-0 break-words text-foreground">
+              {item.value === "" || item.value === null || item.value === undefined ? "—" : item.value}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
 
 /** Shared field help: keyboard-operable popover with Escape, outside-click,
  * and focus behavior supplied by the stock primitive. */
@@ -93,6 +117,11 @@ export function WizardShell(props: WizardShellProps): JSX.Element {
 
       <CardContent className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto px-4 py-4">
         {props.children}
+        {props.summary && props.summary.length > 0 ? (
+          <aside className="mt-2 border-t border-border pt-3">
+            <WizardSummaryList items={props.summary} title="Earlier choices" />
+          </aside>
+        ) : null}
       </CardContent>
 
       {!canPrimary && issues.length > 0 ? (

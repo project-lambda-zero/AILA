@@ -762,3 +762,11 @@ async def test_token_broker_marks_rejected_exact_grant_inactive(
     assert snapshot.link.status == "reauthorization_required"
     assert snapshot.link.status_reason == "grant_revoked"
     assert invalidated == [principal]
+
+
+def test_router_has_no_generic_upstream_proxy() -> None:
+    for route in icuhub_router.router.routes:
+        path = route.path
+        assert "{path:" not in path
+        assert "proxy" not in path
+        assert "upstream" not in path

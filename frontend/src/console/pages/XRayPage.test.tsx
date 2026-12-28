@@ -24,14 +24,19 @@ function jsonResponse(data: unknown, status = 200): Response {
   });
 }
 
-function successPayload(path: string): unknown {
+function successPayload(path: string, branches: Record<string, unknown>[]): unknown {
   if (path === "/me/integrations/icuhub") return { status: "unlinked", grant_id: null };
-  if (/\/(branches|hypotheses|messages|ledger|mcp-calls)$/.test(path)) return [];
+  if (path.endsWith("/branches")) return branches;
+  if (/\/(hypotheses|messages|ledger|mcp-calls)$/.test(path)) return [];
   if (path.endsWith("/dispatch")) return { phases: [], visited: [], current: [] };
   return {};
 }
 
-function stubApi(detail: () => Response | Promise<Response>, messagesFail: () => boolean = () => false) {
+function stubApi(
+  detail: () => Response | Promise<Response>,
+  messagesFail: () => boolean = () => false,
+  branches: Record<string, unknown>[] = [],
+) {
   const fetchMock: FetchMock = vi.fn((input: FetchInput, init?: RequestInit): Promise<Response> => {
     const path = requestUrl(input).pathname;
     if (path === DETAIL_PATH && (!init?.method || init.method === "GET")) return Promise.resolve(detail());
@@ -39,13 +44,13 @@ function stubApi(detail: () => Response | Promise<Response>, messagesFail: () =>
       return Promise.resolve(jsonResponse({ detail: "synthetic messages failure" }, 500));
     }
     if (init?.method === "POST" || init?.method === "PATCH") return Promise.resolve(jsonResponse({}));
-    return Promise.resolve(jsonResponse(successPayload(path)));
+    return Promise.resolve(jsonResponse(successPayload(path, branches)));
   });
   vi.stubGlobal("fetch", fetchMock);
   return fetchMock;
 }
 
-function renderPage(investigationId: string | null = INVESTIGATION_ID): void {
+function renderPage(investigationId: string | null = INVESTIGATION_ID, section = "overview"): void {
   const client = new QueryClient({
     defaultOptions: {
       queries: { retry: false, refetchOnWindowFocus: false },
@@ -56,7 +61,7 @@ function renderPage(investigationId: string | null = INVESTIGATION_ID): void {
   render(
     <QueryClientProvider client={client}>
       <XRayPage
-        section="overview"
+        section={section}
         investigationId={investigationId}
         windowId="synthetic-vr-xray-window"
         title="synthetic VR x-ray"
@@ -291,5 +296,25 @@ describe("XRayPage investigation detail lifecycle", () => {
     expect(within(palette).queryByText("resume investigation")).toBeNull();
     expect(within(palette).getByText("reset investigation")).not.toBeNull();
     expectNoMutations(fetchMock);
+  });
+
+  it("shows branch closure reasons without labeling paused branches as live", async () => {
+    stubApi(
+      () => jsonResponse({ id: INVESTIGATION_ID, title: "Paused investigation", status: "paused", outcome_count: 0 }),
+      () => false,
+      [{
+        id: "branch-1",
+        investigation_id: INVESTIGATION_ID,
+        persona_voice: "halvar",
+        status: "abandoned",
+        closed_reason: "reviewer_rejected",
+        turn_count: 3,
+      }],
+    );
+    renderPage(INVESTIGATION_ID, "graphs");
+
+    expect(await screen.findByText("abandoned · reviewer_rejected")).toBeTruthy();
+    expect(screen.getAllByText("1 branches").length).toBeGreaterThan(0);
+    expect(screen.queryByText("1 live loops")).toBeNull();
   });
 });

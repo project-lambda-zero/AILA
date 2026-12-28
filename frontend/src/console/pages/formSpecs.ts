@@ -93,25 +93,6 @@ const DISCLOSURE_STATUS: { value: string; label: string }[] = [
   opt("withdrawn"),
 ];
 
-const FUZZ_ENGINE: { value: string; label: string }[] = [
-  opt("afl++"),
-  opt("afl++_qemu"),
-  opt("libfuzzer"),
-  opt("honggfuzz"),
-  opt("fuzzilli_v8"),
-  opt("v8_d8_sbx"),
-  opt("jazzer"),
-  opt("cargo-fuzz"),
-  opt("go-fuzz"),
-  opt("atheris"),
-];
-const FUZZ_STRATEGY: { value: string; label: string }[] = [
-  opt("mutational"),
-  opt("coverage_guided", "coverage guided"),
-  opt("differential"),
-  opt("generative"),
-  opt("grammar"),
-];
 const CAMPAIGN_STATUS: { value: string; label: string }[] = [
   opt("created"),
   opt("running"),
@@ -239,77 +220,6 @@ export const CREATE_FORMS = {
       // trust_tier is stamped at write time (RFC-08) and the store overrides
       // any payload value, so an operator control here would be dead. The
       // detail view surfaces trust_tier read-only instead.
-    ],
-  },
-  "vr:disclosures": {
-    title: "vr \u00b7 new disclosure",
-    endpoint: "/vr/disclosures",
-    method: "POST",
-    fields: [
-      {
-        name: "finding_id",
-        label: "anchor: finding (choose ONE)",
-        type: "select",
-        optionsFrom: "/vr/findings",
-        optionsValueField: "id",
-        optionsLabelField: "vulnerable_function",
-        help: "leave blank to anchor on an investigation instead",
-      },
-      {
-        name: "investigation_id",
-        label: "anchor: investigation (choose ONE)",
-        type: "select",
-        optionsFrom: "/vr/investigations",
-        optionsValueField: "id",
-        optionsLabelField: "title",
-        help: "leave blank to anchor on a finding instead",
-      },
-      {
-        name: "track_id",
-        label: "track",
-        type: "select",
-        required: true,
-        optionsFrom: "/vr/disclosure-tracks",
-        optionsValueField: "track_id",
-        optionsLabelField: "display_name",
-      },
-      workspaceRef("/vr/workspaces"),
-      { name: "poc_tier", label: "poc tier", type: "select", options: ARTIFACT_TIER },
-      { name: "severity_rating", label: "severity", type: "text", placeholder: "critical / 9.8 high" },
-      { name: "embargo_days_override", label: "embargo override (days)", type: "number", min: 0, max: 730 },
-      { name: "notes", label: "notes", type: "textarea" },
-    ],
-  },
-  "vr:fuzz-campaigns": {
-    title: "vr \u00b7 new fuzz campaign",
-    endpoint: "/vr/fuzz/campaigns",
-    method: "POST",
-    fields: [
-      {
-        name: "target_id",
-        label: "target",
-        type: "select",
-        required: true,
-        optionsFrom: "/vr/targets",
-        optionsValueField: "id",
-        optionsLabelField: "display_name",
-      },
-      workspaceRef("/vr/workspaces"),
-      { name: "name", label: "name", type: "text", required: true },
-      { name: "engine_id", label: "engine", type: "select", required: true, options: FUZZ_ENGINE },
-      { name: "strategy_id", label: "strategy", type: "select", required: true, options: FUZZ_STRATEGY },
-      { name: "engine_config", label: "engine config", type: "keyval" },
-      { name: "strategy_config", label: "strategy config", type: "keyval" },
-      { name: "duration_hours", label: "duration (hours)", type: "number", min: 1, max: 720 },
-      {
-        name: "analysis_system_id",
-        label: "analysis workstation",
-        type: "select",
-        optionsFrom: "/systems",
-        optionsValueField: "id",
-        optionsLabelField: "name",
-      },
-      { name: "notes", label: "notes", type: "textarea" },
     ],
   },
 
@@ -501,7 +411,7 @@ export const CREATE_FORMS = {
     method: "POST",
     fields: [
       { name: "name", label: "instance name", type: "text", required: true },
-      { name: "transport", label: "transport", type: "select", options: [opt("http"), opt("stdio")] },
+      { name: "transport", label: "transport", type: "select", options: [opt("http"), opt("mcp-http"), opt("stdio")] },
       { name: "endpoint", label: "endpoint", type: "text", required: true, placeholder: "https://..." },
       { name: "capability_tags", label: "capability tags", type: "tags" },
       { name: "enabled", label: "enabled", type: "checkbox" },

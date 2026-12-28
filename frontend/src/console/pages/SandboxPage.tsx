@@ -107,12 +107,17 @@ export default function SandboxPage(props: WindowChromeProps): JSX.Element {
 
   const handleBackendChange = async (newBackend: string) => {
     if (!status) return;
-    await updateConfig.mutateAsync({
-      key: "sandbox_backend",
-      body: { value: newBackend, value_type: "str" },
-    });
-    await probe.mutateAsync();
-    await statusQ.refetch();
+    setTargetError(null);
+    try {
+      await updateConfig.mutateAsync({
+        key: "sandbox_backend",
+        body: { value: newBackend, value_type: "str" },
+      });
+      await probe.mutateAsync();
+      await statusQ.refetch();
+    } catch (error) {
+      setTargetError(`Failed to change backend: ${apiErrMessage(error)}`);
+    }
   };
 
   const targetTool = status?.backend === "firecracker" ? "firecracker" : "nsjail";

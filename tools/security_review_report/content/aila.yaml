@@ -1,0 +1,748 @@
+schema_version: 1
+project: AILA
+document_id: LZ-SR-AILA-2026-01
+report_version: "1.0"
+review_date: "2026-12-27"
+classification: Internal -- Security Architecture
+
+solution:
+  tagline: Modular AI-assisted security workflows and analysis
+  overview: >-
+    AILA is a modular AI security platform that brings security workflows,
+    analysis modules, and operator interaction into one application. A React
+    console connects to a FastAPI backend, while background workers coordinate
+    longer-running tasks. PostgreSQL and Redis support persistence and task
+    coordination. Optional penetration-testing tooling adds isolated AI
+    assessment engines and a JavaScript-based testing tool. This report
+    describes a point-in-time dependency and supply-chain review; it does not
+    make a general claim about the security of the platform.
+  users: >-
+    Security operators, researchers, and engineering teams who use AILA to
+    organize module-based analysis, run supported workflows, and review results.
+  components:
+    - name: Console and JavaScript workspace
+      description: >-
+        A React single-page console built with Vite and managed as a pnpm
+        workspace, including the Promptfoo production dependency tree reviewed
+        in the final image checks.
+    - name: Application backend and modules
+      description: >-
+        A FastAPI application with built-in modules, shared platform services,
+        workflow coordination, and reporting interfaces.
+    - name: Task and data infrastructure
+      description: >-
+        ARQ workers use Redis for task coordination, while SQLModel and Alembic
+        support PostgreSQL persistence and schema migration.
+    - name: Python core and training dependencies
+      description: >-
+        The Python application environment includes Transformers and Pillow,
+        with native build prerequisites where Pillow is installed from source.
+    - name: Isolated AI assessment engines
+      description: >-
+        Garak and PyRIT are installed in separate Python virtual environments
+        with their own pip, setuptools, Transformers, and Pillow resolutions.
+
+assessment:
+  title: Dependency and Supply-Chain Security Review
+  period: "2026-12-17 through 2026-12-27; release 0.6.173 at merge 4177715e7620b618545bb52c2a8126ea63117b6d"
+  objective: >-
+    Review the evidenced dependency advisories, remediation commits, package
+    provenance controls, build prerequisites, credential and team fencing, and
+    verification coverage integrated through PR #592. Distinguish confirmed
+    dependency findings from maintenance and preventive hardening, and record
+    the checks that were not performed.
+  conclusion: >-
+    Release 0.6.173 resolves the three evidenced dependency vulnerability
+    groups and incorporates the reviewed hygiene and hardening changes.
+    Targeted post-merge checks passed for the declared application image,
+    isolated engines, dependency policies, and a disposable-target toolchain
+    smoke test. Unreleased source pins still require maintenance, and full live
+    acceptance was skipped. These results are bounded to the cited evidence
+    and do not establish security across unreviewed behavior or future changes.
+  status: Completed with stated limitations
+
+scope:
+  included:
+    - >-
+      AILA release 0.6.173, integrated by PR #592 and merge commit
+      4177715e7620b618545bb52c2a8126ea63117b6d on 2026-12-27.
+    - >-
+      Core and training Python dependencies, plus the isolated Garak and PyRIT
+      environments, including Transformers, Pillow, pip, and setuptools.
+    - >-
+      Vite, Rolldown, workspace lockfile reconciliation, pnpm audit results,
+      dependency overrides, and unused JavaScript and Python declarations.
+    - >-
+      Source-built package provenance, OSV audits, CycloneDX SBOMs, pin and
+      license policy checks, native discovery, and application-image checks.
+    - >-
+      Team-scoped pentest credential handling and endpoint credential ownership
+      and validation fencing reconciled into the final integrated change.
+    - >-
+      The unified live toolchain smoke test against a disposable target and the
+      explicit record of skipped broader live acceptance.
+  excluded:
+    - >-
+      Full SSH and DinD acceptance, real API acceptance, two-worker execution,
+      vulnerable-target acceptance, and browser acceptance, all of which were
+      skipped in the cited PR and merged-dev jobs.
+    - >-
+      Live vendor certification. The 22 production-Chromium manifests used
+      isolated HTTP fixtures rather than live vendors.
+    - >-
+      A complete operating-system or whole-application-image SBOM; the validated
+      SBOMs cover Garak, PyRIT, and Promptfoo.
+    - >-
+      Any claim that Garak or PyRIT itself contained the Transformers finding;
+      the affected resolution was in their environments.
+  methods:
+    - >-
+      Reviewed the dependency update and integration history in PRs #580, #591,
+      and #592, treating the first two as closed, unmerged, and superseded
+      rather than as independent remediations.
+    - >-
+      Compared pre-remediation scanner observations with final merged-dev CI
+      results for the same declared dependency environments.
+    - >-
+      Reviewed version pins, immutable source hashes, direct-URL provenance,
+      compatibility metadata, dependency consistency checks, and SBOM policy
+      results without treating scanner output as proof beyond its scope.
+    - >-
+      Reviewed PR-reported focused test totals separately from checks with
+      identifiable post-merge CI jobs.
+    - >-
+      Checked workflow triggers and manual inputs to establish review cadence
+      and the conditions required for real live acceptance.
+    - >-
+      Organized findings by root cause with stable identifiers, dated
+      resolution, verification evidence, and residual limitations, following
+      the reporting practices cited from NIST SP 800-115 and OWASP WSTG.
+  limitations:
+    - >-
+      This is a point-in-time review, not recurring vulnerability monitoring.
+      Passing final scans apply to the declared packages and image at scan time.
+    - >-
+      The zero-vulnerability pnpm audit results and several focused test totals
+      are PR-reported and do not have separate final general-CI run identifiers.
+    - >-
+      PR #591 disclosed unrelated team-scope 403 failures in its existing test
+      environment and was not green as a standalone change; the final evidence
+      is the superseding integration in PR #592.
+    - >-
+      The source-built Garak compatibility patch and unreleased Pillow pin need
+      explicit re-review when those dependencies change.
+    - >-
+      No CVSS score or unsupported severity is assigned. The report also does
+      not infer exploitation, production exposure, or live vendor certification
+      from dependency and build evidence.
+
+findings:
+  - id: AILA-V01
+    title: Transformers vulnerability in core and isolated AI engines
+    category: Vulnerable dependency resolution
+    status: Resolved
+    discovered: "2026-12-24"
+    fixed: "2026-12-27"
+    component: Core and training dependencies; Garak and PyRIT virtual environments
+    problem: >-
+      pip-audit identified Transformers 5.19.0 as affected by CVE-2026-145808,
+      with 5.25.0 identified as fixed. The result recurred on 2026-12-25. The
+      evidence concerns the Transformers package resolution in AILA and the
+      isolated engines, not a vulnerability in Garak or PyRIT themselves.
+    resolution: >-
+      Commit 98c7177b requires Transformers 5.25.0 or later within version 5
+      for core and training, and pins 5.27.1 in both engine environments. It
+      advances Garak from 0.17.1 to 0.18.0 and PyRIT from 1.2.0 to 1.2.1.
+      Garak is built from its exact hash-verified 0.18.0 source distribution;
+      the sole local modification changes its Transformers requirement from
+      5.14.1 or later but below 5.20.0 to 5.25.0 or later but below 6, while
+      leaving engine Python code unchanged.
+    verification: >-
+      Final merged-dev engine checks in job 160949769817 reported no known
+      vulnerabilities and passing pip check and pip-audit for both Garak and
+      PyRIT after the integrated remediation.
+    residual: >-
+      Garak depends on a reviewed compatibility source build rather than an
+      unmodified upstream wheel. Its hash, local-source metadata, and patched
+      requirement are checked, but future engine upgrades must re-review that
+      patch.
+    references:
+      - "https://github.com/project-lambda-zero/AILA/actions/runs/51648913567/job/159649685876"
+      - "https://github.com/project-lambda-zero/AILA/actions/runs/51833016598/job/160246014511"
+      - "https://github.com/project-lambda-zero/AILA/commit/98c7177b07b71b4051a3dc6a611e830bd47ccafe"
+      - "https://github.com/project-lambda-zero/AILA/actions/runs/52053487320/job/160949769817"
+
+  - id: AILA-V02
+    title: Pillow ImageMath overflow resolved with an immutable source pin
+    category: Vulnerable dependency resolution
+    status: Resolved
+    discovered: "2026-12-24"
+    fixed: "2026-12-27"
+    component: Core image handling and both isolated AI assessment engines
+    problem: >-
+      The initial and recurring dependency scans identified Pillow 13.0.0 as
+      affected by CVE-2026-137940. The scanner output did not identify an
+      available fixed release, so an ordinary released-version upgrade was not
+      the evidenced remediation path.
+    resolution: >-
+      Commit 98c7177b pins upstream Pillow commit
+      f1d7ae17507a9131ee5f7599dd045a6ef4d40e08, dated 2026-11-27, which avoids
+      overflow in ImageMath I-mode division and modulo by -1. The installed
+      version is 13.1.0.dev0, and the immutable archive has SHA-256
+      df52016021bf423b62e56a09d5feb303d3ff429c320df4b2dbe7dff6bff25e05.
+    verification: >-
+      The installer checks direct-URL source and hash provenance and exercises
+      the upstream minimum-32-bit-integer division and modulo regression in
+      each engine. The pinned source built successfully, and both engine audits
+      passed in final application-image job 160949769656.
+    residual: >-
+      The remediation uses an unreleased source pin. Native build dependencies
+      must remain until a fixed Pillow release replaces it, and deployment
+      requires rebuilding the application image with the reviewed pin.
+    references:
+      - "https://github.com/project-lambda-zero/AILA/actions/runs/51648913567/job/159649685876"
+      - "https://github.com/project-lambda-zero/AILA/commit/98c7177b07b71b4051a3dc6a611e830bd47ccafe"
+      - "https://github.com/python-pillow/Pillow/commit/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08"
+      - "https://github.com/project-lambda-zero/AILA/actions/runs/52053487320/job/160949769656"
+
+  - id: AILA-V03
+    title: Vulnerable pip and setuptools bootstrap tools
+    category: Vulnerable dependency resolution
+    status: Resolved
+    discovered: "2026-12-27"
+    fixed: "2026-12-27"
+    component: Isolated Garak and PyRIT virtual-environment bootstrapping within the application-image build
+    problem: >-
+      Pre-fix application-image CI reported six unique pip advisories against
+      pip 25.0.1: PYSEC-2026-1795, PYSEC-2026-2875, PYSEC-2026-1796,
+      PYSEC-2026-2876, PYSEC-2026-3721, and PYSEC-2026-196. The engine scan
+      also recorded pip 24.0 and setuptools 79.0.1, including PYSEC-2026-3447
+      and GHSA-xmj3-9gf7-h52w. Duplicate installation-location entries in the
+      scanner totals do not represent 15 distinct advisories.
+    resolution: >-
+      Commit ba481e31 upgrades every isolated engine environment to pip 26.3.1
+      and setuptools 84.2.1 before dependency resolution. Verification rejects
+      any other installed bootstrap versions.
+    verification: >-
+      The final image build and final-image check in merged-dev job
+      160949769656 reported no known vulnerabilities and passing pip check and
+      pip-audit for Garak and PyRIT.
+    residual: >-
+      This verifies the declared isolated environments at scan time. It is not
+      a recurring vulnerability-monitoring service or a guarantee for later
+      dependency changes.
+    references:
+      - "https://github.com/project-lambda-zero/AILA/actions/runs/52050799640/job/160941146995"
+      - "https://github.com/project-lambda-zero/AILA/actions/runs/52050799640/job/160941146727"
+      - "https://github.com/advisories/GHSA-xmj3-9gf7-h52w"
+      - "https://github.com/project-lambda-zero/AILA/commit/ba481e31bcc706027676d76d4034e411330891a1"
+      - "https://github.com/project-lambda-zero/AILA/actions/runs/52053487320/job/160949769656"
+
+  - id: AILA-H01
+    title: Vite update and JavaScript dependency reconciliation
+    category: Dependency and supply-chain hygiene
+    status: Completed
+    discovered: "2026-12-17"
+    fixed: "2026-12-27"
+    component: JavaScript workspace and build dependency graph
+    problem: >-
+      Dependabot opened PR #580 for Vite 8.3.5 to 8.3.7, with head commit
+      b49e3f35 dated 2026-12-24. The reviewed evidence does not identify a
+      specific Vite CVE or GitHub advisory, so this is maintenance rather than
+      a confirmed Vite vulnerability fix. PR #580's own engine scan also failed
+      on the separate Python findings.
+    resolution: >-
+      The integrated remediation landed Vite 8.3.7, a regenerated workspace
+      lockfile, and Rolldown 1.2.19 through commit 98c7177b and merge 4177715e.
+      PR #580 was closed as superseded on 2026-12-27.
+    verification: >-
+      PR #592 reported zero vulnerabilities from both full and production-only
+      pnpm audits. Separately, the CI-audited Promptfoo production dependency
+      tree reported no known vulnerabilities in merged-dev job 160949769817.
+    residual: >-
+      The pnpm audit results are PR-reported without a separate run identifier,
+      and PR #580's standalone checks are not the final verification. No
+      specific Vite advisory closure is claimed.
+    references:
+      - "https://github.com/project-lambda-zero/AILA/pull/580"
+      - "https://github.com/project-lambda-zero/AILA/commit/b49e3f351a0708bd66555775a41cc9f2be4e0c6d"
+      - "https://github.com/project-lambda-zero/AILA/commit/98c7177b07b71b4051a3dc6a611e830bd47ccafe"
+      - "https://github.com/project-lambda-zero/AILA/pull/592"
+      - "https://github.com/project-lambda-zero/AILA/actions/runs/52053487320/job/160949769817"
+
+  - id: AILA-H02
+    title: Unused dependencies and obsolete overrides removed
+    category: Attack-surface and maintenance hygiene
+    status: Completed
+    discovered: Not established
+    fixed: "2026-12-27"
+    component: JavaScript and Python dependency declarations
+    problem: >-
+      Unused sonner, next-themes, and GitPython declarations, stale catalog
+      entries, and obsolete or conflicting pnpm overrides added maintenance
+      burden and unnecessary dependency surface. No independent discovery date
+      or published advisory is evidenced for these unused packages.
+    resolution: >-
+      Commit 98c7177b removes the unused declarations and stale catalog entries,
+      deletes obsolete or conflicting overrides, and retains the remaining
+      security overrides with compatible-major-version bounds.
+    verification: >-
+      The workspace lockfile was regenerated. PR #592 reported workspace
+      type-check and build success and zero-vulnerability full and production
+      pnpm audits.
+    residual: >-
+      The hygiene improvement should not be interpreted as closure of a
+      disclosed vulnerability in any removed package. The cited verification
+      totals are PR-reported rather than a separate general-CI result.
+    references:
+      - "https://github.com/project-lambda-zero/AILA/commit/98c7177b07b71b4051a3dc6a611e830bd47ccafe"
+      - "https://github.com/project-lambda-zero/AILA/pull/592"
+
+  - id: AILA-H03
+    title: Credential handling and team-boundary fencing
+    category: Preventive access-control and secret-handling hardening
+    status: Completed
+    discovered: Not established
+    fixed: "2026-12-27"
+    component: Team-scoped pentest credentials and endpoint credential bindings
+    problem: >-
+      The integrated change adds preventive fencing around credential lifecycle
+      operations and endpoint use. It requires credential ownership and target
+      team alignment before decryption or execution, and reduces opportunities
+      for plaintext disclosure or cross-team object access. The evidence does
+      not identify a published vulnerability or live exposure.
+    resolution: >-
+      Originating in commit 20aa343f on 2026-12-25 and reconciled by PR #592
+      commits 7d0cb377 and 73d7b967, the final code provides metadata-only
+      create, list, rotate, and delete operations; team-isolated SQL predicates;
+      duplicate-name conflicts without overwrite; plaintext exclusion from
+      responses and audits; transactional rollback; referenced-credential
+      delete protection; handle-only traffic rewrites; and rejection of inline
+      template credentials. Endpoint bindings must belong to the target team
+      before use or decryption, while stale worker completion, duplicate task
+      execution, and worker or team mismatch fail closed.
+    verification: >-
+      Regression coverage includes cross-team 404 responses and secret-canary
+      non-disclosure. PR #591 reported 171 focused backend tests, nine
+      endpoint-fencing tests, and isolated Chromium credential and connector
+      flows; PR #592 reported 86 focused backend and dependency-policy tests,
+      1,540 frontend tests, type-check, build, Ruff, compile, honesty, and
+      liveness checks.
+    residual: >-
+      These test totals are PR-reported. PR #591 also disclosed unrelated
+      team-scope 403 failures in its existing environment and was superseded;
+      its standalone result is not treated as final verification.
+    references:
+      - "https://github.com/project-lambda-zero/AILA/commit/20aa343fca13802807ea07570aa74551e4c7896c"
+      - "https://github.com/project-lambda-zero/AILA/pull/591"
+      - "https://github.com/project-lambda-zero/AILA/pull/592"
+
+  - id: AILA-VER01
+    title: Source-built dependencies initially escaped package auditing
+    category: Verification and software-provenance correction
+    status: Resolved
+    discovered: "2026-12-27"
+    fixed: "2026-12-27"
+    component: Garak and Pillow installed-environment audits and SBOMs
+    problem: >-
+      The PyPI audit rejected local Garak 0.18.0+aila.1 as unavailable and
+      unauditable at 03:15:51 UTC, then rejected unreleased Pillow 13.1.0.dev0
+      at 03:25:02 UTC. These failures created an audit blind spot for precisely
+      the source-built packages requiring review; they were verification
+      defects, not additional vulnerabilities.
+    resolution: >-
+      Commit eac7db2a retains upstream Garak version 0.18.0 and requires
+      local-source and Transformers metadata. Commit 291eaaa1 moves installed-
+      environment, CI, Makefile, and pre-commit audits to OSV, querying exact
+      source-built versions without excluding packages or suppressing advisory
+      identifiers.
+    verification: >-
+      Final scans included every installed package and passed. CycloneDX 1.6
+      SBOMs for Garak, PyRIT, and Promptfoo passed pin and license validation
+      in merged-dev job 160949769817.
+    residual: >-
+      The validated SBOMs are engine-specific rather than a complete operating-
+      system or application-image SBOM. Promptfoo's final-image check verifies
+      executable and version; its production dependency audit runs separately
+      in the SBOM job.
+    references:
+      - "https://github.com/project-lambda-zero/AILA/actions/runs/52049112272/job/160935675913"
+      - "https://github.com/project-lambda-zero/AILA/actions/runs/52050053309/job/160938702484"
+      - "https://github.com/project-lambda-zero/AILA/commit/eac7db2a8099620f88882929a4d60fb48aeb1ead"
+      - "https://github.com/project-lambda-zero/AILA/commit/291eaaa15ddf60fc240568290912d7665fc8d499"
+      - "https://github.com/project-lambda-zero/AILA/actions/runs/52053487320/job/160949769817"
+
+  - id: AILA-VER02
+    title: Native prerequisites added for the Pillow source build
+    category: Build and verification correction
+    status: Resolved
+    discovered: "2026-12-27"
+    fixed: "2026-12-27"
+    component: Linux Python-install workflows and application image
+    problem: >-
+      At 03:10:38 UTC, compilation of the reviewed Pillow source pin failed
+      because JPEG headers and libraries were unavailable, producing a required-
+      dependency failure for JPEG. The missing native prerequisites prevented
+      the intended dependency remediation from being built and verified.
+    resolution: >-
+      Commit cdc06e77 installs libjpeg-dev and zlib1g-dev across Linux Python-
+      install workflows and the application image while retaining the reviewed
+      Pillow source pin.
+    verification: >-
+      Final native-discovery job 160949769694 installed AILA without engines,
+      discovered six built-in module factories, and exercised reporting CLI
+      commands. The final application-image build and full engine check passed
+      in job 160949769656.
+    residual: >-
+      Native build prerequisites remain necessary while Pillow is installed
+      from the unreleased source pin. Their continuing need should be reviewed
+      when a fixed Pillow release is adopted.
+    references:
+      - "https://github.com/project-lambda-zero/AILA/actions/runs/52048705866/job/160934366284"
+      - "https://github.com/project-lambda-zero/AILA/commit/cdc06e77893c6951a74d010ebcef705a71fa5847"
+      - "https://github.com/project-lambda-zero/AILA/actions/runs/52053487320/job/160949769694"
+      - "https://github.com/project-lambda-zero/AILA/actions/runs/52053487320/job/160949769656"
+
+  - id: AILA-VER03
+    title: Full live acceptance remains outside completed verification
+    category: Verification coverage gap
+    status: Open
+    discovered: "2026-12-27"
+    fixed: null
+    component: Application image, workers, connectors, browser, and live targets
+    problem: >-
+      Full SSH and DinD, real API, two-worker, vulnerable-target, and browser
+      acceptance was skipped in PR job 160945050614 and again in merged-dev job
+      160949771379. The successful targeted checks therefore do not establish
+      end-to-end acceptance across those paths.
+    resolution: >-
+      No completion is claimed for the skipped acceptance. Broader assurance
+      requires an explicit manual run with live acceptance enabled and review
+      of its results; the merged targeted checks remain interim evidence only.
+    verification: >-
+      Merged dev passed pin and license policy, engine SBOM and dependency
+      scans, final image checks with Garak 0.18.0, PyRIT 1.2.1, and Promptfoo
+      0.125.1, and native discovery without engines. A separate unified live
+      toolchain job built the tools and executed real manifests against a
+      disposable target. PR #591's 22 production-Chromium manifests used
+      isolated HTTP fixtures and did not provide live vendor certification.
+    residual: >-
+      The disposable-target toolchain smoke is narrower than the skipped full
+      acceptance. SSH, DinD, real API, two-worker, vulnerable-target, browser,
+      and live vendor paths remain unverified by this assessment.
+    references:
+      - "https://github.com/project-lambda-zero/AILA/actions/runs/52053487320/job/160949769341"
+      - "https://github.com/project-lambda-zero/AILA/actions/runs/52053487320/job/160949769817"
+      - "https://github.com/project-lambda-zero/AILA/actions/runs/52053487320/job/160949769656"
+      - "https://github.com/project-lambda-zero/AILA/actions/runs/52053487320/job/160949769694"
+      - "https://github.com/project-lambda-zero/AILA/actions/runs/52053487184/job/160949768912"
+      - "https://github.com/project-lambda-zero/AILA/actions/runs/52053487320/job/160949771379"
+      - "https://github.com/project-lambda-zero/AILA/pull/591"
+
+cadence:
+  current: >-
+    Change-triggered and manual only. The pentest-packaging workflow has no
+    schedule or cron trigger. It runs for matching-path pull requests,
+    matching-path pushes to dev or main, and manual dispatch. Real live
+    acceptance additionally requires the manual run_live_acceptance input set
+    to true; normal pull-request and push runs skip it. General CI triggers for
+    main pull requests or pushes and manual dispatch, not for this dev merge.
+  next_review: >-
+    Review on the next relevant dependency, workflow, container-image,
+    credential-fencing, or AI-engine change, and when a fixed Pillow release
+    can replace the unreleased source pin. No calendar-based review is
+    evidenced.
+  recommendations:
+    - >-
+      Retain change-triggered dependency, provenance, and image checks, and run
+      full live acceptance manually when broader end-to-end evidence is needed.
+    - >-
+      Re-review Garak's local compatibility source patch whenever Garak or
+      Transformers changes.
+    - >-
+      Replace the unreleased Pillow source pin with a fixed release when one is
+      available, then reassess native build prerequisites and rebuild the image.
+    - >-
+      Keep source-built packages inside exact-version OSV audit coverage and do
+      not add package exclusions or advisory suppressions to conceal audit gaps.
+    - >-
+      Record the skipped live-acceptance paths as pending until a manual run
+      supplies direct evidence; do not infer closure from the narrower smoke
+      test.
+
+evidence:
+  - label: Integrated remediation and release PR #592
+    date: "2026-12-27"
+    url: "https://github.com/project-lambda-zero/AILA/pull/592"
+  - label: Release 0.6.173 merge commit 4177715e
+    date: "2026-12-27"
+    url: "https://github.com/project-lambda-zero/AILA/commit/4177715e7620b618545bb52c2a8126ea63117b6d"
+  - label: Initial Transformers and Pillow detection
+    date: "2026-12-24"
+    url: "https://github.com/project-lambda-zero/AILA/actions/runs/51648913567/job/159649685876"
+  - label: Recurring Transformers and Pillow detection
+    date: "2026-12-25"
+    url: "https://github.com/project-lambda-zero/AILA/actions/runs/51833016598/job/160246014511"
+  - label: Dependency and hygiene remediation commit 98c7177b
+    date: "2026-12-27"
+    url: "https://github.com/project-lambda-zero/AILA/commit/98c7177b07b71b4051a3dc6a611e830bd47ccafe"
+  - label: Bootstrap-tool remediation commit ba481e31
+    date: "2026-12-27"
+    url: "https://github.com/project-lambda-zero/AILA/commit/ba481e31bcc706027676d76d4034e411330891a1"
+  - label: Source-built audit corrections
+    date: "2026-12-27"
+    url: "https://github.com/project-lambda-zero/AILA/commit/291eaaa15ddf60fc240568290912d7665fc8d499"
+  - label: Final application image and engine verification
+    date: "2026-12-27"
+    url: "https://github.com/project-lambda-zero/AILA/actions/runs/52053487320/job/160949769656"
+  - label: Final SBOM and dependency-audit verification
+    date: "2026-12-27"
+    url: "https://github.com/project-lambda-zero/AILA/actions/runs/52053487320/job/160949769817"
+  - label: Final native module discovery
+    date: "2026-12-27"
+    url: "https://github.com/project-lambda-zero/AILA/actions/runs/52053487320/job/160949769694"
+  - label: Disposable-target live toolchain smoke
+    date: "2026-12-27"
+    url: "https://github.com/project-lambda-zero/AILA/actions/runs/52053487184/job/160949768912"
+  - label: Skipped full live acceptance on merged dev
+    date: "2026-12-27"
+    url: "https://github.com/project-lambda-zero/AILA/actions/runs/52053487320/job/160949771379"
+  - label: Superseded credential and connector PR #591
+    date: "2026-12-25"
+    url: "https://github.com/project-lambda-zero/AILA/pull/591"
+
+glossary:
+  - term: 403 and 404 responses
+    definition: HTTP status codes used respectively for forbidden access and an object not found within the permitted team scope.
+  - term: AI
+    definition: Artificial intelligence; computational systems used here for assisted analysis and assessment.
+  - term: AILA
+    definition: AI Lab Assistant, the modular platform covered by this report.
+  - term: Alembic
+    definition: A database schema-migration tool used with the application's Python data models.
+  - term: API
+    definition: Application programming interface; a defined way for software components or services to communicate.
+  - term: Application image
+    definition: The packaged application environment built and checked by the cited container-image workflow.
+  - term: ARQ
+    definition: A Python task-queue library used by AILA workers with Redis.
+  - term: Attack surface
+    definition: The set of components and interfaces that may be exposed to interaction or dependency risk.
+  - term: Audit provenance
+    definition: Evidence connecting a scanned package to its declared source, version, and integrity metadata.
+  - term: Browser acceptance
+    definition: End-to-end checks that exercise browser-facing behavior rather than isolated browser fixtures alone.
+  - term: Catalog and override
+    definition: Workspace dependency-configuration mechanisms for shared versions and enforced package resolutions.
+  - term: Chromium
+    definition: The open-source browser engine referenced by the isolated connector and credential test flows.
+  - term: CI
+    definition: Continuous integration; automated checks run for proposed or integrated changes.
+  - term: CISA
+    definition: Cybersecurity and Infrastructure Security Agency, cited for remediation follow-up guidance.
+  - term: CLI
+    definition: Command-line interface; the reporting commands exercised by native discovery.
+  - term: Credential handle
+    definition: A non-secret reference used to select a stored credential without placing plaintext in traffic or templates.
+  - term: Cron
+    definition: A time-based job scheduler; no such recurring trigger is configured in the reviewed packaging workflow.
+  - term: CVE
+    definition: Common Vulnerabilities and Exposures; a public identifier for a disclosed vulnerability.
+  - term: CVSS
+    definition: Common Vulnerability Scoring System; a severity-scoring method intentionally not applied without sufficient evidence.
+  - term: CycloneDX
+    definition: A standard format for software bills of materials; version 1.6 was used for the cited SBOMs.
+  - term: Dependabot
+    definition: A GitHub dependency-update service that opened the reviewed Vite pull request.
+  - term: Dev
+    definition: The integration branch on which the final post-merge checks ran.
+  - term: DinD
+    definition: Docker-in-Docker; a container test capability included in the skipped full acceptance.
+  - term: Direct-URL metadata
+    definition: Python installation metadata that records the exact source URL and, where present, source hash.
+  - term: Fail closed
+    definition: Rejecting an operation when ownership, identity, or team-alignment checks do not succeed.
+  - term: FastAPI
+    definition: The Python web framework used for AILA's application backend.
+  - term: Garak
+    definition: An AI assessment engine installed in an isolated Python environment.
+  - term: General CI
+    definition: The broader continuous-integration workflow, distinct from the targeted packaging and live-image workflows.
+  - term: GHSA
+    definition: GitHub Security Advisory; an identifier for an advisory in GitHub's advisory database.
+  - term: GitPython
+    definition: A Python library for Git repository interaction whose unused declaration was removed.
+  - term: Honesty and liveness checks
+    definition: AILA repository quality checks reported by PR #592; they are not substitutes for dependency scans or live acceptance.
+  - term: HTTP
+    definition: Hypertext Transfer Protocol; the protocol used by the isolated test fixtures.
+  - term: ImageMath
+    definition: A Pillow component that evaluates mathematical expressions on image data.
+  - term: I-mode
+    definition: Pillow's 32-bit signed-integer image mode, where the reviewed overflow could occur.
+  - term: JavaScript
+    definition: The programming language used by the console and its pnpm-managed dependency workspace.
+  - term: JPEG
+    definition: A widely used image format whose native headers and libraries were required to compile Pillow.
+  - term: libjpeg-dev and zlib1g-dev
+    definition: Linux development packages supplying the JPEG and compression headers and libraries needed for the Pillow source build.
+  - term: Linux
+    definition: The operating-system environment for the cited Python-install workflows and application image.
+  - term: Lockfile
+    definition: A generated dependency-resolution record used to reproduce JavaScript workspace installations.
+  - term: Makefile
+    definition: A build-automation file whose audit entry point was moved to OSV.
+  - term: Module factory
+    definition: A constructor through which AILA discovers and creates a built-in module.
+  - term: Native build prerequisite
+    definition: An operating-system header or library needed to compile a Python package from source.
+  - term: next-themes
+    definition: A JavaScript theme-management package whose unused declaration was removed.
+  - term: NIST SP 800-115
+    definition: The National Institute of Standards and Technology's Technical Guide to Information Security Testing and Assessment, used for reporting and remediation-verification guidance.
+  - term: OSV
+    definition: Open Source Vulnerabilities; the advisory service used to query exact installed package versions.
+  - term: OWASP WSTG
+    definition: The Open Worldwide Application Security Project's Web Security Testing Guide, including its assessment-reporting structure guidance.
+  - term: Pentest
+    definition: Penetration testing; controlled security assessment activity referenced by AILA's optional tooling and workflows.
+  - term: Pillow
+    definition: A Python image-processing library used by the application and isolated engines.
+  - term: Pin
+    definition: An exact or bounded dependency requirement that controls which package source or version is installed.
+  - term: pip
+    definition: Python's package installer and one of the bootstrap tools upgraded in the isolated environments.
+  - term: pip-audit
+    definition: A tool that checks installed Python dependencies against known-vulnerability data.
+  - term: pip check
+    definition: A pip consistency check for incompatible or unmet installed dependency requirements.
+  - term: pnpm
+    definition: The JavaScript package manager used for AILA's workspace, lockfile, dependency audits, and overrides.
+  - term: PostgreSQL
+    definition: The relational database used by AILA for persistent application data.
+  - term: PR
+    definition: Pull request; a proposed set of repository changes with associated review and checks.
+  - term: Pre-commit
+    definition: A local or automated check hook run before a commit is accepted.
+  - term: Promptfoo
+    definition: A JavaScript-based AI testing tool included in the reviewed application image and SBOM checks.
+  - term: PyPI
+    definition: The Python Package Index; its audit path could not resolve the local or unreleased source-built versions.
+  - term: PyRIT
+    definition: An AI assessment engine installed in an isolated Python environment.
+  - term: PYSEC
+    definition: The advisory identifier prefix used by the Python Packaging Advisory Database.
+  - term: Python
+    definition: The programming language used by AILA's backend and isolated assessment engines.
+  - term: React
+    definition: The JavaScript library used to build AILA's single-page operator console.
+  - term: Redis
+    definition: The in-memory data store used with ARQ for task coordination.
+  - term: Rolldown
+    definition: A JavaScript bundling dependency whose resolved version was reconciled in the workspace lockfile.
+  - term: Ruff
+    definition: A Python linting tool whose check was reported by PR #592.
+  - term: SBOM
+    definition: Software bill of materials; a structured inventory of software components and their metadata.
+  - term: Secret canary
+    definition: A recognizable test secret used to verify that responses and other outputs do not disclose it.
+  - term: setuptools
+    definition: Python packaging tooling upgraded alongside pip before isolated-engine dependency resolution.
+  - term: SHA-256
+    definition: A cryptographic hash used to verify the immutable Pillow source archive.
+  - term: sonner
+    definition: A JavaScript notification package whose unused declaration was removed.
+  - term: Source distribution
+    definition: An archive of package source code used to build and install a Python package.
+  - term: SQL
+    definition: Structured Query Language; team-scoped predicates restrict which credential records a query can access.
+  - term: SQLModel
+    definition: A Python data-model library used by AILA with its relational database.
+  - term: SSH
+    definition: Secure Shell; a remote-access protocol included in the skipped full acceptance.
+  - term: Supply chain
+    definition: The dependencies, package sources, build tools, and distribution steps used to produce the application.
+  - term: Team fencing
+    definition: Ownership and query checks that constrain credentials, endpoint bindings, and worker actions to the intended team.
+  - term: Transactional rollback
+    definition: Reversal of a grouped database operation when it cannot complete as intended.
+  - term: Transformers
+    definition: A Python machine-learning library whose vulnerable resolution was upgraded in core and isolated engines.
+  - term: URL
+    definition: Uniform Resource Locator; the address of a cited source or package origin.
+  - term: UTC
+    definition: Coordinated Universal Time, used for same-day verification event times.
+  - term: Virtual environment
+    definition: An isolated Python installation context with its own packages and bootstrap tools.
+  - term: Vite
+    definition: The build tool used for AILA's React console.
+  - term: Wheel
+    definition: A prebuilt Python package format, contrasted here with Garak's compatibility source build.
+  - term: Worker
+    definition: A background process that executes queued tasks; worker identity and team alignment are checked by endpoint fencing.
+  - term: zlib
+    definition: A compression library whose development package was required for the Pillow source build.
+
+references:
+  - label: AILA PR #592 -- integrated remediation
+    url: "https://github.com/project-lambda-zero/AILA/pull/592"
+  - label: AILA merge commit 4177715e
+    url: "https://github.com/project-lambda-zero/AILA/commit/4177715e7620b618545bb52c2a8126ea63117b6d"
+  - label: AILA PR #580 -- superseded Vite update
+    url: "https://github.com/project-lambda-zero/AILA/pull/580"
+  - label: AILA PR #591 -- superseded engine and credential changes
+    url: "https://github.com/project-lambda-zero/AILA/pull/591"
+  - label: Initial dependency detection, job 159649685876
+    url: "https://github.com/project-lambda-zero/AILA/actions/runs/51648913567/job/159649685876"
+  - label: Recurring dependency detection, job 160246014511
+    url: "https://github.com/project-lambda-zero/AILA/actions/runs/51833016598/job/160246014511"
+  - label: Dependency remediation commit 98c7177b
+    url: "https://github.com/project-lambda-zero/AILA/commit/98c7177b07b71b4051a3dc6a611e830bd47ccafe"
+  - label: Vite update head commit b49e3f35
+    url: "https://github.com/project-lambda-zero/AILA/commit/b49e3f351a0708bd66555775a41cc9f2be4e0c6d"
+  - label: Upstream Pillow overflow fix
+    url: "https://github.com/python-pillow/Pillow/commit/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08"
+  - label: Pre-fix pip findings, job 160941146995
+    url: "https://github.com/project-lambda-zero/AILA/actions/runs/52050799640/job/160941146995"
+  - label: Pre-fix engine bootstrap findings, job 160941146727
+    url: "https://github.com/project-lambda-zero/AILA/actions/runs/52050799640/job/160941146727"
+  - label: Setuptools advisory GHSA-xmj3-9gf7-h52w
+    url: "https://github.com/advisories/GHSA-xmj3-9gf7-h52w"
+  - label: Bootstrap remediation commit ba481e31
+    url: "https://github.com/project-lambda-zero/AILA/commit/ba481e31bcc706027676d76d4034e411330891a1"
+  - label: Garak local-version audit failure, job 160935675913
+    url: "https://github.com/project-lambda-zero/AILA/actions/runs/52049112272/job/160935675913"
+  - label: Pillow unreleased-version audit failure, job 160938702484
+    url: "https://github.com/project-lambda-zero/AILA/actions/runs/52050053309/job/160938702484"
+  - label: Garak source metadata correction eac7db2a
+    url: "https://github.com/project-lambda-zero/AILA/commit/eac7db2a8099620f88882929a4d60fb48aeb1ead"
+  - label: Exact-version OSV audit correction 291eaaa1
+    url: "https://github.com/project-lambda-zero/AILA/commit/291eaaa15ddf60fc240568290912d7665fc8d499"
+  - label: Pillow native build failure, job 160934366284
+    url: "https://github.com/project-lambda-zero/AILA/actions/runs/52048705866/job/160934366284"
+  - label: Native build prerequisite correction cdc06e77
+    url: "https://github.com/project-lambda-zero/AILA/commit/cdc06e77893c6951a74d010ebcef705a71fa5847"
+  - label: Credential hardening origin commit 20aa343f
+    url: "https://github.com/project-lambda-zero/AILA/commit/20aa343fca13802807ea07570aa74551e4c7896c"
+  - label: Final pin and license policy, job 160949769341
+    url: "https://github.com/project-lambda-zero/AILA/actions/runs/52053487320/job/160949769341"
+  - label: Final SBOM and dependency checks, job 160949769817
+    url: "https://github.com/project-lambda-zero/AILA/actions/runs/52053487320/job/160949769817"
+  - label: Final application-image checks, job 160949769656
+    url: "https://github.com/project-lambda-zero/AILA/actions/runs/52053487320/job/160949769656"
+  - label: Final native discovery, job 160949769694
+    url: "https://github.com/project-lambda-zero/AILA/actions/runs/52053487320/job/160949769694"
+  - label: Disposable-target live toolchain, job 160949768912
+    url: "https://github.com/project-lambda-zero/AILA/actions/runs/52053487184/job/160949768912"
+  - label: Skipped merged-dev full acceptance, job 160949771379
+    url: "https://github.com/project-lambda-zero/AILA/actions/runs/52053487320/job/160949771379"
+  - label: NIST SP 800-115 -- Technical Guide to Information Security Testing and Assessment
+    url: "https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-115.pdf"
+  - label: OWASP WSTG -- Reporting Structure
+    url: "https://wstg.owasp.org/latest/18-Reporting/01-Reporting_Structure/"
+  - label: Microsoft -- Web App Pen Test Agent result review
+    url: "https://learn.microsoft.com/en-us/security/agentic-security/web-app-pen-test-agent"
+  - label: CISA -- Risk and Vulnerability Assessment fact sheet
+    url: "https://www.cisa.gov/sites/default/files/publications/VM_Assessments_Fact_Sheet_RVA_508C.pdf"
+  - label: Google Bug Hunters -- AI report-quality guidance
+    url: "https://bughunters.google.com/about/rules/google-friends/ai-vulnerability-reward-program-rules"

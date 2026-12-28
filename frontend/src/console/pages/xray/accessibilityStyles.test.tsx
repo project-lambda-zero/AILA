@@ -117,7 +117,7 @@ describe("X-Ray operational visual semantics", () => {
 
     const record = screen.getByRole("button", { name: /A concrete claim/ });
     expect(window.getComputedStyle(record).minHeight).toBe("40px");
-    expect(window.getComputedStyle(record).fontSize).toBe("13px");
+    expect(window.getComputedStyle(record).fontSize).toBe("14px");
     expect(window.getComputedStyle(record).fontVariantNumeric).toBe("tabular-nums");
     expect(window.getComputedStyle(screen.getByText("A concrete claim")).fontSize).toBe("13px");
     expect(window.getComputedStyle(screen.getByText("states")).fontSize).toBe("12px");

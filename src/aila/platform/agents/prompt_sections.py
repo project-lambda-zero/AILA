@@ -211,6 +211,13 @@ def render_available_tools_section(
                 tool_name = spec.get("name", "?")
                 full = f"{server}.{tool_name}"
                 marker = " [structured]" if full in specialized else ""
+                annotations = spec.get("annotations") or {}
+                if annotations:
+                    marker += (
+                        " [read-only]"
+                        if annotations.get("readOnlyHint") is True
+                        else " [governed-action]"
+                    )
                 params = spec.get("params") or []
                 signature = ", ".join(format_param(p) for p in params)
                 parts.append(f"- `{full}({signature})`{marker}\n")

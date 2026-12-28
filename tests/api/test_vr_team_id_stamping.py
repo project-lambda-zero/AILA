@@ -27,6 +27,7 @@ import pytest
 from aila.api.auth import AuthContext
 from aila.api.limiter import limiter as _shared_limiter
 from aila.modules.vr.api_router import create_vr_router
+from aila.modules.vr.contracts.target import TargetKind, VRTargetCreate
 from aila.modules.vr.db_models import VRTargetRecord, VRWorkspaceRecord
 from aila.storage.database import async_session_scope
 
@@ -93,6 +94,43 @@ async def _seed_target(suffix: str, team_id: str | None) -> str:
         tid = target.id
         await session.commit()
     return tid
+
+
+async def test_create_icuhub_source_target_enqueues_json_task_kwargs(test_db) -> None:
+    del test_db
+    suffix = uuid4().hex[:8]
+    team_id = f"team-{suffix}"
+    async with async_session_scope() as session:
+        workspace = VRWorkspaceRecord(
+            name=f"ws-{suffix}",
+            slug=f"ws-{suffix}",
+            description="ICUHUB target create fixture",
+            theme="custom",
+            team_id=team_id,
+        )
+        session.add(workspace)
+        await session.flush()
+        workspace_id = workspace.id
+        await session.commit()
+
+    submit = AsyncMock(return_value=MagicMock(task_id="task-icuhub-source"))
+    fake_queue = MagicMock(submit=submit)
+    body = VRTargetCreate(
+        workspace_id=workspace_id,
+        display_name="ICUHUB source",
+        kind=TargetKind.SOURCE_REPO,
+        descriptor={"icuhub_connection_id": "connection-1", "ref": "main"},
+    )
+    handler = _endpoint("/targets", "POST")
+    with patch("aila.api.deps.get_task_queue", return_value=fake_queue):
+        envelope = await handler(_Req(), body, auth=_auth(team_id))
+
+    assert envelope.data.descriptor == {"icuhub_connection_id": "connection-1", "ref": "main"}
+    submit.assert_awaited_once()
+    kwargs = submit.await_args.kwargs
+    assert kwargs["track"] == "vr"
+    assert kwargs["kwargs"] == {"target_id": envelope.data.id}
+    assert kwargs["team_id"] == team_id
 
 
 async def test_enqueue_ranking_forwards_team_id(test_db) -> None:

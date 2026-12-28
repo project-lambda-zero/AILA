@@ -316,6 +316,30 @@ export function FormBox({
   children: ReactNode;
 }): JSX.Element {
   const closeRef = useRef<HTMLButtonElement>(null);
+  // FormBox is conditionally mounted by its caller rather than opened through
+  // DialogTrigger, so capture the actual invoking control for Base UI to return
+  // to after unmount.
+  const invokerRef = useRef<HTMLElement | null>(
+    document.activeElement instanceof HTMLElement ? document.activeElement : null,
+  );
+  const containTab = (event: KeyboardEvent<HTMLElement>): void => {
+    if (event.key !== "Tab" || event.defaultPrevented) return;
+    const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    )).filter((control) =>
+      control.tabIndex >= 0 && control.getAttribute("aria-hidden") !== "true" && !control.closest("[inert]"),
+    );
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (!first || !last) return;
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
   return (
     <Dialog
       open
@@ -333,6 +357,8 @@ export function FormBox({
       <DialogContent
         aria-modal="true"
         initialFocus={closeRef}
+        finalFocus={invokerRef}
+        onKeyDown={containTab}
         showCloseButton={false}
         className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
       >

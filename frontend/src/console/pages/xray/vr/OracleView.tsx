@@ -40,7 +40,7 @@ export function OracleView({
 }): JSX.Element {
   const mcpDisplay = buildMcpDisplay(mcpData, toolCalls, branchMap);
   return (
-    <div style={grid2}>
+    <div className={grid2}>
       <OraclePanel pane={pv("oracle")} invId={invId} requestRows={requestRows} decisionRows={decisionRows} branchMap={branchMap} onDetail={setDetail} />
       <Panel {...pv("dispatch")} title="dispatch hub" tag="D" signature="gate + hub state">
         <DispatchHubState dispatchState={dispatchState} nodeState={nodeState} />

@@ -13,9 +13,9 @@ afterEach(() => {
 });
 
 describe("navigation geometry", () => {
-  it("starts minimized and persists desktop width and open state per user", () => {
+  it("starts expanded and persists desktop width and open state per user", () => {
     const first = renderHook(() => useNavigationGeometry({ userId: "alice", compact: false, storage: localStorage }));
-    expect(first.result.current.isOpen).toBe(false);
+    expect(first.result.current.isOpen).toBe(true);
     act(() => first.result.current.openDrawer());
     act(() => first.result.current.resizeHandleProps.onKeyDown({
       key: "ArrowRight", altKey: false, ctrlKey: false, metaKey: false,
@@ -28,7 +28,7 @@ describe("navigation geometry", () => {
     expect(restored.result.current.isOpen).toBe(true);
     expect(restored.result.current.width).toBe(NAVIGATION_WIDTH_DEFAULT + NAVIGATION_WIDTH_KEYBOARD_STEP);
     const other = renderHook(() => useNavigationGeometry({ userId: "bob", compact: false, storage: localStorage }));
-    expect(other.result.current.isOpen).toBe(false);
+    expect(other.result.current.isOpen).toBe(true);
     expect(other.result.current.width).toBe(NAVIGATION_WIDTH_DEFAULT);
   });
 

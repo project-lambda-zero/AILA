@@ -15,6 +15,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import "./styles/workstream-shell.css";
 import { useAuth } from "./api/auth";
+import { useCostRoi } from "./api/cost";
 import { LiveEventsProvider } from "./api/liveEvents";
 import { usePlatformSchema } from "./api/onboarding";
 import { useSessions } from "./api/sessions";
@@ -80,7 +81,7 @@ function pageTitle(route: ConsolePageRoute): string | null {
   const fallback = route.registryKey.split(":").pop() ?? route.registryKey;
   const base = entry.title || fallback;
   if (route.investigationId && (route.registryKey === "xray" || route.registryKey.endsWith(":xray"))) {
-    return `${route.module} · ${shortCaseId(route.module, route.investigationId)} · x-ray`;
+    return `${route.module}: ${shortCaseId(route.module, route.investigationId)} x-ray`;
   }
   return base.startsWith(`${route.module} · `) ? base : `${route.module} · ${base}`;
 }
@@ -106,6 +107,7 @@ interface ConsoleHistoryState {
 
 function Console() {
   const user = useAuth((state) => state.user);
+  const roiQuery = useCostRoi(1);
   const userId = user?.id ?? "pending";
   const workstreams = useWorkstreams(userId);
   const activeWorkstream = workstreams.activeWorkstream;
@@ -246,6 +248,15 @@ function Console() {
     writeWorkstreamHistory(target);
   };
 
+  const restoreWorkstreamPage = (workstreamId: string) => {
+    const target = workstreams.getWorkstream(workstreamId);
+    if (!target?.page) return;
+    workstreams.selectWorkstream(workstreamId);
+    workstreams.focusSurface(workstreamId, "page");
+    if (navigation.isModal) closeRail(false);
+    writeWorkstreamHistory({ ...target, activeSurface: "page" });
+  };
+
   const createWorkstreamTab = () => {
     const created = workstreams.createNewWorkstream(moduleId, newWorkstreamTitle(moduleId));
     writeRouteHistory(null, created.id, null);
@@ -314,7 +325,7 @@ function Console() {
     let cleanLabel = label;
     while (cleanLabel.startsWith(prefix)) cleanLabel = cleanLabel.slice(prefix.length);
     const title = investigationId && (cleanLabel === "x-ray" || cleanLabel.endsWith("· x-ray"))
-      ? `${moduleKey} · ${shortCaseId(moduleKey, investigationId)} · x-ray`
+      ? `${moduleKey}: ${shortCaseId(moduleKey, investigationId)} x-ray`
       : `${moduleKey} · ${cleanLabel}`;
     const destinationWorkstreamId = targetWorkstreamId
       ?? (activeWorkstream?.moduleId === moduleKey
@@ -428,7 +439,7 @@ function Console() {
         kind: "page",
         module: "vr",
         registryKey: "xray",
-        title: `vr · ${shortCaseId("vr", investigation.id)} · x-ray`,
+        title: `vr: ${shortCaseId("vr", investigation.id)} x-ray`,
         section: "overview",
         investigationId: investigation.id,
       });
@@ -437,7 +448,7 @@ function Console() {
         kind: "page",
         module: "malware",
         registryKey: "malware:xray",
-        title: `malware · ${shortCaseId("malware", investigation.id)} · x-ray`,
+        title: `malware: ${shortCaseId("malware", investigation.id)} x-ray`,
         section: "overview",
         investigationId: investigation.id,
       });
@@ -650,6 +661,9 @@ function Console() {
         onOpenIntake={requestIntake}
         onOpenSettings={openSettings}
         onOpenPage={openNamedPage}
+        workstreams={workstreams.workstreams}
+        activeWorkstreamId={workstreams.activeWorkstreamId}
+        onRestorePage={restoreWorkstreamPage}
       />
     </>
   ) : null;
@@ -663,6 +677,7 @@ function Console() {
       }}
     >
       <div className="shell-root">
+        <a href="#console-workspace" className="shell-skip-link">Skip to workspace</a>
         <header className="shell-topbar" aria-label="AILA console">
           {compactNav ? <SheetTrigger render={menuButton} /> : menuButton}
           <div className="shell-brand"><span>AILA</span></div>
@@ -762,7 +777,7 @@ function Console() {
           </aside>
         ) : null}
 
-        <section className="shell-workspace" aria-label="Console workspace">
+        <section id="console-workspace" tabIndex={-1} className="shell-workspace" aria-label="Console workspace">
           {settingsOpen ? (
             <Suspense fallback={<AsyncStatus fixed>loading settings…</AsyncStatus>}>
               <SettingsOverlay
@@ -825,6 +840,25 @@ function Console() {
           ) : null}
         </section>
       </main>
+
+      <footer className="shell-statusbar">
+        <span className="shell-statusbar__mode is-advanced">WORKSPACE</span>
+        <span className="shell-statusbar__spacer" />
+        {roiQuery.data && roiQuery.data.run_count > 0 ? (
+          <span className="shell-statusbar__roi" aria-label="Return on investment for the last full month">
+            <span className="shell-statusbar__roi-label">ROI</span>
+            <span className="shell-statusbar__roi-value">
+              {roiQuery.data.roi_percentage >= 0 ? "+" : ""}
+              {roiQuery.data.roi_percentage.toFixed(0)}%
+            </span>
+            <span className="shell-statusbar__roi-meta">
+              {roiQuery.data.run_count} run{roiQuery.data.run_count === 1 ? "" : "s"}
+            </span>
+            <span className="shell-statusbar__roi-meta">${roiQuery.data.llm_cost_usd.toFixed(2)}</span>
+          </span>
+        ) : null}
+        <span className="shell-statusbar__host">aila.sh</span>
+      </footer>
 
       <Suspense fallback={null}>
         <CommandPalette openRequest={commandPaletteRequest} onNavigate={(moduleKey, section, label) => openNamedPage(moduleKey, section, label)} />

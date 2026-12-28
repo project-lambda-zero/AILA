@@ -6,7 +6,7 @@
  * follow `offset` until `meta.total` is reached, and say so explicitly when
  * the page bound stops the walk early. */
 import { apiFetchEnvelope } from "./client";
-import { asRecord, readNum } from "./parse";
+import { asRecord, expectRecord, readNum } from "./parse";
 
 /** Hard bound on pages fetched per call so a server that never reports a
  *  consistent total cannot loop the client forever. */
@@ -41,8 +41,16 @@ async function fetchPage<T>(path: string, params: OffsetQuery, offset: number, l
   const data = env?.data;
   if (!Array.isArray(data)) throw new Error(`${path}: list response carried no data array`);
   const meta = asRecord(env?.meta);
-  // SAFETY: the caller's T declares the row shape of this list endpoint; rows are untrusted JSON narrowed by consumers.
-  return { rows: data as T[], total: meta ? readNum(meta, "total") : null };
+  const rows = data.map((row, index) => {
+    const parsed = expectRecord(row, `${path} row ${offset + index}`);
+    if (typeof parsed.id !== "string" || parsed.id === "") {
+      throw new Error(`${path} row ${offset + index}: expected a non-empty string id.`);
+    }
+    // SAFETY: the caller's T declares additional fields; the boundary has
+    // established the object and id required by this offset-page helper.
+    return parsed as unknown as T;
+  });
+  return { rows, total: meta ? readNum(meta, "total") : null };
 }
 
 /** Fetch consecutive pages starting at `startOffset` until `meta.total` rows

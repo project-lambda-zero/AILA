@@ -22,7 +22,10 @@ from __future__ import annotations
 import sys
 from dataclasses import dataclass
 
-from aila.platform.mcp.instance_catalog import TRANSPORT_HTTP, TRANSPORT_STDIO
+from aila.platform.mcp.instance_catalog import (
+    TRANSPORT_HTTP,
+    TRANSPORT_STDIO,
+)
 
 __all__ = ["ServerSpec", "SERVER_SPECS", "spec_for"]
 

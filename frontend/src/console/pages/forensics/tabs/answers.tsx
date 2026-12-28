@@ -8,11 +8,11 @@ import { TableWithDetail, queryState, useStableRowSelection } from "./shared";
 import type { TabProps } from "./shared";
 
 const ANSWER_COLS: TableColumn<AnswerCandidate>[] = [
-  { field: "question_text", label: "question" },
-  { field: "answer_text", label: "answer" },
-  { field: "confidence", label: "confidence", width: 110 },
-  { field: "primary_artifact_id", label: "primary artifact" },
-  { field: "created_at", label: "created", width: 170 },
+  { field: "question_text", label: "Question" },
+  { field: "answer_text", label: "Answer" },
+  { field: "confidence", label: "Confidence", width: 110 },
+  { field: "primary_artifact_id", label: "Primary artifact" },
+  { field: "created_at", label: "Created", width: 170 },
 ];
 
 const answerId = (row: AnswerCandidate): string => row.id;

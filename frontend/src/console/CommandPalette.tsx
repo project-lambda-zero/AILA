@@ -94,10 +94,10 @@ export default function CommandPalette({ onNavigate, openRequest = 0 }: { onNavi
         run: () => onNavigate("admin", "global-search", "global search"),
       },
     ];
-    for (const m of MODULES) {
-      for (const p of m.pages) {
-        if (p.href) continue;
-        out.push({ key: `${m.id}:${p.id}`, label: p.label, hint: m.label, run: () => onNavigate(m.id, p.id, p.label) });
+    for (const module of MODULES) {
+      for (const page of module.pages) {
+        if (page.href) continue;
+        out.push({ key: `${module.id}:${page.id}`, label: page.label, hint: module.label, run: () => onNavigate(module.id, page.id, page.label) });
       }
     }
     for (const g of ADMIN_CATS) {
@@ -110,9 +110,9 @@ export default function CommandPalette({ onNavigate, openRequest = 0 }: { onNavi
   }, [onNavigate, isGodTierAdmin]);
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (q === "") return commands;
-    return commands.filter((c) => c.label.toLowerCase().includes(q) || c.hint.toLowerCase().includes(q));
+    const normalized = query.trim().toLowerCase();
+    if (!normalized) return commands;
+    return commands.filter((command) => command.label.toLowerCase().includes(normalized) || command.hint.toLowerCase().includes(normalized));
   }, [commands, query]);
 
   const activeKey = filtered.some((command) => command.key === selectedKey)

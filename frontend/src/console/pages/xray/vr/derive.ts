@@ -72,14 +72,15 @@ export interface McpDisplayRow {
   latency: number | null;
   rows: [string, string][];
   body: string;
+  bodyFormat: "text" | "log";
 }
 
 // The per-investigation MCP call log (with latency) when present; otherwise
 // the tool-call-derived view.
 export function buildMcpDisplay(mcpData: readonly McpCall[], toolCalls: readonly ToolCallRow[], branchMap: ReadonlyMap<string, Branch>): McpDisplayRow[] {
   return mcpData.length > 0
-    ? mcpData.map((c) => {
-        const persona = (branchMap.get(c.branch_id ?? "")?.persona_voice ?? "").toUpperCase();
+    ? mcpData.map((c): McpDisplayRow => {
+        const persona = branchMap.get(c.branch_id ?? "")?.persona_voice ?? "";
         const status = c.status === "ready" ? "ok" : c.status === "pending" ? "pending" : "error";
         const rows: [string, string][] = [["action", c.action]];
         if (c.server_id) rows.push(["server", c.server_id]);
@@ -89,9 +90,9 @@ export function buildMcpDisplay(mcpData: readonly McpCall[], toolCalls: readonly
         if (c.http_status != null) rows.push(["http", String(c.http_status)]);
         if (c.turn_number != null) rows.push(["turn", `t${c.turn_number}`]);
         if (c.called_at) rows.push(["at", c.called_at]);
-        return { id: c.id, label: c.action, server: c.server_id, persona, status, latency: c.latency_ms ?? null, rows, body: c.error_excerpt ?? "" };
+        return { id: c.id, label: c.action, server: c.server_id, persona, status, latency: c.latency_ms ?? null, rows, body: c.error_excerpt ?? "", bodyFormat: "log" };
       })
-    : toolCalls.map((c) => {
+    : toolCalls.map((c): McpDisplayRow => {
         const rows: [string, string][] = [["tool", c.tool]];
         if (c.server) rows.push(["server", c.server]);
         if (c.persona) rows.push(["persona", c.persona]);
@@ -99,6 +100,6 @@ export function buildMcpDisplay(mcpData: readonly McpCall[], toolCalls: readonly
         if (c.turn != null) rows.push(["turn", `t${c.turn}`]);
         if (c.arg) rows.push(["args", c.arg]);
         if (c.expected) rows.push(["expects", c.expected]);
-        return { id: c.id, label: c.tool, server: c.server, persona: c.persona, status: c.status === "ok" ? "ok" : "error", latency: null, rows, body: c.reasoning || c.arg || "" };
+        return { id: c.id, label: c.tool, server: c.server, persona: c.persona, status: c.status === "ok" ? "ok" : "error", latency: null, rows, body: c.reasoning || c.arg || "", bodyFormat: "text" };
       });
 }

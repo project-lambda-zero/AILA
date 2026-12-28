@@ -3,7 +3,7 @@
  * input bar. Commands run through the host's shell so PATH lookup, pipes,
  * and redirections execute naturally. */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent, JSX, KeyboardEvent } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -43,6 +43,8 @@ export function InteractiveSandboxTerminal({
   const [networkEgress, setNetworkEgress] = useState<boolean>(false);
   const [timeoutS] = useState<number>(30);
   const [entries, setEntries] = useState<TerminalEntry[]>([]);
+  const [wrapOutput, setWrapOutput] = useState(true);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "error">("idle");
 
   const execMut = useSandboxExec();
 
@@ -56,6 +58,7 @@ export function InteractiveSandboxTerminal({
     const trimmed = cmd.trim();
     if (!trimmed) return;
 
+    setCopyStatus("idle");
     const inputId = `cmd-${Date.now()}`;
     setEntries((prev) => [
       ...prev,
@@ -154,6 +157,21 @@ export function InteractiveSandboxTerminal({
 
   const handleClear = () => {
     setEntries([]);
+    setCopyStatus("idle");
+  };
+
+  const transcript = useMemo(
+    () => entries.map((entry) => entry.kind === "input" ? `$ ${entry.text}` : entry.text).join("\n"),
+    [entries],
+  );
+  const copyTranscript = async (): Promise<void> => {
+    try {
+      if (!navigator.clipboard) throw new Error("Clipboard access is unavailable");
+      await navigator.clipboard.writeText(transcript);
+      setCopyStatus("copied");
+    } catch {
+      setCopyStatus("error");
+    }
   };
 
   const targetTool = status?.backend === "firecracker" ? "firecracker" : "nsjail";
@@ -179,17 +197,26 @@ export function InteractiveSandboxTerminal({
             />
             enable network egress
           </Label>
+          <Button type="button" variant="outline" size="sm" aria-pressed={wrapOutput} onClick={() => setWrapOutput((current) => !current)}>Wrap output</Button>
+          <Button type="button" variant="outline" size="sm" onClick={() => void copyTranscript()} disabled={!transcript}>Copy output</Button>
           <Button variant="outline" size="sm" onClick={handleClear}>clear</Button>
+          {copyStatus !== "idle" ? (
+            <span className={copyStatus === "copied" ? "text-xs text-muted-foreground" : "text-xs text-destructive"} role="status">
+              {copyStatus === "copied" ? "Output copied." : "Copy failed. Select the output and copy it manually."}
+            </span>
+          ) : null}
         </div>
       </div>
 
       {/* Main Terminal Output View */}
       <div
         ref={terminalScrollRef}
-        className="min-h-0 flex-1 overflow-y-auto p-3 font-mono text-[13px] leading-[1.45] text-foreground"
+        className={`min-h-0 flex-1 overflow-auto p-3 font-mono text-[13px] leading-[1.45] text-foreground${wrapOutput ? "" : " [&_pre]:whitespace-pre [&_pre]:break-normal"}`}
         role="log"
         aria-label="Sandbox terminal output"
-        aria-live="polite"
+        aria-live="off"
+        aria-busy={execMut.isPending}
+        tabIndex={0}
       >
         <div className="pb-0.5 font-bold text-primary">AILA Platform Sandbox Isolation Terminal</div>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2 text-xs text-muted-foreground">

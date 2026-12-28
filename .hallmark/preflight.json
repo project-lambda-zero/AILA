@@ -1,0 +1,12 @@
+{
+  "scanned": "2026-12-26",
+  "findings": {
+    "fonts": "Apoc Revelations, Newsreader, Familjen Grotesk, Spline Sans Mono (frontend/src/styles/globals.css:5-33,94-98)",
+    "palette": "Midnight, cream and pink custom properties (frontend/src/styles/globals.css:35-92)",
+    "motion": "No motion library declared",
+    "spacing": "4px-derived custom property scale (frontend/src/styles/globals.css:108-120)",
+    "framework": "React 19, Vite 8, TypeScript; app-screen scope"
+  },
+  "preserve": ["existing brand", "content", "routes", "wiring", "font stack", "palette", "spacing scale"],
+  "introduce": []
+}

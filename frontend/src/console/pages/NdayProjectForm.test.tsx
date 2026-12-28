@@ -2,7 +2,6 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { IcuHubConnection } from "../../api/icuhub";
@@ -67,7 +66,9 @@ function renderForm(): void {
     onBack={vi.fn()}
     onMinimize={vi.fn()}
   /></QueryClientProvider>);
-  fireEvent.change(screen.getByLabelText("name"), { target: { value: "Source reproduction" } });
+  fireEvent.change(screen.getByLabelText("Project name"), { target: { value: "Source reproduction" } });
+  fireEvent.click(screen.getByRole("button", { name: "next" }));
+  fireEvent.click(screen.getByRole("button", { name: "next" }));
 }
 
 function change(id: string, value: string): void {
@@ -83,10 +84,9 @@ function setFile(id: string, file: File): void {
 }
 
 async function chooseConnection(role: "vulnerable" | "patched", kind: string): Promise<void> {
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("combobox", { name: `${role} ICUHUB connection` }));
-  await user.click(await screen.findByRole("option", { name: `${kind} · ${kind}` }));
-  await waitFor(() => expect(screen.getByRole("combobox", { name: `${role} ICUHUB connection` }).textContent).toContain(kind));
+  const select = screen.getByRole("combobox", { name: `${role} ICUHUB connection` });
+  fireEvent.change(select, { target: { value: `conn-${kind}` } });
+  await waitFor(() => expect(select).toHaveValue(`conn-${kind}`));
 }
 
 function selectIcuHub(role: "vulnerable" | "patched"): void {
@@ -96,7 +96,11 @@ function selectIcuHub(role: "vulnerable" | "patched"): void {
 }
 
 function submit(): void {
-  fireEvent.click(screen.getByRole("button", { name: /start reproduction/ }));
+  if (!screen.queryByRole("button", { name: /start reproduction/i })) {
+    fireEvent.click(screen.getByRole("button", { name: "next" }));
+    fireEvent.click(screen.getByRole("button", { name: "next" }));
+  }
+  fireEvent.click(screen.getByRole("button", { name: /start reproduction/i }));
 }
 
 function jsonTarget(call = 0): Record<string, unknown> {
@@ -111,6 +115,8 @@ beforeEach(() => {
     name: "Source reproduction",
     status: "created",
     target_id: "target-1",
+    finding_count: 0,
+    disclosure_submission_count: 0,
   });
 });
 
@@ -151,7 +157,7 @@ describe("NdayProjectForm source ingestion", () => {
     expect(document.getElementById("vulnerable-icuhub-repository")).toBeNull();
     change("vulnerable-build-artifact", "build/vulnerable");
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "bind patched build (differential poc)" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /bind a patched build/i }));
     selectIcuHub("patched");
     await chooseConnection("patched", "github");
     change("patched-icuhub-repository", "owner/patched");
@@ -179,13 +185,13 @@ describe("NdayProjectForm source ingestion", () => {
 
   it("submits vulnerable and patched archives as multipart bytes", async () => {
     renderForm();
-    fireEvent.click(screen.getByRole("button", { name: "archive" }));
+    fireEvent.click(screen.getByRole("button", { name: "Source archive" }));
     const vulnerable = new File(["old"], "vulnerable.zip", { type: "application/zip" });
     const patched = new File(["new"], "patched.zip", { type: "application/zip" });
     setFile("vulnerable-source-archive", vulnerable);
     change("vulnerable-build-artifact", "build/vulnerable");
-    fireEvent.click(screen.getByRole("checkbox", { name: "bind patched build (differential poc)" }));
-    fireEvent.click(screen.getAllByRole("button", { name: "archive" })[1]);
+    fireEvent.click(screen.getByRole("checkbox", { name: /bind a patched build/i }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Source archive" })[1]);
     setFile("patched-source-archive", patched);
     change("patched-build-artifact", "build/patched");
 
@@ -213,7 +219,7 @@ describe("NdayProjectForm source ingestion", () => {
   it("never falls back to Direct Git after ICUHUB failure and reports 503 before success", async () => {
     mocks.apiFetch
       .mockRejectedValueOnce(new Error("503: ICUHUB dispatch failed"))
-      .mockResolvedValueOnce({ id: "project-1", name: "Source reproduction", status: "created" });
+      .mockResolvedValueOnce({ id: "project-1", name: "Source reproduction", status: "created", finding_count: 0, disclosure_submission_count: 0 });
     renderForm();
     selectIcuHub("vulnerable");
     await chooseConnection("vulnerable", "github");
@@ -221,7 +227,7 @@ describe("NdayProjectForm source ingestion", () => {
     change("vulnerable-build-artifact", "build/target");
 
     submit();
-    await screen.findByText("503: ICUHUB dispatch failed");
+    await screen.findByText(/503: ICUHUB dispatch failed/);
     expect(screen.queryByText(/VR_INVESTIGATE_HUB started/)).toBeNull();
     submit();
     await screen.findByText(/VR_INVESTIGATE_HUB started/);

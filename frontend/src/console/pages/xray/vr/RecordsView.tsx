@@ -42,7 +42,7 @@ export function RecordsView({
   setHypSel: (h: Hypothesis) => void;
 }): JSX.Element {
   return (
-    <div style={grid2}>
+    <div className={grid2}>
       <Panel {...pv("ledger")} title="ledger" tag="L" signature="append-only" right={
         <span style={css("display:flex;align-items:center;gap:var(--space-2);font-size:12px;color:var(--text-faint);")}>
           <span>{narrativeLedger.length} entries</span>

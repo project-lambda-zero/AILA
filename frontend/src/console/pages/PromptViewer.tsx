@@ -52,7 +52,7 @@ function PromptEmpty({ children }: { children: string }): JSX.Element {
   );
 }
 
-export function CopyButton({ text }: { text: string }): JSX.Element {
+export function CopyButton({ text, label = "copy prompt" }: { text: string; label?: string }): JSX.Element {
   const [copied, setCopied] = useState(false);
   const handleCopy = () => {
     void navigator.clipboard.writeText(text).then(() => {
@@ -67,10 +67,10 @@ export function CopyButton({ text }: { text: string }): JSX.Element {
       size="sm"
       onClick={handleCopy}
       className="font-mono text-xs uppercase"
-      aria-label={copied ? "✓ copied" : "copy prompt"}
+      aria-label={copied ? "✓ copied" : label}
     >
       {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-      {copied ? "copied" : "copy prompt"}
+      {copied ? "copied" : label}
     </Button>
   );
 }

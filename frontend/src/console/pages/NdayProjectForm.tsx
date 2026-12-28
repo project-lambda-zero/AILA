@@ -1,22 +1,8 @@
-/**
- * NdayProjectForm -- the n-day CVE reproduction surface. Opens as a bespoke
- * registry page (`vr:new-project`) from the CVE registry ("reproduce" on a row
- * or "+ new") and drives POST /vr/projects, which submits a VR_INVESTIGATE_HUB
- * investigation (run_vr_investigate) seeded with the CVE.
- *
- * The operator binds a workspace, the vulnerable target (an already-ingested
- * binary, a git repo, or a download url), an optional patched build for
- * differential validation, a CVE (picked from the /vr/cves registry or
- * entered manually), the analysis workstation, and -- optionally -- a PoC
- * executor host. Without an executor host, PoC runs fall back to the analysis
- * workstation. Every field maps 1:1 to a declared field on VRProjectCreate;
- * there is no fabricated payload.
- */
+/** N-day CVE reproduction project form and CVE detail action. */
 
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { JSX, ReactNode } from "react";
 
-import type { ApiError } from "../../api/client";
 import type {
   CreatedVRProject,
   TargetIngestionSpecPayload,
@@ -31,31 +17,33 @@ import {
   validateIcuHubRepository,
 } from "../../api/sourceIntake";
 import { useSystems } from "../../api/systems";
-import type { EntityBindingProps, WindowChromeProps } from "../contract";
+import type { EntityBindingProps, PageOpenerProps, WindowChromeProps } from "../contract";
+import { Panel } from "../ui";
+import { css } from "../css";
 import { ConsoleWindow } from "../window";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Empty, EmptyDescription } from "@/components/ui/empty";
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Spinner } from "@/components/ui/spinner";
-import { Textarea } from "@/components/ui/textarea";
-
-/* -------------------------------------------------------------------------- *
- * Ingestion sub-form
- * -------------------------------------------------------------------------- */
+import { StructuredValue } from "./StructuredValue";
+import {
+  FieldError,
+  WizardShell,
+  WizardSummaryList,
+  apiErrMessage,
+  fieldCol,
+  helpText,
+  inputStyle,
+  inputStyleRaw,
+  labelStyle,
+  selectStyle,
+} from "../wizards";
+import type { WizardFieldIssue, WizardStepDef, WizardSummaryItem } from "../wizards";
 
 type TargetMode = "binary" | "git_repo" | "icuhub" | "source_archive" | "http_url";
 
 const MODE_LABELS: Array<[TargetMode, string]> = [
-  ["binary", "existing binary"],
-  ["git_repo", "Direct Git"],
+  ["binary", "Existing binary"],
+  ["git_repo", "Git repository"],
   ["icuhub", "ICUHUB"],
-  ["source_archive", "archive"],
-  ["http_url", "download url"],
+  ["source_archive", "Source archive"],
+  ["http_url", "Download URL"],
 ];
 
 const TARGET_CLASSES = [
@@ -91,51 +79,46 @@ const emptyIngest = (): IngestState => ({
   downloadUrl: "",
 });
 
-function ingestReady(st: IngestState, connections: IcuHubConnection[]): boolean {
-  if (st.mode === "binary") return st.binaryId.trim() !== "";
-  if (st.mode === "git_repo") return st.repoUrl.trim() !== "";
-  if (st.mode === "source_archive") return st.archive !== null && st.buildArtifact.trim() !== "";
-  if (st.mode === "icuhub") {
-    const connection = connections.find((item) => item.id === st.connectionId);
-    if (!connection || st.buildArtifact.trim() === "") return false;
-    const ref = st.patchedRef || st.vulnerableRef;
-    return validateIcuHubRepository(connection.kind, st.repository) === null && validateIcuHubRef(ref) === null;
+function ingestReady(state: IngestState, connections: IcuHubConnection[]): boolean {
+  if (state.mode === "binary") return state.binaryId.trim() !== "";
+  if (state.mode === "git_repo") return state.repoUrl.trim() !== "";
+  if (state.mode === "source_archive") return state.archive !== null && state.buildArtifact.trim() !== "";
+  if (state.mode === "icuhub") {
+    const connection = connections.find((item) => item.id === state.connectionId);
+    if (!connection || state.buildArtifact.trim() === "") return false;
+    const ref = state.patchedRef || state.vulnerableRef;
+    return validateIcuHubRepository(connection.kind, state.repository) === null && validateIcuHubRef(ref) === null;
   }
-  return st.downloadUrl.trim() !== "";
+  return state.downloadUrl.trim() !== "";
 }
 
-/** Materialize one IngestState into the TargetIngestionSpec the API expects.
- * `patched` routes the git ref field to `patched_ref` for the differential
- * build; the primary target carries `vulnerable_ref`. */
 function buildSpec(
-  st: IngestState,
+  state: IngestState,
   targetClass: string,
   sourceAvailable: boolean,
   patched: boolean,
   connections: IcuHubConnection[],
 ): TargetIngestionSpecPayload {
   const base = { target_class: targetClass, source_available: sourceAvailable };
-  if (st.mode === "binary") {
-    return { ...base, input_source: "upload", binary_id: st.binaryId.trim() };
-  }
-  if (st.mode === "git_repo") {
+  if (state.mode === "binary") return { ...base, input_source: "upload", binary_id: state.binaryId.trim() };
+  if (state.mode === "git_repo") {
     return {
       ...base,
       input_source: "git_repo",
-      repo_url: st.repoUrl.trim(),
-      vulnerable_ref: st.vulnerableRef.trim() || null,
-      patched_ref: patched ? st.patchedRef.trim() || null : null,
-      build_command: st.buildCommand.trim() || null,
-      build_artifact: st.buildArtifact.trim() || null,
+      repo_url: state.repoUrl.trim(),
+      vulnerable_ref: state.vulnerableRef.trim() || null,
+      patched_ref: patched ? state.patchedRef.trim() || null : null,
+      build_command: state.buildCommand.trim() || null,
+      build_artifact: state.buildArtifact.trim() || null,
     };
   }
-  if (st.mode === "icuhub") {
-    const connection = connections.find((item) => item.id === st.connectionId);
-    const ref = patched ? st.patchedRef : st.vulnerableRef;
+  if (state.mode === "icuhub") {
+    const connection = connections.find((item) => item.id === state.connectionId);
+    const ref = patched ? state.patchedRef : state.vulnerableRef;
     const descriptor = buildVRSourceDescriptor({
       sourceType: "icuhub",
       connection,
-      repository: st.repository,
+      repository: state.repository,
       ref,
     });
     return {
@@ -145,184 +128,197 @@ function buildSpec(
       ...(descriptor.icuhub_repository ? { icuhub_repository: String(descriptor.icuhub_repository) } : {}),
       vulnerable_ref: patched ? null : ref || null,
       patched_ref: patched ? ref || null : null,
-      build_command: st.buildCommand.trim() || null,
-      build_artifact: st.buildArtifact.trim() || null,
+      build_command: state.buildCommand.trim() || null,
+      build_artifact: state.buildArtifact.trim() || null,
     };
   }
-  if (st.mode === "source_archive") {
+  if (state.mode === "source_archive") {
     return {
       ...base,
       input_source: "source_archive",
-      archive: st.archive,
-      build_command: st.buildCommand.trim() || null,
-      build_artifact: st.buildArtifact.trim() || null,
+      archive: state.archive,
+      build_command: state.buildCommand.trim() || null,
+      build_artifact: state.buildArtifact.trim() || null,
     };
   }
-  return { ...base, input_source: "http_url", download_url: st.downloadUrl.trim() };
+  return { ...base, input_source: "http_url", download_url: state.downloadUrl.trim() };
 }
 
-/* -------------------------------------------------------------------------- *
- * Ingestion block (target + optional patched build)
- * -------------------------------------------------------------------------- */
+const choiceButton = (active: boolean): string =>
+  `min-height:44px;padding:10px 12px;text-align:left;font-family:var(--font-sans,system-ui,sans-serif);font-size:14px;color:var(--text-primary);background:${active ? "color-mix(in srgb,var(--accent) 10%,transparent)" : "var(--surface-card)"};border:1px solid ${active ? "var(--accent)" : "var(--border-soft)"};border-radius:4px;cursor:pointer;`;
+
+function ingestFieldId(prefix: string, state: IngestState): string {
+  if (state.mode === "binary") return `${prefix}-binary`;
+  if (state.mode === "git_repo") return `${prefix}-repo`;
+  if (state.mode === "icuhub") return `${prefix}-icuhub-connection`;
+  if (state.mode === "source_archive") return `${prefix}-source-archive`;
+  return `${prefix}-url`;
+}
+
+function ingestSourceLabel(state: IngestState, patched: boolean): string {
+  const prefix = patched ? "Patched" : "Vulnerable";
+  if (state.mode === "binary") return `${prefix} binary ID`;
+  if (state.mode === "git_repo") return `${prefix} repository URL`;
+  if (state.mode === "icuhub") return `${prefix} ICUHUB source`;
+  if (state.mode === "source_archive") return `${prefix} source archive`;
+  return `${prefix} download URL`;
+}
 
 function IngestBlock({
-  st,
+  state,
   set,
-  patched,
+  patched = false,
+  idPrefix,
+  error,
   connections,
   connectionsLoading,
+  connectionsError,
+  onRetryConnections,
 }: {
-  st: IngestState;
+  state: IngestState;
   set: (patch: Partial<IngestState>) => void;
   patched?: boolean;
+  idPrefix: string;
+  error?: string;
   connections: IcuHubConnection[];
   connectionsLoading: boolean;
+  connectionsError: boolean;
+  onRetryConnections: () => void;
 }): JSX.Element {
-  const prefix = patched ? "patched" : "vulnerable";
-  const connection = connections.find((item) => item.id === st.connectionId);
-  const sourceBuild = st.mode === "git_repo" || st.mode === "icuhub" || st.mode === "source_archive";
-  const ref = patched ? st.patchedRef : st.vulnerableRef;
-  const repositoryError = st.mode === "icuhub" && connection
-    ? validateIcuHubRepository(connection.kind, st.repository)
+  const sourceFieldId = ingestFieldId(idPrefix, state);
+  const connection = connections.find((item) => item.id === state.connectionId);
+  const sourceBuild = state.mode === "git_repo" || state.mode === "icuhub" || state.mode === "source_archive";
+  const ref = patched ? state.patchedRef : state.vulnerableRef;
+  const repositoryError = state.mode === "icuhub" && connection
+    ? validateIcuHubRepository(connection.kind, state.repository)
     : null;
-  const refError = st.mode === "icuhub" ? validateIcuHubRef(ref) : null;
+  const refError = state.mode === "icuhub" ? validateIcuHubRef(ref) : null;
+  const sourceError = error ? <FieldError fieldId={sourceFieldId} message={error} /> : null;
   return (
-    <FieldGroup>
-      <div className="grid grid-cols-3 gap-1.5">
-        {MODE_LABELS.map(([m, lbl]) => (
-          <Button
-            key={m}
-            type="button"
-            variant={st.mode === m ? "default" : "outline"}
-            aria-pressed={st.mode === m}
-            className="h-auto justify-start px-2 py-2 text-left font-mono text-[13px]"
-            onClick={(): void => set({ mode: m })}
-          >
-            {lbl}
-          </Button>
+    <div style={css("display:flex;flex-direction:column;gap:14px;")}>
+      <div role="group" aria-label={patched ? "Patched target source" : "Vulnerable target source"} style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:8px;")}>
+        {MODE_LABELS.map(([mode, label]) => (
+          <button key={mode} type="button" aria-pressed={state.mode === mode} onClick={() => set({ mode })} style={css(choiceButton(state.mode === mode))}>{label}</button>
         ))}
       </div>
-      {st.mode === "binary" ? (
-        <Field>
-          <FieldLabel htmlFor={`${prefix}-binary-id`}>binary id</FieldLabel>
-          <Input id={`${prefix}-binary-id`} value={st.binaryId} placeholder="already-ingested mcp binary id" onChange={(event) => set({ binaryId: event.target.value })} />
-        </Field>
+      {state.mode === "binary" ? (
+        <div style={fieldCol}>
+          <label htmlFor={sourceFieldId} style={labelStyle}>Binary ID</label>
+          <input id={sourceFieldId} style={inputStyle} value={state.binaryId} placeholder="Already-ingested MCP binary ID" aria-invalid={Boolean(error)} aria-describedby={error ? `${sourceFieldId}-error` : undefined} onChange={(event) => set({ binaryId: event.target.value })} />
+          {sourceError}
+        </div>
       ) : null}
-      {st.mode === "git_repo" ? (
-        <Field>
-          <FieldLabel htmlFor={`${prefix}-repo-url`}>repo url</FieldLabel>
-          <Input id={`${prefix}-repo-url`} value={st.repoUrl} placeholder="https://github.com/org/proj" onChange={(event) => set({ repoUrl: event.target.value })} />
-        </Field>
+      {state.mode === "git_repo" ? (
+        <div style={fieldCol}>
+          <label htmlFor={sourceFieldId} style={labelStyle}>Repository URL</label>
+          <input id={sourceFieldId} style={inputStyle} value={state.repoUrl} placeholder="https://github.com/org/proj" aria-invalid={Boolean(error)} aria-describedby={error ? `${sourceFieldId}-error` : undefined} onChange={(event) => set({ repoUrl: event.target.value })} />
+          {sourceError}
+        </div>
       ) : null}
-      {st.mode === "icuhub" ? (
+      {state.mode === "icuhub" ? (
         <>
-          <Field>
-            <FieldLabel htmlFor={`${prefix}-icuhub-connection`}>grant-selected connection</FieldLabel>
-            <Select
-              items={connections.map((connection) => ({
-                value: connection.id,
-                label: `${connection.displayName} · ${connection.kind}`,
-              }))}
-              value={st.connectionId || null}
-              onValueChange={(value) => set({ connectionId: value ?? "", repository: "" })}
+          <div style={fieldCol}>
+            <label htmlFor={sourceFieldId} style={labelStyle}>{patched ? "Patched" : "Vulnerable"} grant-selected connection</label>
+            <select
+              id={sourceFieldId}
+              aria-label={`${patched ? "patched" : "vulnerable"} ICUHUB connection`}
+              style={selectStyle}
+              value={state.connectionId}
+              disabled={connectionsLoading || connectionsError}
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? `${sourceFieldId}-error` : undefined}
+              onChange={(event) => set({ connectionId: event.target.value, repository: "" })}
             >
-              <SelectTrigger id={`${prefix}-icuhub-connection`} aria-label={`${prefix} ICUHUB connection`}><SelectValue placeholder={connectionsLoading ? "loading connections…" : "select a connection"} /></SelectTrigger>
-              <SelectContent>
-                {connections.map((item) => <SelectItem key={item.id} value={item.id}>{item.displayName} · {item.kind}</SelectItem>)}
-              </SelectContent>
-            </Select>
-            {!connectionsLoading && connections.length === 0 ? <span className="text-[13px] text-destructive">no active grant-selected source-control connections</span> : null}
-          </Field>
+              <option value="">{connectionsLoading ? "Loading connections…" : "Select a connection"}</option>
+              {connections.map((item) => <option key={item.id} value={item.id}>{item.displayName}, {item.kind}</option>)}
+            </select>
+            {connectionsError ? <span role="alert" style={helpText}>Could not load source-control connections. <button type="button" onClick={onRetryConnections}>Retry connections</button></span> : null}
+            {!connectionsLoading && !connectionsError && connections.length === 0 ? <span role="alert" style={helpText}>No active grant-selected source-control connections.</span> : null}
+            {sourceError}
+          </div>
           {connection && connection.kind !== "generic_git" ? (
-            <Field>
-              <FieldLabel htmlFor={`${prefix}-icuhub-repository`}>{repositorySemantics(connection.kind).label}</FieldLabel>
-              <Input id={`${prefix}-icuhub-repository`} value={st.repository} placeholder={repositorySemantics(connection.kind).placeholder} onChange={(event) => set({ repository: event.target.value })} />
-              {repositoryError ? <span className="text-[13px] text-destructive">{repositoryError}</span> : null}
-            </Field>
+            <div style={fieldCol}>
+              <label htmlFor={`${idPrefix}-icuhub-repository`} style={labelStyle}>{repositorySemantics(connection.kind).label}</label>
+              <input id={`${idPrefix}-icuhub-repository`} style={inputStyle} value={state.repository} placeholder={repositorySemantics(connection.kind).placeholder} aria-invalid={Boolean(repositoryError)} onChange={(event) => set({ repository: event.target.value })} />
+              {repositoryError ? <span role="alert" style={helpText}>{repositoryError}</span> : null}
+            </div>
           ) : null}
         </>
       ) : null}
-      {st.mode === "source_archive" ? (
-        <Field>
-          <FieldLabel htmlFor={`${prefix}-source-archive`}>source archive</FieldLabel>
-          <Input
-            id={`${prefix}-source-archive`}
+      {state.mode === "source_archive" ? (
+        <div style={fieldCol}>
+          <label htmlFor={sourceFieldId} style={labelStyle}>Source archive</label>
+          <input
+            id={sourceFieldId}
+            style={inputStyle}
             type="file"
             accept=".zip,.tar,.tar.gz,.tgz"
+            aria-invalid={Boolean(error)}
+            aria-describedby={error ? `${sourceFieldId}-error` : undefined}
             onChange={(event) => set({ archive: event.target.files?.[0] ?? null })}
           />
-        </Field>
-      ) : null}
-      {st.mode === "git_repo" || st.mode === "icuhub" ? (
-        <Field>
-          <FieldLabel htmlFor={`${prefix}-git-ref`}>{patched ? "patched ref" : "vulnerable ref"}</FieldLabel>
-          <Input
-            id={`${prefix}-git-ref`}
-            value={ref}
-            placeholder="tag / branch / commit"
-            onChange={(event) => set(patched ? { patchedRef: event.target.value } : { vulnerableRef: event.target.value })}
-          />
-          {refError ? <span className="text-[13px] text-destructive">{refError}</span> : null}
-        </Field>
-      ) : null}
-      {sourceBuild ? (
-        <div className="grid grid-cols-2 gap-2">
-          <Field>
-            <FieldLabel htmlFor={`${prefix}-build-command`}>build command</FieldLabel>
-            <Input id={`${prefix}-build-command`} value={st.buildCommand} placeholder="optional" onChange={(event) => set({ buildCommand: event.target.value })} />
-          </Field>
-          <Field>
-            <FieldLabel htmlFor={`${prefix}-build-artifact`}>build artifact{st.mode !== "git_repo" ? " · required" : ""}</FieldLabel>
-            <Input id={`${prefix}-build-artifact`} value={st.buildArtifact} placeholder="relative binary path" onChange={(event) => set({ buildArtifact: event.target.value })} />
-          </Field>
+          {sourceError}
         </div>
       ) : null}
-      {st.mode === "http_url" ? (
-        <Field>
-          <FieldLabel htmlFor={`${prefix}-download-url`}>download url</FieldLabel>
-          <Input id={`${prefix}-download-url`} value={st.downloadUrl} placeholder="https://.../target" onChange={(event) => set({ downloadUrl: event.target.value })} />
-        </Field>
+      {state.mode === "git_repo" || state.mode === "icuhub" ? (
+        <div style={fieldCol}>
+          <label htmlFor={`${idPrefix}-ref`} style={labelStyle}>{patched ? "Patched ref" : "Vulnerable ref"}</label>
+          <input id={`${idPrefix}-ref`} style={inputStyle} value={ref} placeholder="Tag, branch, or commit" aria-invalid={Boolean(refError)} onChange={(event) => set(patched ? { patchedRef: event.target.value } : { vulnerableRef: event.target.value })} />
+          {refError ? <span role="alert" style={helpText}>{refError}</span> : null}
+        </div>
       ) : null}
-    </FieldGroup>
+      {sourceBuild ? (
+        <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:12px;")}>
+          <div style={fieldCol}>
+            <label htmlFor={`${idPrefix}-build-command`} style={labelStyle}>Build command (optional)</label>
+            <input id={`${idPrefix}-build-command`} style={inputStyle} value={state.buildCommand} onChange={(event) => set({ buildCommand: event.target.value })} />
+          </div>
+          <div style={fieldCol}>
+            <label htmlFor={`${idPrefix}-build-artifact`} style={labelStyle}>Build artifact{state.mode === "git_repo" ? " (optional)" : " (required)"}</label>
+            <input id={`${idPrefix}-build-artifact`} style={inputStyle} value={state.buildArtifact} placeholder="Relative path to the expected artifact" onChange={(event) => set({ buildArtifact: event.target.value })} />
+          </div>
+        </div>
+      ) : null}
+      {state.mode === "http_url" ? (
+        <div style={fieldCol}>
+          <label htmlFor={sourceFieldId} style={labelStyle}>Download URL</label>
+          <input id={sourceFieldId} style={inputStyle} value={state.downloadUrl} placeholder="https://example.test/target" aria-invalid={Boolean(error)} aria-describedby={error ? `${sourceFieldId}-error` : undefined} onChange={(event) => set({ downloadUrl: event.target.value })} />
+          {sourceError}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
-/* -------------------------------------------------------------------------- *
- * Component
- * -------------------------------------------------------------------------- */
+const STEPS: WizardStepDef[] = [
+  { id: "project", title: "Name the project", purpose: "Choose the reproduction name and owning VR workspace." },
+  { id: "cve", title: "Choose the CVE", purpose: "Select a registry CVE or enter its identifier manually." },
+  { id: "targets", title: "Configure targets", purpose: "Bind the vulnerable target and, optionally, a patched build for differential validation." },
+  { id: "execution", title: "Configure execution", purpose: "Choose the analysis workstation, optional PoC executor, and context notes." },
+  { id: "review", title: "Review and start", purpose: "Check the complete project and target specifications before starting reproduction." },
+];
 
-export default function NdayProjectForm(props: WindowChromeProps & EntityBindingProps): JSX.Element {
-  const {
-    investigationId,
-    onBack,
-    onMinimize,
-    isFullscreen,
-    onToggleFullscreen,
-    windowId,
-    title: windowTitle,
-    isFocused,
-    onFocus,
-  } = props;
-
+export default function NdayProjectForm(props: WindowChromeProps & EntityBindingProps & Pick<PageOpenerProps, "onOpenPage">): JSX.Element {
+  const { investigationId, onBack, onMinimize, isFullscreen, onToggleFullscreen, windowId, title: windowTitle, isFocused, onFocus, onOpenPage } = props;
   const prefillCve = (investigationId ?? "").trim();
-
   const workspaces = useWorkspaces("vr");
   const systems = useSystems(1, 200);
   const cves = useVrCves();
   const createProject = useCreateVrProject();
 
-  const [name, setName] = useState<string>(prefillCve);
-  const [workspaceId, setWorkspaceId] = useState<string>("");
+  const [step, setStep] = useState(0);
+  const [name, setName] = useState(prefillCve);
+  const [workspaceId, setWorkspaceId] = useState("");
   const [cveMode, setCveMode] = useState<"registry" | "manual">("registry");
-  const [cveId, setCveId] = useState<string>(prefillCve);
-  const [targetClass, setTargetClass] = useState<string>("native");
-  const [sourceAvailable, setSourceAvailable] = useState<boolean>(false);
+  const [cveId, setCveId] = useState(prefillCve);
+  const [targetClass, setTargetClass] = useState("native");
+  const [sourceAvailable, setSourceAvailable] = useState(false);
   const [target, setTarget] = useState<IngestState>(emptyIngest);
-  const [patchedEnabled, setPatchedEnabled] = useState<boolean>(false);
+  const [patchedEnabled, setPatchedEnabled] = useState(false);
   const [patched, setPatched] = useState<IngestState>(emptyIngest);
-  const [analysisSystemId, setAnalysisSystemId] = useState<string>("");
-  const [pocSystemId, setPocSystemId] = useState<string>("");
-  const [notes, setNotes] = useState<string>("");
+  const [analysisSystemId, setAnalysisSystemId] = useState("");
+  const [pocSystemId, setPocSystemId] = useState("");
+  const [notes, setNotes] = useState("");
   const [created, setCreated] = useState<CreatedVRProject | null>(null);
   const [error, setError] = useState<string | null>(null);
   const sourceConnections = useIcuHubSourceConnections(
@@ -331,47 +327,43 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
   const sourceConnectionRows = sourceConnections.data ?? [];
 
   const systemRows = systems.data?.items ?? [];
-  const wsRows = workspaces.data ?? [];
+  const workspaceRows = workspaces.data ?? [];
   const cveRows = cves.data ?? [];
   const busy = createProject.isPending;
-  const noSystems = !systems.isLoading && systemRows.length === 0;
+  const noSystems = !systems.isLoading && !systems.isError && systemRows.length === 0;
   const noPocExecutor = pocSystemId === "";
 
-  // Idempotent defaults once the lists arrive.
   useEffect(() => {
-    if (wsRows.length > 0 && workspaceId === "") setWorkspaceId(wsRows[0].id);
-  }, [wsRows, workspaceId]);
+    if (workspaceRows.length > 0 && workspaceId === "") setWorkspaceId(workspaceRows[0].id);
+  }, [workspaceRows, workspaceId]);
   useEffect(() => {
-    if (systemRows.length > 0 && analysisSystemId === "") {
-      setAnalysisSystemId(String(systemRows[0].id));
-    }
+    if (systemRows.length > 0 && analysisSystemId === "") setAnalysisSystemId(String(systemRows[0].id));
   }, [systemRows, analysisSystemId]);
 
-  // Registry options include the prefilled CVE even before the list loads (or
-  // when it isn't in the registry), so the prefill is always selectable.
   const cveOptions = useMemo(() => {
-    const opts = cveRows.map((r) => ({
-      value: r.cve_id,
-      label: r.title ? `${r.cve_id} \u00b7 ${r.title}` : r.cve_id,
-    }));
-    if (prefillCve && !cveRows.some((r) => r.cve_id === prefillCve)) {
-      opts.unshift({ value: prefillCve, label: prefillCve });
-    }
-    return opts;
+    const options = cveRows.map((row) => ({ value: row.cve_id, label: row.title ? `${row.cve_id}, ${row.title}` : row.cve_id }));
+    if (prefillCve && !cveRows.some((row) => row.cve_id === prefillCve)) options.unshift({ value: prefillCve, label: prefillCve });
+    return options;
   }, [cveRows, prefillCve]);
 
-  const setTargetField = (patch: Partial<IngestState>): void => setTarget((s) => ({ ...s, ...patch }));
-  const setPatchedField = (patch: Partial<IngestState>): void => setPatched((s) => ({ ...s, ...patch }));
+  const issues: WizardFieldIssue[] = [];
+  if (step === 0) {
+    if (name.trim() === "") issues.push({ label: "Project name", reason: "enter a reproduction name", fieldId: "nday-project-name" });
+    if (workspaces.isError) issues.push({ label: "Workspace", reason: "could not load; retry the workspace request", fieldId: "nday-workspace" });
+    else if (workspaceId.trim() === "") issues.push({ label: "Workspace", reason: workspaceRows.length === 0 && !workspaces.isLoading ? "create a VR workspace first" : "choose a workspace", fieldId: "nday-workspace" });
+  } else if (step === 2) {
+    if (!ingestReady(target, sourceConnectionRows)) {
+      issues.push({ label: ingestSourceLabel(target, false), reason: "provide the vulnerable target source and its required build details", fieldId: ingestFieldId("vulnerable", target) });
+    }
+    if (patchedEnabled && !ingestReady(patched, sourceConnectionRows)) {
+      issues.push({ label: ingestSourceLabel(patched, true), reason: "provide the patched target source and required build details, or turn off differential validation", fieldId: ingestFieldId("patched", patched) });
+    }
+  } else if (step === 3) {
+    if (systems.isError) issues.push({ label: "Analysis workstation", reason: "could not load systems; retry the request", fieldId: "nday-analysis-system" });
+    else if (analysisSystemId.trim() === "") issues.push({ label: "Analysis workstation", reason: noSystems ? "register a system first" : "choose an analysis workstation", fieldId: "nday-analysis-system" });
+  }
 
-  const canSubmit =
-    !busy &&
-    !created &&
-    !noSystems &&
-    workspaceId.trim() !== "" &&
-    name.trim() !== "" &&
-    analysisSystemId.trim() !== "" &&
-    ingestReady(target, sourceConnectionRows) &&
-    (!patchedEnabled || ingestReady(patched, sourceConnectionRows));
+  const canSubmit = step === 4 && !busy && !created && !noSystems && workspaceId.trim() !== "" && name.trim() !== "" && analysisSystemId.trim() !== "" && ingestReady(target, sourceConnectionRows) && (!patchedEnabled || ingestReady(patched, sourceConnectionRows));
 
   async function onSubmit(): Promise<void> {
     if (!canSubmit) return;
@@ -388,276 +380,232 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
         poc_system_id: pocSystemId === "" ? null : Number(pocSystemId),
       });
       setCreated(result);
-    } catch (err) {
-      const msg =
-        err && typeof err === "object" && "message" in err
-          ? String((err as ApiError).message || "").slice(0, 400)
-          : "unknown error";
-      setError(msg);
+    } catch (requestError) {
+      setError(`Could not start the N-day reproduction: ${apiErrMessage(requestError)}. Your project and target entries are preserved.`);
     }
   }
 
-  /* ---- render blocks --------------------------------------------------- */
+  const issueFor = (fieldId: string): string | undefined => issues.find((issue) => issue.fieldId === fieldId)?.reason;
+  const systemSelect = (value: string, onChange: (value: string) => void, allowNone: boolean, id: string): ReactNode => (
+    <select id={id} value={value} onChange={(event) => onChange(event.target.value)} aria-invalid={Boolean(issueFor(id))} aria-describedby={issueFor(id) ? `${id}-error` : undefined} style={selectStyle}>
+      {allowNone ? <option value="">None, use the analysis workstation</option> : null}
+      {systemRows.map((system) => <option key={system.id} value={String(system.id)}>{system.name}, {system.host}</option>)}
+    </select>
+  );
 
-  const systemSelect = (
-    value: string,
-    onChange: (v: string) => void,
-    allowNone: boolean,
-  ): ReactNode => {
-    if (systems.isLoading) {
-      return <div className="flex items-center gap-2 text-[13px] text-muted-foreground" role="status"><Spinner aria-label="Loading systems" /><span>loading systems…</span></div>;
-    }
-    if (noSystems) {
-      return <Empty className="gap-0 border-0 p-3"><EmptyDescription>no systems registered -- add one from platform · systems first</EmptyDescription></Empty>;
-    }
-    const key = allowNone ? "poc-system" : "analysis-system";
-    return (
-      <Select value={value || "__none__"} onValueChange={(selected) => onChange(selected === null || selected === "__none__" ? "" : selected)}>
-        <SelectTrigger id={key} className="w-full" aria-label={allowNone ? "poc executor host" : "analysis workstation"}><SelectValue /></SelectTrigger>
-        <SelectContent>
-          {allowNone || value === "" ? <SelectItem value="__none__">{allowNone ? "— none (uses analysis workstation) —" : "select a system"}</SelectItem> : null}
-          {systemRows.map((s) => <SelectItem key={s.id} value={String(s.id)}>{s.name} · {s.host}</SelectItem>)}
-        </SelectContent>
-      </Select>
-    );
-  };
+  const projectBody = (
+    <div style={css("display:flex;flex-direction:column;gap:16px;")}>
+      <div style={fieldCol}>
+        <label htmlFor="nday-project-name" style={labelStyle}>Project name</label>
+        <input id="nday-project-name" style={inputStyle} value={name} placeholder="Reproduction name" aria-invalid={Boolean(issueFor("nday-project-name"))} aria-describedby={issueFor("nday-project-name") ? "nday-project-name-error" : undefined} onChange={(event) => setName(event.target.value)} />
+        <FieldError fieldId="nday-project-name" message={issueFor("nday-project-name")} />
+      </div>
+      <div style={fieldCol}>
+        <label htmlFor="nday-workspace" style={labelStyle}>Workspace</label>
+        <select id="nday-workspace" value={workspaceId} disabled={workspaces.isLoading || workspaces.isError || workspaceRows.length === 0} aria-invalid={Boolean(issueFor("nday-workspace"))} aria-describedby={issueFor("nday-workspace") ? "nday-workspace-error" : undefined} onChange={(event) => setWorkspaceId(event.target.value)} style={selectStyle}>
+          {workspaceRows.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}{workspace.slug ? `, ${workspace.slug}` : ""}</option>)}
+        </select>
+        {workspaces.isLoading ? <span role="status" style={helpText}>Loading workspaces…</span> : null}
+        {workspaces.isError ? <span role="alert" style={css("font-size:14px;color:var(--status-warn);")}>Could not load workspaces. <button type="button" onClick={() => void workspaces.refetch()} style={css("min-height:32px;border:0;background:transparent;color:inherit;font-size:14px;text-decoration:underline;cursor:pointer;")}>Retry workspaces</button></span> : null}
+        {!workspaces.isLoading && !workspaces.isError && workspaceRows.length === 0 ? <span style={helpText}>No workspaces exist. Create one before starting a reproduction. {onOpenPage ? <button type="button" onClick={() => onOpenPage("vr", "workspaces", "vr · workspaces")} style={css("min-height:32px;border:0;background:transparent;color:inherit;font-size:14px;text-decoration:underline;cursor:pointer;")}>Create workspace</button> : null}</span> : null}
+        <FieldError fieldId="nday-workspace" message={issueFor("nday-workspace")} />
+      </div>
+    </div>
+  );
+
+  const cveBody = (
+    <div style={css("display:flex;flex-direction:column;gap:16px;")}>
+      <div role="group" aria-label="CVE source" style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));gap:8px;")}>
+        <button type="button" aria-pressed={cveMode === "registry"} onClick={() => setCveMode("registry")} style={css(choiceButton(cveMode === "registry"))}>From registry</button>
+        <button type="button" aria-pressed={cveMode === "manual"} onClick={() => setCveMode("manual")} style={css(choiceButton(cveMode === "manual"))}>Manual entry</button>
+      </div>
+      {cveMode === "registry" ? (
+        <div style={fieldCol}>
+          <label htmlFor="nday-cve-registry" style={labelStyle}>Registry CVE (optional)</label>
+          <select id="nday-cve-registry" value={cveId} onChange={(event) => setCveId(event.target.value)} style={selectStyle}>
+            <option value="">No CVE selected</option>
+            {cveOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </select>
+          {cves.isLoading ? <span role="status" style={helpText}>Loading CVEs…</span> : null}
+          {cves.isError ? <span role="alert" style={css("font-size:14px;color:var(--status-warn);")}>Could not load the CVE registry. Manual entry remains available. <button type="button" onClick={() => void cves.refetch()} style={css("min-height:32px;border:0;background:transparent;color:inherit;font-size:14px;text-decoration:underline;cursor:pointer;")}>Retry CVEs</button></span> : null}
+        </div>
+      ) : (
+        <div style={fieldCol}>
+          <label htmlFor="nday-cve-manual" style={labelStyle}>CVE identifier (optional)</label>
+          <input id="nday-cve-manual" style={inputStyle} value={cveId} placeholder="CVE-2026-1234" onChange={(event) => setCveId(event.target.value)} />
+        </div>
+      )}
+    </div>
+  );
+
+  const targetBody = (
+    <div style={css("display:flex;flex-direction:column;gap:20px;")}>
+      <section aria-labelledby="nday-vulnerable-heading" style={css("display:flex;flex-direction:column;gap:12px;")}>
+        <h4 id="nday-vulnerable-heading" style={css("margin:0;font-size:14px;")}>Vulnerable target</h4>
+        <IngestBlock
+          state={target}
+          set={(patch) => setTarget((current) => ({ ...current, ...patch }))}
+          idPrefix="vulnerable"
+          error={issueFor(ingestFieldId("vulnerable", target))}
+          connections={sourceConnectionRows}
+          connectionsLoading={sourceConnections.isLoading}
+          connectionsError={sourceConnections.isError}
+          onRetryConnections={() => { void sourceConnections.refetch(); }}
+        />
+        <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:12px;align-items:end;")}>
+          <div style={fieldCol}>
+            <label htmlFor="nday-target-class" style={labelStyle}>Target class</label>
+            <select id="nday-target-class" value={targetClass} onChange={(event) => setTargetClass(event.target.value)} style={selectStyle}>{TARGET_CLASSES.map((targetClassName) => <option key={targetClassName} value={targetClassName}>{targetClassName}</option>)}</select>
+          </div>
+          <label htmlFor="nday-source-available" style={css("display:flex;align-items:center;gap:10px;min-height:44px;font-size:14px;cursor:pointer;")}>
+            <input id="nday-source-available" type="checkbox" checked={sourceAvailable} onChange={(event) => setSourceAvailable(event.target.checked)} style={css("width:24px;height:24px;accent-color:var(--accent);")} />Source available
+          </label>
+        </div>
+      </section>
+      <section aria-labelledby="nday-patched-heading" style={css("display:flex;flex-direction:column;gap:12px;")}>
+        <h4 id="nday-patched-heading" style={css("margin:0;font-size:14px;")}>Patched target</h4>
+        <label htmlFor="nday-patched-enabled" style={css("display:flex;align-items:center;gap:10px;min-height:44px;font-size:14px;cursor:pointer;")}>
+          <input id="nday-patched-enabled" type="checkbox" checked={patchedEnabled} onChange={(event) => setPatchedEnabled(event.target.checked)} style={css("width:24px;height:24px;accent-color:var(--accent);")} />Bind a patched build for differential PoC validation
+        </label>
+        {patchedEnabled ? (
+          <IngestBlock
+            state={patched}
+            set={(patch) => setPatched((current) => ({ ...current, ...patch }))}
+            patched
+            idPrefix="patched"
+            error={issueFor(ingestFieldId("patched", patched))}
+            connections={sourceConnectionRows}
+            connectionsLoading={sourceConnections.isLoading}
+            connectionsError={sourceConnections.isError}
+            onRetryConnections={() => { void sourceConnections.refetch(); }}
+          />
+        ) : null}
+      </section>
+    </div>
+  );
+
+  const executionBody = (
+    <div style={css("display:flex;flex-direction:column;gap:16px;")}>
+      {systems.isLoading ? <p role="status" style={helpText}>Loading registered systems…</p> : null}
+      {systems.isError ? <p role="alert" style={css("font-size:14px;color:var(--status-warn);")}>Could not load execution systems. <button type="button" onClick={() => void systems.refetch()} style={css("min-height:32px;border:0;background:transparent;color:inherit;font-size:14px;text-decoration:underline;cursor:pointer;")}>Retry systems</button></p> : null}
+      {noSystems && !systems.isError ? <p style={css("font-size:14px;color:var(--status-warn);")}>No systems are registered. Add one from Platform → Systems first.</p> : null}
+      <div style={fieldCol}>
+        <label htmlFor="nday-analysis-system" style={labelStyle}>Analysis workstation (required)</label>
+        {systemSelect(analysisSystemId, setAnalysisSystemId, false, "nday-analysis-system")}
+        <FieldError fieldId="nday-analysis-system" message={issueFor("nday-analysis-system")} />
+      </div>
+      <div style={fieldCol}>
+        <label htmlFor="nday-poc-system" style={labelStyle}>PoC executor host (optional)</label>
+        {systemSelect(pocSystemId, setPocSystemId, true, "nday-poc-system")}
+      </div>
+      {noPocExecutor && !noSystems ? <p style={css("margin:0;font-size:14px;color:var(--status-warn);")}>No PoC executor is selected. PoC runs fall back to the analysis workstation.</p> : null}
+      <div style={fieldCol}>
+        <label htmlFor="nday-notes" style={labelStyle}>Context notes (optional)</label>
+        <textarea id="nday-notes" style={css(`${inputStyleRaw}min-height:96px;resize:vertical;`)} value={notes} placeholder="Anything the agent should know about this target" onChange={(event) => setNotes(event.target.value)} />
+      </div>
+    </div>
+  );
+
+  const targetSpec = ingestReady(target, sourceConnectionRows)
+    ? buildSpec(target, targetClass, sourceAvailable, false, sourceConnectionRows)
+    : null;
+  const patchedSpec = patchedEnabled && ingestReady(patched, sourceConnectionRows)
+    ? buildSpec(patched, targetClass, sourceAvailable, true, sourceConnectionRows)
+    : null;
+  const reviewItems: WizardSummaryItem[] = [
+    { label: "Project name", value: name },
+    { label: "Workspace", value: workspaceRows.find((workspace) => workspace.id === workspaceId)?.name ?? workspaceId },
+    { label: "CVE", value: cveId || "None" },
+    { label: "Target class", value: targetClass },
+    { label: "Source available", value: sourceAvailable ? "Yes" : "No" },
+    { label: "Analysis workstation", value: systemRows.find((system) => String(system.id) === analysisSystemId)?.name ?? analysisSystemId },
+    { label: "PoC executor", value: pocSystemId ? systemRows.find((system) => String(system.id) === pocSystemId)?.name ?? pocSystemId : "Analysis workstation" },
+    { label: "Context notes", value: notes || "None" },
+  ];
+  const reviewBody = (
+    <div style={css("display:flex;flex-direction:column;gap:16px;min-width:0;")}>
+      <p style={helpText}>Starting creates the project and launches the VR investigation hub with these exact values. Use Back to change any field.</p>
+      <WizardSummaryList title="N-day project review" items={reviewItems} />
+      <section aria-labelledby="nday-target-spec-review">
+        <h4 id="nday-target-spec-review" style={css("font-size:14px;")}>Vulnerable target specification</h4>
+        <StructuredValue value={targetSpec} />
+      </section>
+      <section aria-labelledby="nday-patched-spec-review">
+        <h4 id="nday-patched-spec-review" style={css("font-size:14px;")}>Patched target specification</h4>
+        {patchedSpec ? <StructuredValue value={patchedSpec} /> : <span style={css("font-size:14px;color:var(--text-muted);")}>Not configured</span>}
+      </section>
+    </div>
+  );
+
+  const summary: WizardSummaryItem[] = [];
+  if (step >= 1) summary.push({ label: "Project", value: name }, { label: "Workspace", value: workspaceRows.find((workspace) => workspace.id === workspaceId)?.name ?? workspaceId });
+  if (step >= 2) summary.push({ label: "CVE", value: cveId || "None" });
+  if (step >= 3) summary.push({ label: "Vulnerable source", value: MODE_LABELS.find(([mode]) => mode === target.mode)?.[1] ?? target.mode }, { label: "Patched build", value: patchedEnabled ? "Configured" : "None" });
+  if (step >= 4) summary.push({ label: "Analysis workstation", value: systemRows.find((system) => String(system.id) === analysisSystemId)?.name ?? analysisSystemId }, { label: "PoC executor", value: pocSystemId || "Analysis workstation" });
 
   const statusStrip = (
     <>
-      <span className="flex items-center bg-primary px-3 font-bold tracking-widest text-primary-foreground">
-        vr · n-day project
-      </span>
-      <span className="flex items-center px-3 tracking-wide text-muted-foreground normal-case">
-        {target.archive || patched.archive ? "POST /vr/projects/upload → VR_INVESTIGATE_HUB" : "POST /vr/projects → VR_INVESTIGATE_HUB"}
-      </span>
-      <span className="flex-1" />
+      <span style={{ display: "flex", alignItems: "center", padding: "0 11px", background: "var(--accent)", color: "var(--text-on-accent)", fontWeight: 700, fontSize: "var(--text-label, 14px)" }}>VR, N-day project</span>
+      <span style={{ display: "flex", alignItems: "center", padding: "0 11px", color: "var(--text-muted)", fontSize: "var(--text-label, 14px)" }}>{target.archive || patched.archive ? "POST /vr/projects/upload → VR_INVESTIGATE_HUB" : "POST /vr/projects → VR_INVESTIGATE_HUB"}</span>
+      <span style={{ flex: 1 }} />
     </>
   );
 
   return (
-    <ConsoleWindow
-      id={windowId}
-      kind="page"
-      title={windowTitle}
-      isFullscreen={isFullscreen}
-      isFocused={isFocused}
-      onFocus={onFocus}
-      onClose={onBack}
-      onMinimize={onMinimize}
-      onToggleFullscreen={onToggleFullscreen}
-      footerExtras={statusStrip}
-    >
-      <main className="flex min-h-0 flex-1 p-3">
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card text-card-foreground">
-          <div className="flex h-9 shrink-0 items-center gap-2.5 border-b border-border bg-muted/50 px-3 font-mono text-xs uppercase tracking-widest text-muted-foreground">
-            <span className="text-foreground">{created ? "created" : "reproduce a known cve"}</span>
-            <span className="flex-1" />
-            <span className="normal-case tracking-wide text-muted-foreground">n-day</span>
-          </div>
-          <div className="flex min-h-0 max-w-[760px] flex-1 flex-col gap-4 overflow-auto p-3.5">
-            {created ? (
-              <Alert>
-                <AlertTitle>n-day project created · VR_INVESTIGATE_HUB started</AlertTitle>
-                <AlertDescription>
-                  <div className="grid grid-cols-[130px_1fr] gap-x-3 gap-y-1 text-[13px]">
-                    <span className="text-muted-foreground">id</span><span className="break-all text-foreground">{created.id}</span>
-                    <span className="text-muted-foreground">name</span><span className="text-foreground">{created.name}</span>
-                    <span className="text-muted-foreground">status</span><span className="text-foreground">{created.status}</span>
-                    {created.cve_id ? <><span className="text-muted-foreground">cve</span><span className="text-foreground">{created.cve_id}</span></> : null}
-                  </div>
-                  {noPocExecutor ? <div className="mt-2 break-words text-destructive">no poc executor host was bound: poc runs fall back to the analysis workstation.</div> : null}
-                </AlertDescription>
-              </Alert>
-            ) : (
-              <>
-                {/* project */}
-                <FieldGroup>
-                  <span className="font-mono text-xs uppercase tracking-widest text-muted-foreground">project</span>
-                  <Field>
-                    <FieldLabel htmlFor="nday-project-name">name</FieldLabel>
-                    <Input id="nday-project-name" value={name} placeholder="reproduction name" onChange={(event) => setName(event.target.value)} />
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="nday-workspace">workspace</FieldLabel>
-                    {workspaces.isLoading ? (
-                      <div className="flex items-center gap-2 text-[13px] text-muted-foreground" role="status"><Spinner aria-label="Loading workspaces" /><span>loading workspaces…</span></div>
-                    ) : wsRows.length === 0 ? (
-                      <Empty className="gap-0 border-0 p-3"><EmptyDescription>no workspaces -- create one from vr · workspaces first</EmptyDescription></Empty>
-                    ) : (
-                      <Select value={workspaceId || "__none__"} onValueChange={(value) => setWorkspaceId(value === null || value === "__none__" ? "" : value)}>
-                        <SelectTrigger id="nday-workspace" className="w-full" aria-label="workspace"><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          {workspaceId === "" ? <SelectItem value="__none__">select a workspace</SelectItem> : null}
-                          {wsRows.map((w) => <SelectItem key={w.id} value={w.id}>{w.name}{w.slug ? ` · ${w.slug}` : ""}</SelectItem>)}
-                        </SelectContent>
-                      </Select>
-                    )}
-                  </Field>
-                </FieldGroup>
-
-                {/* cve */}
-                <FieldGroup>
-                  <span className="font-mono text-xs uppercase tracking-widest text-muted-foreground">cve</span>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <Button type="button" variant={cveMode === "registry" ? "default" : "outline"} aria-pressed={cveMode === "registry"} onClick={() => setCveMode("registry")}>from registry</Button>
-                    <Button type="button" variant={cveMode === "manual" ? "default" : "outline"} aria-pressed={cveMode === "manual"} onClick={() => setCveMode("manual")}>manual entry</Button>
-                  </div>
-                  {cveMode === "registry" ? (
-                    cves.isLoading ? (
-                      <div className="flex items-center gap-2 text-[13px] text-muted-foreground" role="status"><Spinner aria-label="Loading CVEs" /><span>loading cves…</span></div>
-                    ) : cveOptions.length === 0 ? (
-                      <Empty className="gap-0 border-0 p-3"><EmptyDescription>registry empty -- switch to manual entry or ingest a cve from vr · cves</EmptyDescription></Empty>
-                    ) : (
-                      <Select value={cveId || "__none__"} onValueChange={(value) => setCveId(value === null || value === "__none__" ? "" : value)}>
-                        <SelectTrigger id="nday-cve" className="w-full" aria-label="CVE"><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="__none__">— select a cve —</SelectItem>
-                          {cveOptions.map((o) => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
-                        </SelectContent>
-                      </Select>
-                    )
-                  ) : (
-                    <Input id="nday-cve" aria-label="CVE" value={cveId} placeholder="CVE-2026-1234" onChange={(event) => setCveId(event.target.value)} />
-                  )}
-                </FieldGroup>
-
-                {/* target ingestion */}
-                <FieldGroup>
-                  <span className="font-mono text-xs uppercase tracking-widest text-muted-foreground">vulnerable target</span>
-                  <IngestBlock st={target} set={setTargetField} connections={sourceConnectionRows} connectionsLoading={sourceConnections.isLoading} />
-                  <div className="grid grid-cols-[1fr_auto] items-end gap-2.5">
-                    <Field>
-                      <FieldLabel htmlFor="nday-target-class">target class</FieldLabel>
-                      <Select value={targetClass} onValueChange={(value) => { if (value !== null) setTargetClass(value); }}>
-                        <SelectTrigger id="nday-target-class" className="w-full" aria-label="target class"><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          {TARGET_CLASSES.map((tc) => <SelectItem key={tc} value={tc}>{tc}</SelectItem>)}
-                        </SelectContent>
-                      </Select>
-                    </Field>
-                    <div className="flex items-center gap-2 pb-2">
-                      <Checkbox id="nday-source-available" checked={sourceAvailable} onCheckedChange={setSourceAvailable} />
-                      <Label htmlFor="nday-source-available" className="text-[13px]">source available</Label>
-                    </div>
-                  </div>
-                </FieldGroup>
-
-                {/* patched */}
-                <div className="flex flex-col gap-2.5">
-                  <div className="flex items-center gap-2">
-                    <Checkbox id="nday-patched-enabled" checked={patchedEnabled} onCheckedChange={setPatchedEnabled} />
-                    <Label htmlFor="nday-patched-enabled" className="text-xs uppercase tracking-widest">bind patched build (differential poc)</Label>
-                  </div>
-                  {patchedEnabled ? <IngestBlock st={patched} set={setPatchedField} patched connections={sourceConnectionRows} connectionsLoading={sourceConnections.isLoading} /> : null}
-                </div>
-
-                {/* execution hosts */}
-                <FieldGroup>
-                  <span className="font-mono text-xs uppercase tracking-widest text-muted-foreground">execution hosts</span>
-                  <Field>
-                    <FieldLabel htmlFor="analysis-system">analysis workstation (required)</FieldLabel>
-                    {systemSelect(analysisSystemId, setAnalysisSystemId, false)}
-                  </Field>
-                  <Field>
-                    <FieldLabel htmlFor="poc-system">poc executor host (optional)</FieldLabel>
-                    {systemSelect(pocSystemId, setPocSystemId, true)}
-                  </Field>
-                  {noPocExecutor && !noSystems ? (
-                    <Alert><AlertDescription>no poc executor host selected: poc runs fall back to the analysis workstation.</AlertDescription></Alert>
-                  ) : null}
-                </FieldGroup>
-
-                {/* notes */}
-                <Field>
-                  <FieldLabel htmlFor="nday-context-notes">context notes (optional)</FieldLabel>
-                  <Textarea
-                    id="nday-context-notes"
-                    className="min-h-16 resize-y"
-                    value={notes}
-                    placeholder="anything the agent should know about this target"
-                    onChange={(event) => setNotes(event.target.value)}
-                  />
-                </Field>
-              </>
-            )}
-
-            {error ? (
-              <Alert variant="destructive"><AlertTitle>Could not create project</AlertTitle><AlertDescription className="whitespace-pre-wrap break-words">{error}</AlertDescription></Alert>
-            ) : null}
-
-            <div className="flex items-center gap-2 border-t border-border pt-2.5">
-              <Button type="button" variant="outline" onClick={onBack}>
-                {created ? "close" : "cancel"}
-              </Button>
-              <span className="flex-1" />
-              {busy ? <span className="flex items-center gap-2 text-[13px] text-primary" role="status"><Spinner aria-label="Submitting project" /><span>submitting…</span></span> : null}
-              {!created ? (
-                <Button type="button" onClick={(): void => void onSubmit()} disabled={!canSubmit}>
-                  start reproduction ▸
-                </Button>
-              ) : null}
-            </div>
-          </div>
-        </div>
-      </main>
+    <ConsoleWindow id={windowId} kind="page" title={windowTitle} isFullscreen={isFullscreen} isFocused={isFocused} onFocus={onFocus} onClose={onBack} onMinimize={onMinimize} onToggleFullscreen={onToggleFullscreen} footerExtras={statusStrip}>
+      {created ? (
+        <main style={{ flex: 1, minHeight: 0, overflow: "auto", padding: 20 }}>
+          <Panel title="N-day project created" status={<span style={css("font-size:14px;color:var(--status-ok);")}>VR_INVESTIGATE_HUB started</span>}>
+            <WizardSummaryList title="Created project" items={[{ label: "ID", value: created.id }, { label: "Name", value: created.name }, { label: "Status", value: created.status }, { label: "CVE", value: created.cve_id ?? "None" }]} />
+            {noPocExecutor ? <p style={css("font-size:14px;color:var(--status-warn);")}>No PoC executor host was bound. PoC runs fall back to the analysis workstation.</p> : null}
+            {onOpenPage ? <button type="button" onClick={() => onOpenPage("vr", "projects", created.name, created.id)} style={css("min-height:44px;margin-top:16px;padding:8px 16px;border:1px solid var(--accent);background:var(--accent);color:var(--text-on-accent);font-size:14px;cursor:pointer;")}>Open project</button> : null}
+            <button type="button" onClick={onBack} style={css("min-height:44px;margin-top:16px;margin-left:8px;padding:8px 16px;border:1px solid var(--border-soft);background:transparent;color:var(--text-primary);font-size:14px;cursor:pointer;")}>Close</button>
+          </Panel>
+        </main>
+      ) : (
+        <main style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+          <WizardShell
+            heading="Reproduce a known CVE"
+            steps={STEPS}
+            current={step}
+            issues={issues}
+            summary={summary}
+            onBack={() => { setError(null); setStep((current) => Math.max(0, current - 1)); }}
+            onNext={() => { setError(null); setStep((current) => Math.min(4, current + 1)); }}
+            onFinish={() => void onSubmit()}
+            finishLabel="Start reproduction"
+            busy={busy}
+            error={error}
+            onRetry={() => void onSubmit()}
+            retryLabel="Retry start reproduction"
+          >
+            {[projectBody, cveBody, targetBody, executionBody, reviewBody][step]}
+          </WizardShell>
+        </main>
+      )}
     </ConsoleWindow>
   );
 }
 
-/* -------------------------------------------------------------------------- *
- * CVE detail body (the "reproduce" affordance in the /vr/cves detail panel)
- * -------------------------------------------------------------------------- */
-
-/** Rendered as the DataPage detail body for a selected CVE row: the row's key
- * fields plus a prominent "reproduce" control that opens NdayProjectForm
- * prefilled with this CVE. */
-export function CveReproduceDetail({
-  row,
-  onReproduce,
-}: {
-  row: Record<string, unknown>;
-  onReproduce: () => void;
-}): JSX.Element {
-  const val = (k: string): string => {
-    const v = row[k];
-    return v === null || v === undefined ? "" : String(v);
+/** CVE DataPage detail body with a direct reproduction action. */
+export function CveReproduceDetail({ row, onReproduce }: { row: Record<string, unknown>; onReproduce: () => void }): JSX.Element {
+  const cveId = String(row["cve_id"] ?? "CVE");
+  const detail = {
+    Title: row["title"],
+    Source: row["source"],
+    "CVSS score": row["cvss_score"],
+    "Published at": row["published_at"],
+    "CWE IDs": row["cwe_ids"],
+    "Affected components": row["affected_components"],
   };
-  const list = (k: string): string => {
-    const v = row[k];
-    return Array.isArray(v) ? v.map(String).join(", ") : "";
-  };
-  const fields: Array<[string, string]> = [
-    ["cve", val("cve_id")],
-    ["source", val("source")],
-    ["cvss", val("cvss_score")],
-    ["published", val("published_at")],
-    ["cwe", list("cwe_ids")],
-    ["components", list("affected_components")],
-    ["title", val("title")],
-  ];
   return (
-    <div className="flex flex-col gap-3">
-      <Button type="button" className="self-start" onClick={onReproduce}>
-        reproduce ▸ start n-day project
-      </Button>
-      <div className="grid grid-cols-[110px_1fr] gap-x-3 gap-y-1 text-[13px]">
-        {fields
-          .filter(([, v]) => v !== "")
-          .map(([k, v]) => (
-            <Fragment key={k}>
-              <span className="text-muted-foreground">{k}</span>
-              <span className="break-words text-foreground">{v}</span>
-            </Fragment>
-          ))}
-      </div>
-      {val("description") ? (
-        <div className="flex flex-col gap-1">
-          <span className="font-mono text-xs uppercase tracking-widest text-muted-foreground">description</span>
-          <p className="m-0 whitespace-pre-wrap break-words text-[13px] text-foreground">
-            {val("description")}
-          </p>
-        </div>
-      ) : null}
-    </div>
+    <Panel
+      title={cveId}
+      eyebrow="CVE reproduction"
+      actions={<button type="button" onClick={onReproduce} style={css("min-height:44px;padding:8px 14px;border:1px solid var(--accent);background:var(--accent);color:var(--text-on-accent);font-size:14px;cursor:pointer;")}>Start N-day project</button>}
+    >
+      <StructuredValue value={detail} />
+      {row["description"] ? <p style={css("max-width:80ch;margin:16px 0 0;font-size:16px;line-height:1.5;color:var(--text-primary);white-space:pre-wrap;overflow-wrap:anywhere;")}>{String(row["description"])}</p> : null}
+    </Panel>
   );
 }

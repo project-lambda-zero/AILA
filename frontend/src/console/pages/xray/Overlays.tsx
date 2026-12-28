@@ -60,7 +60,7 @@ export function CommandPalette({ commands, shell }: { commands: readonly PalCmd[
   }, []);
   const palQ = palQuery.trim().toLowerCase();
   const palFiltered = (palQ ? commands.filter((c) => c.label.toLowerCase().includes(palQ)) : commands).slice(0, 40);
-  const palIdx = palFiltered.length ? Math.min(palSel, palFiltered.length - 1) : 0;
+  const palIdx = palFiltered.length ? Math.min(Math.max(palSel, 0), palFiltered.length - 1) : 0;
   const closePalette = (): void => {
     setPalette(false);
     setPalQuery("");
@@ -100,6 +100,16 @@ export function CommandPalette({ commands, shell }: { commands: readonly PalCmd[
       e.stopPropagation();
       const command = palFiltered[palIdx];
       if (command) runPal(command);
+      return;
+    }
+    if ((e.key === "Home" || e.key === "End") && palFiltered.length > 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      const next = e.key === "Home" ? 0 : palFiltered.length - 1;
+      setPalSel(next);
+      if (e.target !== inputRef.current) {
+        commandRef.current?.querySelectorAll<HTMLElement>("[data-slot='command-item']")[next]?.focus({ preventScroll: true });
+      }
       return;
     }
     if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;

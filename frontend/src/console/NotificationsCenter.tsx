@@ -96,17 +96,17 @@ function classify(n: Notification): Kind {
 // Compact relative age ("3m" / "2h" / "5d"), with an absolute date past a
 // month and a raw-string fallback on an unparseable timestamp (never "NaN").
 function relAge(iso: string): string {
-  const t = Date.parse(iso);
-  if (Number.isNaN(t)) return iso;
-  const secs = Math.max(0, Math.round((Date.now() - t) / 1000));
-  if (secs < 60) return `${secs}s`;
-  const mins = Math.round(secs / 60);
-  if (mins < 60) return `${mins}m`;
-  const hrs = Math.round(mins / 60);
-  if (hrs < 24) return `${hrs}h`;
-  const days = Math.round(hrs / 24);
+  const time = Date.parse(iso);
+  if (Number.isNaN(time)) return iso;
+  const seconds = Math.max(0, Math.round((Date.now() - time) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.round(hours / 24);
   if (days < 30) return `${days}d`;
-  return new Date(t).toLocaleDateString();
+  return new Date(time).toLocaleDateString();
 }
 
 function NotificationRow({
@@ -122,6 +122,7 @@ function NotificationRow({
   return (
     <article
       aria-label={n.title}
+      data-notification-row={n.id}
       className={`flex border-b border-border/60 ${n.is_read ? "bg-transparent" : "bg-primary/5"}`}
     >
       <span aria-hidden="true" className={`w-[3px] shrink-0 ${kind.indicatorClassName}`} />
@@ -160,7 +161,26 @@ function NotificationRow({
           ) : null}
           <div className="ml-auto flex items-center gap-2">
             {!n.is_read ? (
-              <Button type="button" variant="outline" size="sm" onClick={() => onRead(n.id)}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={(event) => {
+                  const row = event.currentTarget.closest<HTMLElement>("[data-notification-row]");
+                  const sibling = row?.nextElementSibling ?? row?.previousElementSibling;
+                  const siblingId = sibling?.getAttribute("data-notification-row");
+                  onRead(n.id);
+                  window.requestAnimationFrame(() => {
+                    const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-notification-row]"));
+                    const nextRow = row?.isConnected
+                      ? row
+                      : rows.find((candidate) => candidate.getAttribute("data-notification-row") === siblingId);
+                    const target = nextRow?.querySelector<HTMLElement>("button")
+                      ?? document.querySelector<HTMLElement>("[aria-label='close notifications']");
+                    target?.focus();
+                  });
+                }}
+              >
                 mark read
               </Button>
             ) : null}
@@ -195,7 +215,6 @@ export default function NotificationsCenter() {
 
   const unread = useUnreadNotifications();
   const unreadCount = unread.data?.unread_count ?? 0;
-
   const list = useNotifications(tab === "unread" ? false : null, open);
   const markRead = useMarkNotificationRead();
   const markAll = useMarkAllNotificationsRead();
@@ -379,8 +398,17 @@ export default function NotificationsCenter() {
                       setDeleteError(null);
                       del.mutate(target.id, {
                         onSuccess: () => {
+                          const row = deleteInvokerRef.current?.closest<HTMLElement>("[data-notification-row]");
+                          const sibling = row?.nextElementSibling ?? row?.previousElementSibling;
+                          const siblingId = sibling?.getAttribute("data-notification-row");
                           setDeleteTarget(null);
                           setDeleteError(null);
+                          window.requestAnimationFrame(() => {
+                            const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-notification-row]"));
+                            const nextRow = rows.find((candidate) => candidate.getAttribute("data-notification-row") === siblingId);
+                            const target = nextRow?.querySelector<HTMLElement>("button") ?? closeRef.current;
+                            target?.focus();
+                          });
                         },
                         onError: () => {
                           setDeleteError(`Could not delete "${target.title}". The notification was not removed.`);

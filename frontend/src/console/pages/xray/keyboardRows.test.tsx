@@ -86,7 +86,7 @@ describe("X-Ray keyboard-operable record rows", () => {
       />,
     );
 
-    const row = screen.getByRole("button", { name: /req #7/ });
+    const row = screen.getByRole("button", { name: "Open request 7: activate phase, Open" });
     expectNativeFocusTarget(row);
     expect(row.querySelector("button, input, select")).toBeNull();
     expect(screen.getByLabelText("approver branch")).toBeTruthy();

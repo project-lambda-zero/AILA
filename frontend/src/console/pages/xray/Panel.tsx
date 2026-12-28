@@ -19,6 +19,7 @@ export function Panel({
   children,
   focused,
   style,
+  className,
 }: {
   title: string;
   tag?: string;
@@ -29,6 +30,7 @@ export function Panel({
   children: ReactNode;
   focused?: boolean;
   style?: CSSProperties;
+  className?: string;
 }): JSX.Element {
   return (
     <Card
@@ -37,6 +39,7 @@ export function Panel({
       data-state={focused ? "focused" : "idle"}
       className={cn(
         "xray-panel relative min-h-0 gap-0 rounded-md border border-border bg-card/85 py-0 font-mono shadow-none ring-1 ring-border/40",
+        className,
         focused && "border-primary shadow-[0_0_24px_color-mix(in_srgb,var(--primary)_14%,transparent)] ring-primary/30",
       )}
       style={style}
