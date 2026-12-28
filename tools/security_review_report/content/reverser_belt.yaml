@@ -1,0 +1,392 @@
+schema_version: 1
+project: reverser-belt-mcp
+document_id: LZ-SR-REVERSER-BELT-2026-01
+report_version: '1.0'
+review_date: '2026-12-27'
+classification: 'Internal -- Security Architecture'
+solution:
+  tagline: Binary-analysis automation for AILA through a locally launched MCP service.
+  overview: >-
+    reverser-belt-mcp gives AILA structured access to additional binary analytics,
+    emulation, taint and symbolic checks, proofs, binary diffing, patching, and
+    YARA-related operations. It is intended for security researchers, reverse
+    engineers, malware analysts, and security architects who need these operations
+    within an AILA investigation. AILA's reviewed default uses stdio rather than a
+    network listener. The project also contains an optional HTTP interface and a
+    Kuna artifact installer with archive and integrity controls.
+  users: >-
+    Security researchers, reverse engineers, malware analysts, and security
+    architects operating AILA in a controlled analysis environment.
+  components:
+    - name: MCP analysis interface
+      description: >-
+        Exposes binary analytics, emulation, taint and symbolic checks, proofs,
+        diffing, patching, and YARA-related operations to an authorized AILA
+        module.
+    - name: Default stdio transport
+      description: >-
+        Runs as a local child process in the reviewed AILA configuration, avoiding
+        the optional HTTP network surface by default.
+    - name: Optional HTTP application
+      description: >-
+        Provides upload and tool endpoints for non-stdio deployments. The
+        inspected local application has no application-layer authentication
+        dependency and no route-level upload byte cap.
+    - name: Binary-analysis providers and tools
+      description: >-
+        Supply the underlying analysis operations. Their presence does not by
+        itself establish safe isolation for hostile binaries or correct results
+        for every input.
+    - name: Kuna artifact installer
+      description: >-
+        Checks archive extraction for path escapes and supports hash-verified
+        artifacts. The inspected SHA-256 release map is empty, so managed
+        downloads fail closed until a hash is recorded or a verified artifact is
+        supplied.
+assessment:
+  title: reverser-belt-mcp Security Assessment
+  period: >-
+    Evidence available through 2026-12-27, including local source at dev HEAD
+    90f038e9fd383169da7a679763195bd7490e6682 dated 2026-10-31 and public main and
+    dev revision 5372b6bbe4e8d8febe82777335d71c3dcb9430af dated 2026-08-28.
+  objective: >-
+    Assess the evidenced transport, artifact-integrity, reproducibility, and
+    assurance controls for reverser-belt-mcp as integrated with AILA, and identify
+    the work required before stronger security claims can be supported.
+  conclusion: >-
+    The default stdio integration and Kuna archive and hash controls provide useful
+    boundaries, but assurance is limited by a non-reproducible local artifact,
+    narrow public CI, and missing HTTP authentication and upload bounds. No dated
+    security advisory or clearly security-specific remediation was identified;
+    general reliability commits are not classified as vulnerability fixes. No
+    current passing test run, dependency vulnerability audit, independent
+    assessment, or live binary-analysis acceptance was available. These evidence
+    gaps do not establish that vulnerabilities are present or absent.
+  status: Verification required
+scope:
+  included:
+    - >-
+      Local inspection of reverser-belt-mcp 0.1.0 source, test definitions,
+      transport boundaries, and Kuna installation controls.
+    - >-
+      Inspection of AILA's default stdio integration and its lack of a
+      reverser-belt version or commit pin.
+    - >-
+      Comparison of the local dev HEAD and working-tree state with public main and
+      dev revision 5372b6bbe4e8d8febe82777335d71c3dcb9430af.
+    - >-
+      Review of project-owned public CI metadata for the 2026-08-28 public
+      revision and the project's stated localhost or trusted-network deployment
+      boundary.
+    - >-
+      Review of controls for archive path escapes, hash-verified artifacts, and
+      fail-closed behavior when the Kuna release hash map is empty.
+  excluded:
+    - Dynamic execution of binary-analysis, emulation, taint, symbolic, proof, diffing, patching, or YARA operations.
+    - Live MCP acceptance through AILA, live HTTP acceptance, and adversarial testing with hostile binaries.
+    - Execution of the project's pytest suite or a dependency vulnerability audit.
+    - Independent penetration testing or another independent security assessment.
+    - Separate assessments of Kuna, LIEF, Ghidra, angr, or other analysis providers and dependencies.
+    - Security review of an unseen runtime deployment or its database-backed MCP catalog.
+  methods:
+    - >-
+      Source inspection of local transport, installer, manifest, and test code,
+      without treating test definitions as passing results.
+    - >-
+      Source-controlled configuration inspection to establish the AILA transport
+      default and the absence of an exact reverser-belt artifact pin.
+    - >-
+      Project-owned external evidence review of public revisions, security policy,
+      and two successful public CI runs limited to Ruff and compileall.
+    - >-
+      Evidence separation between the dirty, ahead local tree and the public
+      revision covered by project-owned CI.
+  limitations:
+    - >-
+      The local dev HEAD is one commit ahead of origin/dev, and extensive modified
+      and untracked source and test files prevent the working tree from being
+      represented by HEAD alone or by public CI.
+    - >-
+      Public CI establishes only successful Ruff and compileall steps for the
+      reviewed public revision. It does not establish pytest results or dependency
+      vulnerability status.
+    - >-
+      No current test pass, dependency vulnerability audit, independent security
+      assessment, or live binary-analysis acceptance was established.
+    - >-
+      No dated security advisory or clearly security-specific fix was identified.
+      Reliability changes were not relabeled as security remediations.
+    - >-
+      The source-controlled inventory contains no snapshot of an unseen runtime
+      database-backed MCP catalog, which could contain additional
+      operator-approved instances.
+findings:
+  - id: RB-01
+    title: AILA does not identify a reproducible reverser-belt artifact
+    category: Supply-chain integrity and change control
+    status: Open
+    discovered: Not established
+    fixed: null
+    component: AILA integration and reverser-belt-mcp packaging
+    problem: >-
+      AILA has no reverser-belt version or commit pin. The inspected local package
+      is 0.1.0, with direct dependencies expressed as lower bounds rather than
+      exact pins. Local dev HEAD
+      90f038e9fd383169da7a679763195bd7490e6682 is one commit ahead of origin/dev,
+      and the working tree contains extensive modified and untracked source and
+      test files. Public main and dev instead resolve to
+      5372b6bbe4e8d8febe82777335d71c3dcb9430af. The artifact used by a local AILA
+      launch therefore cannot be reproduced from AILA configuration or the public
+      CI evidence.
+    resolution: >-
+      Select and record an exact reviewed commit or release in AILA, build from a
+      clean checkout, and lock and hash the resolved runtime dependencies. Remove
+      ambiguity between local working-tree changes and the reviewed public source.
+      Preserve the default stdio boundary while this supply-chain work is
+      completed.
+    verification: >-
+      Retain the inspected local baseline in the verification record: dev HEAD
+      90f038e9fd383169da7a679763195bd7490e6682 dated 2026-10-31, one commit ahead
+      of origin/dev, with extensive modified and untracked source and test files.
+      This is local dirty-tree source evidence; neither public reference identifies
+      or substantiates those uncommitted changes. Then create a fresh checkout at
+      the selected revision, confirm that the source tree and dependency lock match
+      the recorded hashes, and demonstrate that AILA launches that exact artifact.
+      Record the revision and artifact identity with the test and acceptance
+      results. Do not use a dirty working tree as the verification baseline.
+    residual: >-
+      Until a clean artifact is pinned, this report describes the inspected local
+      state and public revision separately and cannot establish which source is
+      deployed in any particular AILA process. The public references identify only
+      the canonical project and the public comparison revision.
+    references:
+      - https://github.com/project-lambda-zero/reverser-belt-mcp
+      - https://github.com/project-lambda-zero/reverser-belt-mcp/commit/5372b6bbe4e8d8febe82777335d71c3dcb9430af
+  - id: RB-02
+    title: Public CI does not exercise the test suite or dependency vulnerabilities
+    category: Security assurance
+    status: Verification required
+    discovered: Not established
+    fixed: null
+    component: Project-owned CI
+    problem: >-
+      Two public CI runs succeeded for the 2026-08-28 public revision, but the
+      workflow runs only Ruff and compileall. It does not run pytest or a
+      dependency vulnerability audit. The source contains tests for lifecycle,
+      worker status, Kuna integration, LIEF, detection, cache generation, proofs,
+      call edges, and related behavior, but their presence and a lint-and-compile
+      pass do not establish their results.
+    resolution: >-
+      Extend project-owned CI to run the full relevant pytest suite and dependency
+      vulnerability audit against the exact pinned source and resolved
+      dependencies. Publish results for each release candidate and investigate
+      failures rather than treating lint and compilation as security acceptance.
+    verification: >-
+      Inspect completed CI records for the selected commit and confirm that the
+      test and audit steps actually ran, with failures and skipped jobs disclosed.
+      Attach the resolved dependency inventory to the audit result and rerun the
+      checks whenever source or dependencies change.
+    residual: >-
+      Passing tests and an audit with no known matches would improve assurance but
+      would not prove that the analysis providers or dependencies are free of
+      vulnerabilities.
+    references:
+      - https://github.com/project-lambda-zero/reverser-belt-mcp/commit/5372b6bbe4e8d8febe82777335d71c3dcb9430af
+  - id: RB-03
+    title: Optional HTTP deployment lacks application authentication and upload bounds
+    category: Network exposure and resource governance
+    status: Open
+    discovered: Not established
+    fixed: null
+    component: Optional HTTP application
+    problem: >-
+      The inspected local HTTP factory exposes upload and tool endpoints without
+      an application-layer authentication dependency, and its upload loop has no
+      route-level byte cap. The project security policy restricts intended
+      deployment to localhost or a trusted network and treats exposure to
+      untrusted input as exposure of a binary-analysis automation surface. AILA's
+      default stdio transport avoids this network surface; this finding applies
+      when HTTP is enabled.
+    resolution: >-
+      Keep stdio as the default. Before enabling HTTP, add explicit authentication
+      and authorization, route-level request and upload byte limits, bounded
+      analysis resources, and host isolation appropriate for hostile binaries.
+      Restrict the listener to localhost or a deliberately controlled trusted
+      network, and document that network location alone is not an authentication
+      control.
+    verification: >-
+      Correlate the local behavior with src/reverser_belt_mcp/http_api.py in the
+      recorded dirty tree; this relative inspection locator does not assert that
+      the public revision contains the same uncommitted code. On the exact
+      candidate revision, verify listener exposure and route dependencies, then
+      perform authorized tests showing that anonymous and unauthorized calls are
+      rejected and oversized uploads are terminated at the configured limit.
+      Exercise resource limits and confirm that the stdio default opens no HTTP
+      listener.
+    residual: >-
+      HTTP authentication and byte limits would not by themselves establish
+      provider isolation or safe handling of every hostile binary. Those risks
+      require separate isolation and acceptance controls.
+    references: []
+  - id: RB-04
+    title: Managed Kuna downloads require an explicit verified-artifact decision
+    category: Artifact integrity and availability
+    status: Open
+    discovered: Not established
+    fixed: null
+    component: Kuna artifact installer
+    problem: >-
+      Archive extraction includes path-escape checks and the installer supports
+      hash-verified artifacts. However, the inspected local SHA-256 release map is
+      empty, so managed downloads fail closed until a hash is recorded. This is
+      the safer failure behavior, but it leaves managed download availability and
+      provenance unresolved; it is not evidence of an exploited vulnerability.
+    resolution: >-
+      Populate the release map only with SHA-256 values obtained through a trusted
+      release process, or require a verified local or mirrored artifact or an
+      explicitly configured KUNA_BIN. Preserve archive path-escape checks and
+      reject missing or mismatched hashes.
+    verification: >-
+      Correlate the archive checks and empty release map with
+      src/reverser_belt_mcp/_kuna_release.py in the recorded dirty tree; this
+      relative inspection locator is local source evidence, not a claim about the
+      public revision. On the pinned candidate, test rejection of an unrecorded
+      release and a hash mismatch, acceptance of a correctly verified artifact,
+      and rejection of an archive containing path escapes. Confirm that the
+      selected Kuna artifact is the one used by the analysis service.
+    residual: >-
+      A matching hash establishes artifact identity, not the safety or correctness
+      of the provider. Provenance and provider behavior still need review.
+    references: []
+  - id: RB-05
+    title: Current test, dependency, independent, and live assurance is not established
+    category: Verification and acceptance
+    status: Verification required
+    discovered: Not established
+    fixed: null
+    component: Complete reverser-belt-mcp integration
+    problem: >-
+      No current passing test run, dependency vulnerability audit, independent
+      security assessment, or live binary-analysis acceptance was available. The
+      two successful public CI runs cover Ruff and compileall only. Consequently,
+      the reviewed controls and existing test definitions do not establish current
+      runtime behavior or safe operation on representative hostile inputs.
+    resolution: >-
+      Test the clean pinned artifact, audit its exact dependencies, obtain
+      independent review proportionate to its exposure, and perform controlled
+      live acceptance through AILA. Cover the operations in use, including binary
+      analytics, emulation, taint and symbolic checks, proofs, diffing, patching,
+      and YARA-related operations, together with malformed inputs and resource
+      exhaustion cases.
+    verification: >-
+      Retain dated results tied to the selected commit and dependency inventory.
+      Exercise the AILA stdio path end to end and, only if deployed, the hardened
+      HTTP path. Record successful cases, expected rejections, resource limits,
+      and unresolved provider-specific failures without converting absent results
+      into pass claims.
+    residual: >-
+      Even complete current results would apply only to the tested artifact,
+      dependencies, inputs, and deployment. Changes and newly disclosed dependency
+      issues require repeat review.
+    references: []
+cadence:
+  current: >-
+    No project-specific security review cadence was established by the inspected
+    evidence.
+  next_review: >-
+    Before the next AILA integration or transport change, and after the open
+    artifact, CI, HTTP, and acceptance items are addressed.
+  recommendations:
+    - Pin a clean reviewed reverser-belt commit or release and its resolved dependencies in AILA.
+    - Run the full test suite and dependency vulnerability audit for every release candidate.
+    - Retain stdio as the default; require explicit network, authentication, authorization, upload, and resource controls before HTTP use.
+    - Maintain verified Kuna release hashes and test both integrity and archive path-escape rejection.
+    - Repeat controlled live binary-analysis acceptance after provider, dependency, or transport changes.
+    - Monitor the canonical project for explicitly identified security advisories and fixes without inferring them from reliability commits.
+evidence:
+  - label: Public canonical repository, security policy, and CI metadata; not evidence of local uncommitted source
+    date: '2026-12-27'
+    url: https://github.com/project-lambda-zero/reverser-belt-mcp
+  - label: Public main and dev comparison revision only; not the inspected local dev HEAD or dirty working tree
+    date: '2026-08-28'
+    url: https://github.com/project-lambda-zero/reverser-belt-mcp/commit/5372b6bbe4e8d8febe82777335d71c3dcb9430af
+glossary:
+  - term: AI
+    definition: Artificial intelligence, the field from which AILA takes its name; no AI behavior is assessed by this report.
+  - term: AILA
+    definition: AI Lab Assistant, the platform integrating the reviewed MCP service.
+  - term: MCP
+    definition: Model Context Protocol, the interface used to expose tools and structured operations.
+  - term: Binary analysis
+    definition: Inspection and transformation of compiled program artifacts without requiring ordinary application execution.
+  - term: Emulation
+    definition: Modelled execution of instructions in a controlled analysis engine rather than direct native execution.
+  - term: Taint analysis
+    definition: Tracking how selected data influences other values and operations in a program.
+  - term: Symbolic execution
+    definition: Analysis of program behavior using symbolic inputs and constraints instead of only concrete values.
+  - term: Proof check
+    definition: An automated attempt to establish a stated property within the limits of the analysis model.
+  - term: Binary diffing
+    definition: Comparison of binary artifacts to identify structural or behavioral changes.
+  - term: Patching
+    definition: Deliberate modification of bytes or instructions in a binary artifact.
+  - term: YARA
+    definition: A pattern-matching system commonly used to classify and identify binary or file content.
+  - term: stdio
+    definition: Standard input and output streams used here for local MCP process communication without a network listener.
+  - term: HTTP
+    definition: Hypertext Transfer Protocol, the optional network transport for the upload and tool application.
+  - term: Localhost
+    definition: The local host's loopback network interface, not a remote network interface.
+  - term: Trusted network
+    definition: A deliberately controlled network boundary; membership alone does not authenticate a caller.
+  - term: Authentication
+    definition: Verification of a caller's identity.
+  - term: Authorization
+    definition: Enforcement of what an authenticated caller is permitted to do.
+  - term: Route-level byte cap
+    definition: A limit enforced by an HTTP endpoint on the number of request or upload bytes it accepts.
+  - term: Kuna
+    definition: A binary-analysis provider whose artifact installation is managed by project code.
+  - term: KUNA_BIN
+    definition: Configuration that selects an operator-supplied Kuna executable instead of a managed download.
+  - term: Archive path escape
+    definition: An archive entry that attempts to extract outside its intended destination, for example through parent-directory traversal.
+  - term: SHA-256
+    definition: A cryptographic hash used here to verify that an artifact matches expected bytes.
+  - term: Fail closed
+    definition: Refuse an operation when a required security decision or value is unavailable.
+  - term: Commit pin
+    definition: An exact source revision selected for repeatable review and deployment.
+  - term: Reproducible artifact
+    definition: A deployable item whose source, dependencies, and identity can be reconstructed and checked.
+  - term: HEAD
+    definition: The currently selected commit of a Git branch, excluding later uncommitted working-tree changes.
+  - term: Git
+    definition: The source-control system used to identify branches, commits, and working-tree changes.
+  - term: CI
+    definition: Continuous integration, the project-owned automation that runs checks on source revisions.
+  - term: Ruff
+    definition: A Python linting and formatting tool; its checks are not a security test suite.
+  - term: compileall
+    definition: A Python bytecode-compilation check that can detect syntax failures but does not execute the test suite.
+  - term: pytest
+    definition: The Python test framework used by the project's test suite.
+  - term: Dependency vulnerability audit
+    definition: Comparison of resolved dependencies against known vulnerability information for the exact audited inventory.
+  - term: LIEF
+    definition: A library for parsing and modifying executable formats, referenced by project tests and dependencies.
+  - term: Independent security assessment
+    definition: Review performed by a party separate from the project's own implementation and CI.
+  - term: Live acceptance
+    definition: Controlled execution of the integrated service against representative operations and expected failure cases.
+  - term: angr
+    definition: A binary-analysis framework associated with symbolic and related analysis capabilities; it was not separately assessed.
+  - term: Ghidra
+    definition: A reverse-engineering suite used by analysis providers; it was not separately assessed.
+references:
+  - label: Canonical reverser-belt-mcp repository
+    url: https://github.com/project-lambda-zero/reverser-belt-mcp
+  - label: Public main and dev revision 5372b6bbe4e8d8febe82777335d71c3dcb9430af
+    url: https://github.com/project-lambda-zero/reverser-belt-mcp/commit/5372b6bbe4e8d8febe82777335d71c3dcb9430af

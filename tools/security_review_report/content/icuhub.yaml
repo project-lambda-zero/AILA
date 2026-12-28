@@ -1,0 +1,444 @@
+schema_version: 1
+project: ICUHUB
+document_id: LZ-SR-ICUHUB-2026-01
+report_version: '1.0'
+review_date: '2026-12-27'
+classification: 'Internal -- Security Architecture'
+solution:
+  tagline: Identity-bound, grant-scoped access to security-service connectors through MCP.
+  overview: >-
+    ICUHUB is a standalone service for teams that need controlled access to external
+    security and engineering connectors. It connects a real user and effective team to
+    owned connections, encrypted credentials, consent grants, policy decisions, approvals,
+    idempotent actions, and chained audit records. Its MCP surface exposes only the
+    operations authorized by a grant, while signed evidence export supports review. AILA
+    consumes this service through its own identity, token, credential-submission, and
+    gateway controls; those consumer controls are assessed separately from the ICUHUB
+    server evidence.
+  users: >-
+    Security architects, security operators, and engineering teams that delegate
+    connector access to users or agents while retaining ownership, approval, and audit
+    boundaries.
+  components:
+    - name: Identity, connections, and credentials
+      description: >-
+        The documented server boundary includes owner-bound PostgreSQL row-level security,
+        immutable connection ownership, credential encryption bound to the connection and
+        field, and exact-origin CORS. Connections and reusable credentials therefore remain
+        tied to their owners and intended targets rather than becoming shared-team secrets.
+    - name: Policy, approvals, audit, and evidence
+      description: >-
+        Operations are classified as read, write, or destructive. Policy and approval
+        controls govern permitted actions, action idempotency limits repeated effects, an
+        audit chain records activity, and signed evidence export supports downstream review.
+    - name: Connectors and grant-scoped MCP access
+      description: >-
+        Vendor connectors are reached through consent grants bound to active,
+        owner-matched connections. Grant-scoped MCP access constrains the operations and
+        connections available to a client instead of providing a global connector session.
+    - name: AILA identity and credential consumer controls
+      description: >-
+        AILA source, documentation, and offline or mocked tests establish exact real-user,
+        effective-team, grant, and grant-generation binding. Linking uses OAuth state,
+        nonce, PKCE S256, exact callback allowlisting, and an encrypted ten-minute link
+        transaction. API and MCP bearer tokens are fresh, single-use, and limited to 300
+        seconds. AILA does not use a shared-team connection, global bearer, service-account
+        vendor credential, or API-key personal-grant fallback. Vendor credentials are
+        submitted directly by the browser; AILA stores grants and nonsecret metadata, not
+        vendor secret values.
+    - name: AILA MCP gateway consumer controls
+      description: >-
+        The AILA gateway removes or rejects credential-management operations and
+        secret-shaped agent arguments. It also provides live schema pinning, bounded and
+        redacted results, operation idempotency, and distinct pending, pending_approval,
+        and outcome_unknown states. These are AILA-side controls, not evidence that the
+        ICUHUB server or a live identity provider or vendor accepted the flow.
+assessment:
+  title: ICUHUB Security Assessment
+  period: >-
+    Source-controlled AILA integration and project-owned ICUHUB evidence reviewed through
+    2026-12-25; assessment dated 2026-12-27.
+  objective: >-
+    Assess the documented and source-evidenced security boundary at the configured ICUHUB
+    revision, distinguish AILA consumer controls from server controls, record dated
+    remediations, and identify verification still required before deployment approval.
+  conclusion: >-
+    ICUHUB 0.0.7 documents meaningful ownership, credential-binding, grant-activation, and
+    credential-copy remediations, and AILA adds explicit consumer-side binding and gateway
+    controls. Deployment assurance is nevertheless incomplete: the configured revision and
+    the newer upstream evidence both have failed CI Tests steps and skipped license checks,
+    the configured pin predates behavior described by current AILA onboarding, and live
+    vendor, cluster, and container acceptance remains unexecuted. The newer upstream
+    revision is comparison evidence only, not an established deployed fix. Dependency
+    vulnerability status and independent security assurance are not established.
+  status: Verification required
+scope:
+  included:
+    - AILA source, configuration, documentation, and test definitions for its ICUHUB consumer integration.
+    - ICUHUB project-owned source, manifest, changelog, and security-boundary documentation at configured revision d4cf72c87e6894435a135b06c7bed22c2940d0f8, dated 2026-12-21.
+    - Project-owned GitHub Actions metadata for the configured revision and newer upstream revision 45c54850834f64c43b695affdb4c9837b3cf3103, dated 2026-12-25.
+    - Comparison of current AILA onboarding documentation with newer upstream behavior; the newer revision is not treated as configured or deployed.
+    - Identity, connection ownership, credentials, grants, policy, approvals, audit, evidence export, connectors, and grant-scoped MCP access.
+  excluded:
+    - Live identity-provider, vendor, cluster, container, or combined-stack acceptance testing.
+    - Independent penetration testing, independent security assessment, and live exploit validation.
+    - A dependency vulnerability audit or a conclusion that exact dependency pins are vulnerability-free.
+    - Direct local execution of the ICUHUB server test suite; no local ICUHUB server checkout was referenced.
+    - Certification of every individual vendor connector or disabled native Invicti Standard XML handling.
+  methods:
+    - Inspected AILA integration source, configuration, documentation, and test definitions without treating mocked or offline tests as live server acceptance.
+    - Inspected project-owned ICUHUB source, exact direct runtime dependency pins, changelog entries, CI declarations, and public CI run outcomes.
+    - Compared the Compose-configured revision with newer upstream source changes and current AILA onboarding documentation.
+    - Separated locally verifiable AILA consumer controls from ICUHUB server evidence and unavailable independent assurance.
+  limitations:
+    - Public CI metadata does not identify the failing test names or establish a cause for either failed Tests step.
+    - License checks were skipped in both evidenced CI runs and therefore provide no completed license-check result.
+    - No dependency vulnerability audit report or independent security assessment was found.
+    - No live vendor, cluster, container, identity-provider, or combined-stack acceptance result was available.
+    - The source-controlled inventory does not include an unseen runtime database catalog snapshot; additional operator-approved runtime instances cannot be ruled out.
+    - Project documentation, source controls, exact pins, and mocked consumer tests do not prove secure deployment configuration or absence of vulnerabilities.
+findings:
+  - id: ICUHUB-001
+    title: Release 0.0.5 atomically established personal connection ownership and reduced database privileges
+    category: Remediation
+    status: Resolved
+    discovered: Not established
+    fixed: '2026-12-16'
+    component: Connection ownership and database authorization
+    problem: >-
+      Personal connection ownership required an atomic ownership transition, and the
+      runtime database role required reduced privileges to support the ownership boundary.
+    resolution: >-
+      The 0.0.5 changelog entry records atomic personal connection ownership and reduced
+      runtime database privileges.
+    verification: >-
+      Verified as a project-owned changelog and source-remediation record at the configured
+      revision. No independent reproduction or live database-policy test was performed.
+    residual: >-
+      This records the source mechanism, not a passing release acceptance result. The
+      configured revision still has a failed CI Tests step, and deployed database privileges
+      were not independently inspected.
+    references:
+      - https://github.com/project-lambda-zero/icuhub/commit/d4cf72c87e6894435a135b06c7bed22c2940d0f8
+  - id: ICUHUB-002
+    title: Release 0.0.6 bound consent grants and made activation durable during code exchange
+    category: Remediation
+    status: Resolved
+    discovered: Not established
+    fixed: '2026-12-17'
+    component: Consent grants and connection activation
+    problem: >-
+      Consent grants needed to remain bound to the intended active, owner-matched
+      connection, and activation needed to survive the authorization-code exchange as a
+      durable state transition.
+    resolution: >-
+      The 0.0.6 changelog entry records consent grants bound to active owner-matched
+      connections and durable grant activation during code exchange.
+    verification: >-
+      Verified as a project-owned changelog and source-remediation record at the configured
+      revision. AILA consumer tests separately establish its grant and grant-generation
+      binding contract, but no live identity-provider exchange was observed.
+    residual: >-
+      Live activation, owner matching, and identity-provider behavior remain subject to
+      end-to-end acceptance, and the configured revision is not CI-green.
+    references:
+      - https://github.com/project-lambda-zero/icuhub/commit/d4cf72c87e6894435a135b06c7bed22c2940d0f8
+  - id: ICUHUB-003
+    title: Release 0.0.7 made reusable credential copying atomic under a new encryption binding
+    category: Remediation
+    status: Resolved
+    discovered: Not established
+    fixed: '2026-12-17'
+    component: Reusable credentials
+    problem: >-
+      Copying a reusable credential to another target needed to avoid partially updated
+      copies and preserve cryptographic binding to the new connection and field.
+    resolution: >-
+      The 0.0.7 changelog entry records atomic re-encryption of copied reusable credentials
+      under a new target binding, with row locking.
+    verification: >-
+      Verified as a project-owned changelog and source-remediation record at the configured
+      revision. No independent cryptographic review, concurrency test, or live credential
+      copy was performed.
+    residual: >-
+      The source mechanism does not establish live vendor acceptance or absence of
+      credential-handling defects; configured-revision Tests failed in the evidenced CI run.
+    references:
+      - https://github.com/project-lambda-zero/icuhub/commit/d4cf72c87e6894435a135b06c7bed22c2940d0f8
+  - id: ICUHUB-004
+    title: Configured revision has a failed Tests step and a skipped license check
+    category: Project-owned CI
+    status: Open
+    discovered: '2026-12-21'
+    fixed: null
+    component: Configured revision d4cf72c87e6894435a135b06c7bed22c2940d0f8
+    problem: >-
+      GitHub Actions run 50702144088 completed with install, Ruff, and compile successful,
+      Tests failed, and the license check skipped. Public metadata does not identify the
+      failing test names or a cause.
+    resolution: >-
+      Diagnose the failure from project-owned test evidence, correct the code or test defect
+      as appropriate, and require a complete passing CI run on the exact selected revision,
+      including an executed license check, before treating that revision as CI-validated.
+    verification: >-
+      The public run metadata establishes step outcomes only. No local test execution or
+      failure-cause analysis was performed.
+    residual: >-
+      The configured Compose pin cannot be represented as having a passing test or license
+      check, and successful install, lint, and compile steps do not close this gap.
+    references:
+      - https://github.com/project-lambda-zero/icuhub/actions/runs/50702144088
+      - https://github.com/project-lambda-zero/icuhub/commit/d4cf72c87e6894435a135b06c7bed22c2940d0f8
+  - id: ICUHUB-005
+    title: Newer upstream evidence also has a failed Tests step and a skipped license check
+    category: Project-owned CI
+    status: Open
+    discovered: '2026-12-25'
+    fixed: null
+    component: Upstream revision 45c54850834f64c43b695affdb4c9837b3cf3103
+    problem: >-
+      GitHub Actions run 51788283633 for the newer upstream revision also completed with
+      Tests failed and the license check skipped. Public metadata does not identify the
+      failing test names or a cause.
+    resolution: >-
+      Obtain a complete passing run on any newer candidate before selecting it, execute the
+      license check, and repeat integration and live acceptance against that exact revision.
+      Do not substitute the newer commit for the configured pin without a deliberate update.
+    verification: >-
+      Public run and commit metadata establish the newer source and CI outcomes. This newer
+      revision is evidence for comparison, not proof of a deployed remediation.
+    residual: >-
+      Moving to newer upstream source would not, by itself, provide a passing test result,
+      a completed license check, or deployment assurance.
+    references:
+      - https://github.com/project-lambda-zero/icuhub/actions/runs/51788283633
+      - https://github.com/project-lambda-zero/icuhub/commit/45c54850834f64c43b695affdb4c9837b3cf3103
+  - id: ICUHUB-006
+    title: Configured pin predates documented empty-full-grant and self-hosted base-URL behavior
+    category: Configuration and documentation consistency
+    status: Verification required
+    discovered: '2026-12-25'
+    fixed: null
+    component: First-connection grants and self-hosted GitHub/GitLab connectors
+    problem: >-
+      Current AILA onboarding documents an empty-selection first-connection flow for full
+      authorization. The newer upstream revision removes rejection of an empty
+      full-authorization selection and adds migration 0017_empty_full_grants, but configured
+      revision d4cf72c87e6894435a135b06c7bed22c2940d0f8 predates that change. The same newer
+      revision requires explicit self-hosted GitHub/GitLab base URLs instead of inheriting
+      cloud defaults; that correction is also outside the configured pin.
+    resolution: >-
+      Reconcile the Compose pin, AILA onboarding, migration state, and connector
+      configuration. Either select and fully verify a revision containing the required
+      behavior and update the deployment deliberately, or correct the documentation and
+      configuration to match the retained pin. Verify empty full grants, migration
+      0017_empty_full_grants where applicable, and explicit self-hosted base URLs in an
+      integrated environment.
+    verification: >-
+      Established by configured-versus-upstream source comparison and AILA documentation
+      inspection. The newer upstream commit is not evidence that the configured deployment
+      contains either change.
+    residual: >-
+      The documented first-connection flow and self-hosted connector behavior cannot be
+      assumed to work with the supplied Compose pin until this mismatch is resolved and
+      tested.
+    references:
+      - https://github.com/project-lambda-zero/icuhub/commit/d4cf72c87e6894435a135b06c7bed22c2940d0f8
+      - https://github.com/project-lambda-zero/icuhub/commit/45c54850834f64c43b695affdb4c9837b3cf3103
+  - id: ICUHUB-007
+    title: Live vendor, cluster, and container acceptance is pending and native Invicti XML is disabled
+    category: Live assurance
+    status: Verification required
+    discovered: Not established
+    fixed: null
+    component: Vendor connectors, cluster deployment, containers, and Invicti Standard XML
+    problem: >-
+      The upstream README states that the MVP offline implementation is not fully closed.
+      It records unexecuted live vendor and cluster acceptance, unexecuted container
+      construction, and disabled native Invicti Standard XML handling.
+    resolution: >-
+      Build the intended container and execute documented live acceptance against each
+      approved identity provider, vendor connector, and cluster configuration, including
+      authorization denials and audit verification. For Invicti Standard XML, either
+      implement, enable, and test the native path with hostile-input and size-bound cases,
+      or retain it as explicitly disabled and unsupported.
+    verification: >-
+      The pending and disabled states come from project-owned README evidence. No live
+      acceptance, container build, or native XML execution was performed for this assessment.
+    residual: >-
+      Offline and mocked behavior cannot establish production interoperability, connector
+      authorization, deployment isolation, or safe native Invicti XML processing.
+    references:
+      - https://github.com/project-lambda-zero/icuhub
+      - https://github.com/project-lambda-zero/icuhub/commit/d4cf72c87e6894435a135b06c7bed22c2940d0f8
+  - id: ICUHUB-008
+    title: Combined AILA and ICUHUB stack is not live-certified
+    category: Consumer integration assurance
+    status: Verification required
+    discovered: Not established
+    fixed: null
+    component: AILA consumer integration and frontend container
+    problem: >-
+      AILA's overlay explicitly states that the combined stack is not live-certified. Its
+      documented frontend also inherits an unsupported Node.js 20 container mismatch. AILA's
+      mocked and offline consumer tests do not resolve either limitation.
+    resolution: >-
+      Rebuild the frontend on a supported Node.js runtime and execute integrated acceptance
+      for linking, grant activation, token use, approvals, denials, audit, and connector
+      outcomes against the exact configured ICUHUB service. Record any remaining unsupported
+      runtime or connector paths explicitly.
+    verification: >-
+      Established from AILA overlay documentation and consumer test scope. No live combined
+      stack or frontend container acceptance was observed.
+    residual: >-
+      Consumer-side controls remain valuable defense in depth but are not evidence of a
+      certified combined deployment or a supported frontend runtime.
+    references:
+      - https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/docs/TECHNICAL_PRODUCT_DESIGN.md
+      - https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/docs/DEPLOYMENT.md
+  - id: ICUHUB-009
+    title: Dependency vulnerability and independent assurance are not established
+    category: Dependency and independent assurance
+    status: Verification required
+    discovered: Not established
+    fixed: null
+    component: Runtime dependencies, container, and overall security boundary
+    problem: >-
+      No dependency vulnerability audit report or independent security assessment was
+      found. ICUHUB 0.0.7 exactly pins direct runtime dependencies, including
+      cryptography==50.0.2, authlib==1.9.5, fastapi==0.162.2, and mcp==2.3.0, but exact pins
+      and a declared or skipped license check do not establish vulnerability-free status.
+    resolution: >-
+      Run and retain recurring vulnerability analysis for the resolved direct and transitive
+      Python dependencies and the built container, remediate or explicitly risk-accept
+      findings, and obtain an independent assessment of identity, grants, credential
+      handling, connector authorization, audit integrity, and deployment boundaries before
+      production reliance.
+    verification: >-
+      The evidence review found exact dependency pins and CI license-check declarations but
+      no vulnerability-audit report or independent assessment. This is an assurance gap, not
+      a claim that a specific vulnerability exists.
+    residual: >-
+      Known-vulnerability exposure, transitive dependency risk, container risk, and
+      independent validation of the security design remain unknown until the required work
+      is completed.
+    references:
+      - https://github.com/project-lambda-zero/icuhub/commit/d4cf72c87e6894435a135b06c7bed22c2940d0f8
+      - https://github.com/project-lambda-zero/icuhub/actions/runs/50702144088
+      - https://github.com/project-lambda-zero/icuhub/actions/runs/51788283633
+cadence:
+  current: >-
+    Project-owned CI is configured for install, Ruff, compile, pytest, and license checks.
+    The evidenced configured-revision and newer-upstream runs both had failed Tests and
+    skipped license checks. No passing CI baseline, recurring dependency vulnerability
+    audit, independent assessment, or live acceptance cadence was established.
+  next_review: >-
+    Before deployment approval and after any revision, grant, credential-flow, connector,
+    runtime, or infrastructure change; recurring intervals should be set by the operator
+    once the recommended review activities are implemented.
+  recommendations:
+    - Require a retained, complete CI result for every selected revision, with install, Ruff, compile, pytest, and license checks all executed and passing.
+    - Establish recurring dependency and container vulnerability review against the exact resolved artifacts, with remediation and explicit residual-risk decisions.
+    - Establish recurring live identity-provider, vendor, cluster, container, and combined-stack acceptance after relevant changes and at an operator-defined interval.
+    - Revalidate AILA user, team, grant-generation, token, callback, schema, redaction, approval, and idempotency controls separately from server acceptance.
+    - Obtain independent security assessment before production reliance and after material changes to identity, credentials, grants, connectors, or network exposure.
+evidence:
+  - label: ICUHUB project repository and project-owned documentation, accessed for this assessment
+    date: '2026-12-27'
+    url: https://github.com/project-lambda-zero/icuhub
+  - label: Configured Compose revision, ICUHUB 0.0.7 source and changelog
+    date: '2026-12-21'
+    url: https://github.com/project-lambda-zero/icuhub/commit/d4cf72c87e6894435a135b06c7bed22c2940d0f8
+  - label: Configured-revision GitHub Actions run 50702144088
+    date: '2026-12-21'
+    url: https://github.com/project-lambda-zero/icuhub/actions/runs/50702144088
+  - label: Newer upstream comparison revision; not established as configured or deployed
+    date: '2026-12-25'
+    url: https://github.com/project-lambda-zero/icuhub/commit/45c54850834f64c43b695affdb4c9837b3cf3103
+  - label: Newer-upstream GitHub Actions run 51788283633
+    date: '2026-12-25'
+    url: https://github.com/project-lambda-zero/icuhub/actions/runs/51788283633
+glossary:
+  - term: AI
+    definition: Artificial intelligence; computational systems that perform tasks such as reasoning, classification, or content generation.
+  - term: AILA
+    definition: The AI Lab Assistant platform consuming ICUHUB through its own integration and MCP gateway controls.
+  - term: API
+    definition: Application programming interface; an interface used by clients to invoke service operations.
+  - term: Audit chain
+    definition: A linked sequence of audit records designed to make alteration or omission detectable.
+  - term: Bearer token
+    definition: A credential whose holder can authenticate a request; ICUHUB-linked AILA tokens are single-use and short-lived.
+  - term: CI
+    definition: Continuous integration; automated checks run against a source revision.
+  - term: Connector
+    definition: An ICUHUB component that communicates with an external vendor or engineering service.
+  - term: CORS
+    definition: Cross-origin resource sharing; exact-origin CORS restricts which web origins may make cross-origin browser requests.
+  - term: Credential binding
+    definition: Cryptographically associating encrypted credential material with its intended connection and field.
+  - term: Dependency vulnerability audit
+    definition: A check of resolved dependencies and artifacts against known vulnerability data; distinct from version pinning or license checking.
+  - term: Effective team
+    definition: The team context explicitly resolved and bound to a user's ICUHUB authorization flow.
+  - term: Grant
+    definition: A consent-backed authorization connecting a user and team to permitted connections and operations.
+  - term: Grant generation
+    definition: A specific version of a grant, allowing AILA to reject access tied to a superseded grant state.
+  - term: ICUHUB
+    definition: The standalone identity, connection, credential, policy, approval, audit, connector, and grant-scoped MCP service assessed here.
+  - term: Idempotency
+    definition: The property that repeating an operation with the same identity does not create unintended duplicate effects.
+  - term: IdP
+    definition: Identity provider; the external service that authenticates a user during an authorization flow.
+  - term: Independent security assessment
+    definition: Security review performed by a party independent of the project and its own CI or documentation.
+  - term: Invicti Standard XML
+    definition: An XML format associated with Invicti Standard results; ICUHUB's native handling is documented as disabled.
+  - term: Live acceptance
+    definition: End-to-end testing against the actual deployed services and external dependencies rather than mocks or offline fixtures.
+  - term: MCP
+    definition: Model Context Protocol; the protocol through which scoped connector operations are exposed to clients and agents.
+  - term: MVP
+    definition: Minimum viable product; the upstream README describes this offline implementation as not fully closed.
+  - term: Node.js
+    definition: The JavaScript runtime used by the documented frontend container; version 20 is identified as an unsupported mismatch.
+  - term: Nonce
+    definition: A single-use value that binds an authentication response to the request that initiated it.
+  - term: OAuth 2.0
+    definition: An authorization framework; ICUHUB linking uses state, nonce, callback restrictions, and PKCE with it.
+  - term: outcome_unknown
+    definition: A distinct state indicating that an operation's final remote outcome cannot safely be inferred.
+  - term: pending_approval
+    definition: A state indicating that an operation is waiting for an approval decision rather than already executing or completing.
+  - term: PKCE S256
+    definition: Proof Key for Code Exchange using SHA-256, binding an authorization-code exchange to the initiating client.
+  - term: PostgreSQL RLS
+    definition: PostgreSQL row-level security, which restricts visible or modifiable rows according to database policy.
+  - term: Ruff
+    definition: A Python linting tool executed as a declared ICUHUB CI step.
+  - term: SHA-256
+    definition: Secure Hash Algorithm 256-bit; the cryptographic hash function used by PKCE S256.
+  - term: Signed evidence export
+    definition: An exported audit or action record with a digital signature for integrity and origin verification.
+  - term: Source-controlled inventory
+    definition: The inventory established from inspected source and configuration, not from a live runtime database catalog.
+  - term: URL
+    definition: Uniform resource locator; self-hosted connectors require an explicit service base URL in the newer upstream behavior.
+  - term: XML
+    definition: Extensible Markup Language, a structured data format whose parsers require explicit input and resource controls.
+references:
+  - label: ICUHUB project repository
+    url: https://github.com/project-lambda-zero/icuhub
+  - label: Configured ICUHUB revision d4cf72c87e6894435a135b06c7bed22c2940d0f8
+    url: https://github.com/project-lambda-zero/icuhub/commit/d4cf72c87e6894435a135b06c7bed22c2940d0f8
+  - label: Configured-revision CI run 50702144088
+    url: https://github.com/project-lambda-zero/icuhub/actions/runs/50702144088
+  - label: Newer upstream comparison revision 45c54850834f64c43b695affdb4c9837b3cf3103
+    url: https://github.com/project-lambda-zero/icuhub/commit/45c54850834f64c43b695affdb4c9837b3cf3103
+  - label: Newer-upstream CI run 51788283633
+    url: https://github.com/project-lambda-zero/icuhub/actions/runs/51788283633
+  - label: AILA technical product design at reviewed revision
+    url: https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/docs/TECHNICAL_PRODUCT_DESIGN.md
+  - label: AILA deployment documentation at reviewed revision
+    url: https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/docs/DEPLOYMENT.md

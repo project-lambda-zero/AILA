@@ -1,0 +1,495 @@
+schema_version: 1
+project: REA
+document_id: LZ-SR-REA-2026-01
+report_version: '1.0'
+review_date: '2026-12-27'
+classification: 'Internal -- Security Architecture'
+solution:
+  tagline: Reverse-engineering functions through AILA's default stdio integration.
+  overview: >-
+    REA provides decompilation, disassembly, symbols, cross-references, graphs,
+    strings, segments, and byte inspection for reverse engineering. AILA integrates
+    the rea-agents package through one stdio child per AILA process by default,
+    avoiding a default network listener. This report reviews the installed 6.8.0
+    package, AILA integration controls, and project-owned release evidence; it is
+    not an independent source security audit or live Ghidra acceptance.
+  users: >-
+    Security architects, reverse engineers, vulnerability researchers, and malware
+    analysts who need to understand REA's package provenance, integration boundary,
+    remediation status, and remaining deployment responsibilities.
+  components:
+    - name: rea-agents 6.8.0
+      description: >-
+        The installed npm package provides REA's command-line and MCP functions.
+        The local lockfile resolves its exact tarball with SHA-512 integrity, and
+        direct package dependencies are exactly versioned with selected overrides.
+    - name: AILA REA integration
+      description: >-
+        AILA starts REA over stdio by default. Its middleware serializes active-
+        target changes while allowing reads for the same target to overlap.
+    - name: Analysis providers
+      description: >-
+        Ghidra, Hopper, and other providers perform analysis with the host user's
+        permissions. REA documents per-session random capability tokens for
+        managed Hopper and Ghidra bridges, current-user Unix sockets on POSIX, and
+        authenticated loopback with private NTFS runtime permissions for Windows
+        Ghidra. These controls do not make REA a sandbox for hostile targets.
+assessment:
+  title: REA 6.8.0 Integration and Release Security Assessment
+  period: >-
+    Installed package and integration evidence reviewed as of 2026-12-27. The
+    6.8.0 signed release commit and npm package are dated 2026-10-25; the latest
+    version comparison identifies 7.2.0, published 2026-12-17.
+  objective: >-
+    Assess the traceability of the installed REA package, record the remediations
+    and checks attributable to 6.8.0, evaluate AILA's stdio integration boundary,
+    and identify upgrade, host-isolation, and acceptance work still required.
+  conclusion: >-
+    REA 6.8.0 has traceable source and package evidence: a signed release commit,
+    npm signatures, a publish attestation, and SLSA provenance linking the package
+    to the release workflow and source commit. Public metadata records 102
+    completed checks, comprising 64 successful and 38 skipped checks, with no
+    failed or cancelled checks. These facts establish origin and specific check
+    outcomes, not vulnerability-free status or independent assurance. The 6.8.0
+    changelog records relevant remediations, but the installed version is not the
+    latest supported security-fix line. No local REA test execution, dependency
+    audit, independent assessment, or live AILA/Ghidra acceptance was available.
+  status: Open -- upgrade review and acceptance verification required
+scope:
+  included:
+    - Installed rea-agents 6.8.0 package metadata and the local npm lockfile.
+    - Exact package tarball resolution, SHA-512 integrity, direct dependency versioning, selected overrides, and Node.js engine compatibility.
+    - AILA's default stdio server specification and REA active-target middleware.
+    - The signed 6.8.0 release commit, npm package signatures, publish attestation, and SLSA provenance.
+    - Project-owned 6.8.0 changelog and public check metadata.
+    - REA's security policy, documented provider bridge boundary, and latest published version 7.2.0.
+  excluded:
+    - A full independent audit of REA source or its providers.
+    - Local execution of REA's test suite or a local npm dependency vulnerability audit.
+    - Live AILA, REA, or Ghidra functional and security acceptance.
+    - Vulnerability-free assertions based on signatures, provenance, or successful checks.
+    - Treatment of skipped checks as passes or of project-owned CI as independent assurance.
+    - Certification of remote HTTP as a multi-tenant or isolated deployment.
+  methods:
+    - Local inspection of the installed npm package, lockfile, AILA server specification, and REA middleware.
+    - >-
+      Review of project-owned external evidence: signed source revision,
+      changelog, package signatures, publish attestation, SLSA provenance,
+      public check metadata, and security policy.
+    - Comparison of installed 6.8.0 with latest published 7.2.0 and the project's supported-version policy.
+    - Separation of documented controls and project check outcomes from local execution and independent assurance.
+  limitations:
+    - The installation root is an npm package installation, not a Git source checkout.
+    - No local npm-audit report was found, and no local REA tests or live Ghidra acceptance were executed.
+    - Thirty-eight public checks were skipped; their unexecuted coverage remains unknown to this assessment.
+    - Provenance, signatures, and 64 successful checks do not prove the absence of vulnerabilities.
+    - The inventory is based on source-controlled configuration. No snapshot of an unseen runtime database-backed catalog was available; additional operator-approved instances could exist outside this review.
+findings:
+  - id: REA-CTRL-01
+    title: Default stdio transport and active-target coordination reduce exposure
+    category: Reviewed integration control
+    status: Reviewed control
+    discovered: Not established
+    fixed: null
+    component: AILA REA integration
+    problem: >-
+      A network listener can increase reachability, while uncoordinated active-
+      target changes can associate a request with the wrong analysis target.
+    resolution: >-
+      AILA defaults to one REA stdio child per process, avoiding a default network
+      listener. AILA middleware serializes active-target changes and permits
+      same-target reads to overlap.
+    verification: >-
+      The integration behavior was established through local source inspection.
+      No live AILA/Ghidra acceptance was performed.
+    residual: >-
+      Stdio does not isolate hostile target parsing from the host account, and
+      target-change coordination does not provide tenant isolation for a shared
+      remote HTTP service.
+    references:
+      - https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/src/aila/platform/mcp/server_specs.py
+      - https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/src/aila/platform/mcp/middleware/rea.py
+  - id: REA-6.8.0-01
+    title: Target admission remediations are recorded in 6.8.0
+    category: Target admission
+    status: Remediated in 6.8.0 changelog
+    discovered: Not established
+    fixed: '2026-10-25'
+    component: rea-agents 6.8.0
+    problem: >-
+      The 6.8.0 changelog records corrections to target identity and local path
+      admission. This assessment did not independently reproduce the prior
+      behavior or assign it a severity.
+    resolution: >-
+      Release 6.8.0 records target-admission remediations, including target
+      identity validation and rejection of invalid local tool paths.
+    verification: >-
+      The remediation is attributable to the dated 6.8.0 changelog and signed
+      release commit. Project checks provide supporting release evidence; no local
+      regression test was executed for this report.
+    residual: >-
+      Later releases and the installed host integration still require review and
+      acceptance. This record is not an independent vulnerability verification.
+    references:
+      - https://github.com/morluto/rea/blob/rea-agents-6.8.0/CHANGELOG.md
+      - https://github.com/morluto/rea/commit/160d821ac9a0310afcb8d1fc427862dd6508add5
+  - id: REA-6.8.0-02
+    title: Archive and file-handling remediations are recorded in 6.8.0
+    category: Archive and file handling
+    status: Remediated in 6.8.0 changelog
+    discovered: Not established
+    fixed: '2026-10-25'
+    component: rea-agents 6.8.0
+    problem: >-
+      The 6.8.0 changelog records corrections to archive reads, file resolution,
+      extraction ownership, cleanup, and reporting of traversal uncertainty.
+    resolution: >-
+      Release 6.8.0 records the archive and file-handling corrections as remediated
+      in that release. No broader claim is made for unreviewed formats or versions.
+    verification: >-
+      The dated changelog and signed release commit establish the project-recorded
+      resolution. This assessment did not independently exercise malicious or
+      malformed archives.
+    residual: >-
+      Archive handling remains part of the hostile-input boundary and requires
+      isolated execution and continued regression testing.
+    references:
+      - https://github.com/morluto/rea/blob/rea-agents-6.8.0/CHANGELOG.md
+      - https://github.com/morluto/rea/commit/160d821ac9a0310afcb8d1fc427862dd6508add5
+  - id: REA-6.8.0-03
+    title: Resource and recovery bounds are recorded in 6.8.0
+    category: Resource management and recovery
+    status: Remediated in 6.8.0 changelog
+    discovered: Not established
+    fixed: '2026-10-25'
+    component: rea-agents 6.8.0
+    problem: >-
+      Analysis and recovery operations require operation-specific limits and
+      useful recovery behavior to reduce uncontrolled resource consumption.
+    resolution: >-
+      The 6.8.0 changelog records adjusted processing deadlines, startup budgets,
+      worker and decoder limits, bridge request ceilings, and actionable runtime
+      limit recovery.
+    verification: >-
+      The project changelog and release evidence establish the recorded changes.
+      No local stress test or host-level resource acceptance was performed.
+    residual: >-
+      REA does not impose a universal hard CPU, memory, disk, or wall-time boundary
+      for every target and provider. External host limits remain necessary.
+    references:
+      - https://github.com/morluto/rea/blob/rea-agents-6.8.0/CHANGELOG.md
+      - https://github.com/morluto/rea/commit/160d821ac9a0310afcb8d1fc427862dd6508add5
+      - https://github.com/morluto/rea/security/policy
+  - id: REA-6.8.0-04
+    title: Oversized MCP error handling is remediated in 6.8.0
+    category: MCP protocol handling
+    status: Remediated in 6.8.0 changelog
+    discovered: Not established
+    fixed: '2026-10-25'
+    component: rea-agents 6.8.0
+    problem: >-
+      Oversized error results can lose their protocol envelope and impair client
+      handling if they are not preserved within the MCP result contract.
+    resolution: >-
+      The 6.8.0 changelog records preservation of protocol envelopes for oversized
+      errors together with related MCP result corrections.
+    verification: >-
+      The remediation is supported by the dated project changelog and signed
+      release commit. No live AILA client round-trip verified the behavior.
+    residual: >-
+      End-to-end oversized-result and timeout behavior remains subject to live
+      acceptance with the actual AILA and REA versions.
+    references:
+      - https://github.com/morluto/rea/blob/rea-agents-6.8.0/CHANGELOG.md
+      - https://github.com/morluto/rea/commit/160d821ac9a0310afcb8d1fc427862dd6508add5
+  - id: REA-6.8.0-05
+    title: Provider cleanup remediations are recorded in 6.8.0
+    category: Provider lifecycle
+    status: Remediated in 6.8.0 changelog
+    discovered: Not established
+    fixed: '2026-10-25'
+    component: REA analysis providers
+    problem: >-
+      Providers and native resources need clear ownership and reliable cleanup so
+      that failed operations do not lose track of handles or workspaces.
+    resolution: >-
+      The 6.8.0 changelog records corrections to native-handle closure, provider
+      cleanup ownership, probe cleanup, registration configuration, and Hopper
+      preparation ownership.
+    verification: >-
+      The dated changelog and signed release commit establish the project-recorded
+      remediation. Provider cleanup was not exercised locally for this report.
+    residual: >-
+      Live provider acceptance and host resource monitoring are still required;
+      cleanup of a session does not prove deletion of every analysis artifact.
+    references:
+      - https://github.com/morluto/rea/blob/rea-agents-6.8.0/CHANGELOG.md
+      - https://github.com/morluto/rea/commit/160d821ac9a0310afcb8d1fc427862dd6508add5
+      - https://github.com/morluto/rea/security/policy
+  - id: REA-6.8.0-06
+    title: Timeout diagnostics and recovery are remediated in 6.8.0
+    category: Timeout diagnostics
+    status: Remediated in 6.8.0 changelog
+    discovered: Not established
+    fixed: '2026-10-25'
+    component: REA clients and analysis providers
+    problem: >-
+      Client and provider timeouts require accurate recovery information so that
+      failures remain diagnosable and bounded operations can be resumed safely.
+    resolution: >-
+      The 6.8.0 changelog records client and provider timeout recovery alongside
+      Ghidra restart recovery and clearer provider diagnostics.
+    verification: >-
+      The project changelog and release commit establish the recorded changes. No
+      local timeout or recovery scenario was executed.
+    residual: >-
+      Timeout behavior remains operation-specific and must be validated with the
+      configured provider and host limits.
+    references:
+      - https://github.com/morluto/rea/blob/rea-agents-6.8.0/CHANGELOG.md
+      - https://github.com/morluto/rea/commit/160d821ac9a0310afcb8d1fc427862dd6508add5
+      - https://github.com/morluto/rea/security/policy
+  - id: REA-OPEN-01
+    title: Installed 6.8.0 is not the latest supported security-fix line
+    category: Version and patch management
+    status: Open
+    discovered: Not established
+    fixed: null
+    component: rea-agents installation
+    problem: >-
+      npm identifies 7.2.0, published 2026-12-17, as latest. REA's security policy
+      provides security fixes for the latest published version. Later releases
+      include additional credential-redaction and transport or validation
+      corrections that cannot be assumed present in 6.8.0.
+    resolution: >-
+      Review the changelogs and security relevance from 6.8.0 through the selected
+      upgrade target, including later credential-redaction and transport or
+      validation fixes. Upgrade to a supported latest release after compatibility,
+      dependency, provider, and regression testing, then pin the reviewed artifact.
+    verification: >-
+      Confirm the installed package version and integrity after upgrade, review the
+      new release's checks and provenance, and run focused credential-redaction,
+      transport, validation, and AILA integration acceptance.
+    residual: >-
+      Remaining on 6.8.0 leaves the installation outside the project's stated
+      latest-version security-fix policy and without the later corrections.
+    references:
+      - https://www.npmjs.com/package/rea-agents/v/7.2.0
+      - https://github.com/morluto/rea/blob/rea-agents-7.2.0/CHANGELOG.md
+      - https://github.com/morluto/rea/security/policy
+  - id: REA-OPEN-02
+    title: Local audit, tests, and live Ghidra acceptance remain outstanding
+    category: Security verification
+    status: Verification required
+    discovered: Not established
+    fixed: null
+    component: Installed REA and AILA integration
+    problem: >-
+      No local REA test execution, npm dependency audit, independent assessment, or
+      live AILA/Ghidra acceptance was available. The public release checks include
+      38 skipped entries and do not close these local evidence gaps.
+    resolution: >-
+      For the selected pinned release, run the applicable REA tests, audit the
+      resolved dependencies, review skipped-check coverage, and perform isolated
+      AILA/Ghidra acceptance for decompilation, target switching, errors, timeouts,
+      cancellation, and cleanup.
+    verification: >-
+      Retain dated local results tied to the exact package revision, dependency
+      lockfile, Node.js runtime, AILA revision, and Ghidra configuration. Separate
+      successful, skipped, failed, and unexecuted checks.
+    residual: >-
+      Project-owned CI, signatures, and provenance are not substitutes for local
+      acceptance or independent security assessment.
+    references:
+      - https://www.npmjs.com/package/rea-agents/v/6.8.0
+      - https://github.com/morluto/rea/commit/160d821ac9a0310afcb8d1fc427862dd6508add5
+  - id: REA-OPEN-03
+    title: REA is not a sandbox for hostile analysis targets
+    category: Host isolation and resource control
+    status: Open
+    discovered: Not established
+    fixed: null
+    component: REA host and analysis providers
+    problem: >-
+      REA explicitly is not a sandbox. Untrusted binaries are parsed by providers
+      with the host user's permissions, and operation-specific limits do not form a
+      universal host resource boundary.
+    resolution: >-
+      Run hostile-target analysis in a dedicated restricted account, VM, or
+      equivalent isolated environment. Apply external CPU, memory, disk, process,
+      and wall-clock limits, control data access and egress, and treat provider
+      private runtimes and capability tokens as session controls rather than target
+      confinement.
+    verification: >-
+      Test the host isolation and resource controls with representative hostile or
+      malformed inputs and resource-exhaustion scenarios without relying on REA
+      alone to contain them.
+    residual: >-
+      Analysis results and provider behavior can remain incomplete or incorrect;
+      isolation reduces host impact but does not establish target safety.
+    references:
+      - https://github.com/morluto/rea/security/policy
+  - id: REA-OPEN-04
+    title: Remote HTTP shared-target behavior is not tenant isolation
+    category: Remote deployment boundary
+    status: Open
+    discovered: Not established
+    fixed: null
+    component: Optional remote REA HTTP deployment
+    problem: >-
+      Current REA policy describes opt-in HTTP MCP as plain HTTP without TLS or
+      client authentication. Session IDs are not user-authentication or isolation
+      boundaries, and AILA warns that remote REA HTTP shares active-target state.
+      A reachable remote service therefore does not isolate users or investigations.
+    resolution: >-
+      Use the default stdio integration and do not expose REA HTTP to untrusted
+      networks or callers. If remote access is required, use separate single-tenant
+      instances with externally enforced authentication, TLS, network access
+      controls, and tenant isolation between instances. Do not rely on session IDs
+      or shared active-target state for separation.
+    verification: >-
+      Review the deployment topology and test concurrent callers, target changes,
+      cancellation, and cleanup to demonstrate that one tenant cannot affect or
+      observe another tenant's target or results.
+    residual: >-
+      Network reachability and provider bridge authentication do not establish
+      tenant isolation for shared REA active-target state.
+    references:
+      - https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/src/aila/platform/mcp/server_specs.py
+      - https://github.com/morluto/rea/security/policy
+cadence:
+  current: >-
+    Point-in-time local source and project-owned release evidence review completed
+    2026-12-27. No continuous local assurance cadence was established.
+  next_review: >-
+    Immediately for the 6.8.0 to 7.2.0-or-later upgrade decision, then on every REA
+    upgrade, dependency change, provider change, or transport change.
+  recommendations:
+    - Upgrade from 6.8.0 only after reviewing and testing later credential, transport, and validation corrections.
+    - Preserve exact package and source provenance in deployment records and disclose skipped checks in future reviews.
+    - Run local dependency, regression, and live AILA/Ghidra acceptance for the selected release.
+    - Isolate hostile-target analysis and enforce hard resource limits outside REA.
+    - Prefer stdio; require a separate isolation design before any remote HTTP deployment.
+evidence:
+  - label: Local REA package and lockfile inspection; public rea-agents 6.8.0 package evidence
+    date: '2026-12-27'
+    url: https://www.npmjs.com/package/rea-agents/v/6.8.0
+  - label: AILA REA server specification
+    date: '2026-12-27'
+    url: https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/src/aila/platform/mcp/server_specs.py
+  - label: AILA REA middleware
+    date: '2026-12-27'
+    url: https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/src/aila/platform/mcp/middleware/rea.py
+  - label: REA 6.8.0 signed release commit and public check metadata
+    date: '2026-10-25'
+    url: https://github.com/morluto/rea/commit/160d821ac9a0310afcb8d1fc427862dd6508add5
+  - label: REA 6.8.0 source tag
+    date: '2026-10-25'
+    url: https://github.com/morluto/rea/tree/rea-agents-6.8.0
+  - label: REA 6.8.0 changelog
+    date: '2026-10-25'
+    url: https://github.com/morluto/rea/blob/rea-agents-6.8.0/CHANGELOG.md
+  - label: rea-agents 6.8.0 npm signatures, publish attestation, and SLSA provenance
+    date: '2026-10-25'
+    url: https://www.npmjs.com/package/rea-agents/v/6.8.0
+  - label: rea-agents 7.2.0 latest npm release
+    date: '2026-12-17'
+    url: https://www.npmjs.com/package/rea-agents/v/7.2.0
+  - label: REA 7.2.0 changelog for upgrade review
+    date: '2026-12-17'
+    url: https://github.com/morluto/rea/blob/rea-agents-7.2.0/CHANGELOG.md
+  - label: REA security policy and security boundary
+    date: '2026-12-27'
+    url: https://github.com/morluto/rea/security/policy
+glossary:
+  - term: AI
+    definition: Artificial intelligence.
+  - term: CPU
+    definition: Central processing unit, a host computing resource that requires external limits during hostile-target analysis.
+  - term: TLS
+    definition: Transport Layer Security, a protocol for encrypted and authenticated network transport.
+  - term: Active target
+    definition: The binary or artifact currently selected for provider-backed analysis.
+  - term: AILA
+    definition: The AI Lab Assistant platform that integrates REA as an MCP server.
+  - term: Attestation
+    definition: Signed metadata asserting how a package was published or produced.
+  - term: Capability token
+    definition: A random per-session value used to authorize access to a managed provider bridge.
+  - term: CI
+    definition: Continuous integration, automated project checks associated with a source revision.
+  - term: Cross-reference
+    definition: A relationship between code or data locations used to navigate program behavior.
+  - term: Decompilation
+    definition: Translation of machine code into a higher-level representation for analysis.
+  - term: Dependency audit
+    definition: A review of resolved package dependencies for known security issues and version risk.
+  - term: Disassembly
+    definition: Translation of machine code into assembly instructions.
+  - term: Ghidra
+    definition: A reverse-engineering provider used for program analysis and decompilation.
+  - term: Hopper
+    definition: A reverse-engineering provider that can be managed through a REA bridge.
+  - term: HTTP
+    definition: Hypertext Transfer Protocol, an optional REA MCP transport distinct from the default stdio integration.
+  - term: Live acceptance
+    definition: Execution of the actual integrated components to verify functional and security behavior.
+  - term: Loopback
+    definition: A network interface addressed to the local host rather than an external network.
+  - term: MCP
+    definition: Model Context Protocol, the protocol through which AILA invokes REA functions.
+  - term: Middleware
+    definition: AILA code that coordinates target state and calls between the platform and REA.
+  - term: Node.js
+    definition: The JavaScript runtime required by the rea-agents package.
+  - term: npm
+    definition: The Node.js package registry and package-management ecosystem used to distribute rea-agents.
+  - term: NTFS
+    definition: The Windows file system whose access permissions can restrict a private runtime directory.
+  - term: POSIX
+    definition: A family of operating-system standards under which REA documents current-user Unix sockets.
+  - term: Provenance
+    definition: Verifiable metadata linking a package to its source revision and build or release workflow.
+  - term: Provider
+    definition: An analysis engine or integration that performs reverse-engineering operations for REA.
+  - term: Reverse engineering
+    definition: Analysis of compiled programs and artifacts to understand their structure and behavior.
+  - term: Sandbox
+    definition: An isolation boundary designed to contain untrusted code or parsing activity; REA itself is not one.
+  - term: SHA-512
+    definition: A cryptographic hash algorithm used by the npm lockfile to record package integrity.
+  - term: Signed commit
+    definition: A Git revision with a cryptographic signature supporting its origin.
+  - term: SLSA
+    definition: Supply-chain Levels for Software Artifacts, a framework for describing build provenance and integrity.
+  - term: stdio
+    definition: Standard input and output streams used for local process communication without a network listener.
+  - term: Tenant isolation
+    definition: Controls that prevent one user or investigation from affecting or observing another.
+  - term: Transport
+    definition: The communication mechanism between an MCP client and server, such as stdio or HTTP.
+  - term: Unix socket
+    definition: A local interprocess communication endpoint with operating-system access controls.
+  - term: VM
+    definition: Virtual machine, an external isolation option for hostile-target analysis.
+references:
+  - label: REA source repository
+    url: https://github.com/morluto/rea
+  - label: REA 6.8.0 source tag
+    url: https://github.com/morluto/rea/tree/rea-agents-6.8.0
+  - label: REA 6.8.0 release revision
+    url: https://github.com/morluto/rea/commit/160d821ac9a0310afcb8d1fc427862dd6508add5
+  - label: REA 6.8.0 changelog
+    url: https://github.com/morluto/rea/blob/rea-agents-6.8.0/CHANGELOG.md
+  - label: rea-agents 6.8.0 npm package evidence
+    url: https://www.npmjs.com/package/rea-agents/v/6.8.0
+  - label: rea-agents 7.2.0 npm package
+    url: https://www.npmjs.com/package/rea-agents/v/7.2.0
+  - label: REA 7.2.0 changelog
+    url: https://github.com/morluto/rea/blob/rea-agents-7.2.0/CHANGELOG.md
+  - label: REA security policy
+    url: https://github.com/morluto/rea/security/policy
+  - label: AILA REA server specification
+    url: https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/src/aila/platform/mcp/server_specs.py
+  - label: AILA REA middleware
+    url: https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/src/aila/platform/mcp/middleware/rea.py
