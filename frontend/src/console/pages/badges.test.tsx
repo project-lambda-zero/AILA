@@ -29,6 +29,15 @@ describe("semanticCell missing values", () => {
   });
 });
 
+describe("semanticCell lifecycle tones", () => {
+  it("distinguishes a deliberate pause from an unhealthy stall", () => {
+    const paused = render(<>{semanticCell("status", "paused")}</>);
+    const stalled = render(<>{semanticCell("status", "stalled")}</>);
+    expect(paused.container.firstElementChild?.className).toContain("status-info");
+    expect(stalled.container.firstElementChild?.className).toContain("status-warn");
+  });
+});
+
 describe("semanticCell timestamp formatting", () => {
   it.each([
     ["2026-12-16T09:23:09.123Z", "16 Dec 2026, 09:23:09 UTC"],

@@ -48,7 +48,8 @@ const STATUS_TONE: Record<string, Tone> = {
   created: "info",
   queued: "info",
   waiting: "info",
-  paused: "warn",
+  // A deliberate hold is neutral; an unhealthy stall needs attention.
+  paused: "info",
   stalled: "warn",
   // terminal states
   completed: "ok",

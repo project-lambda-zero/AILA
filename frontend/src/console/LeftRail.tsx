@@ -50,7 +50,8 @@ function toneForStatus(status: string | undefined | null): string {
     return "tone-ok";
   }
   if (s === "failed") return "tone-err";
-  if (s === "paused") return "tone-warn";
+  if (s === "paused") return "tone-info";
+  if (s === "stalled") return "tone-warn";
   return "tone-muted";
 }
 

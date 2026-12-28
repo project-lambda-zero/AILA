@@ -503,6 +503,11 @@ _SETUP_BINDINGS = InvestigationStateBindings(
     inv_model=VRInvestigationRecord,
     branch_model=VRInvestigationBranchRecord,
     target_model=VRTargetRecord,
+    # E-1 -- the re-enqueue fork path loads the prior rejected outcome and
+    # its reviewer objections from these two tables to inject a rejection-
+    # feedback directive into the fresh primary branch.
+    outcome_model=VRInvestigationOutcomeRecord,
+    outcome_review_model=VRInvestigationOutcomeReviewRecord,
     primary_persona_value=_PRIMARY_PERSONA.value,
     unspecified_persona_value=PersonaVoice.UNSPECIFIED.value,
     spawn_fn=_spawn_persona_siblings_and_enqueue,

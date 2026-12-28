@@ -33,7 +33,7 @@ export function BranchLanes({ pane, invId, branchList }: { pane?: PaneProps; inv
                   <span style={css("font-size:14px;line-height:1.5;color:var(--text-muted);overflow-wrap:anywhere;")}>{role}</span>
                   <span style={css("flex:1;")} />
                   <span style={css("font-size:12px;color:var(--text-muted);")}>{b.turn_count ?? 0} turns</span>
-                  <span style={css("font-size:14px;color:var(--text-muted);")}>{b.status}{b.promoted ? ", Promoted" : ""}</span>
+                  <span style={css("font-size:14px;color:var(--text-muted);")}>{b.status}{b.closed_reason ? ` · ${b.closed_reason}` : ""}{b.promoted ? ", Promoted" : ""}</span>
                 </div>
                 <BranchActions branch={b} branchList={branchList} op={op} />
               </li>
