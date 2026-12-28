@@ -1,0 +1,413 @@
+schema_version: 1
+project: audit-mcp
+document_id: LZ-SR-AUDIT-MCP-2026-01
+report_version: '1.0'
+review_date: '2026-12-27'
+classification: Internal -- Security Architecture
+
+solution:
+  tagline: Source intelligence for security review and code understanding
+  overview: >-
+    audit-mcp indexes source repositories and provides code search, qualified
+    symbol lookup, call and data-flow analysis, direct Git ingestion, and
+    correlation of scanner results with source context. It serves AILA agents
+    and operators who need to navigate unfamiliar code, assess program
+    relationships, and ground security analysis in retrievable evidence. This
+    report first describes that purpose, then assesses the inspected source and
+    configuration without treating tool availability as proof of security.
+  users:
+    - AILA reasoning agents performing source-assisted vulnerability research and malware analysis
+    - Security engineers reviewing call relationships, data flows, and scanner results
+    - Operators maintaining a controlled internal source-analysis service
+  components:
+    - name: Source indexing and search
+      description: Builds searchable source indexes and supports symbol, semantic, and qualified method lookup.
+    - name: Program analysis
+      description: Provides call and data-flow analysis and correlates scanner output with source context.
+    - name: Git ingestion
+      description: Retrieves Git sources with credential, ref, TLS, CA, redaction, and resolved-commit controls in the reviewed December revision.
+    - name: Async HTTP runtime
+      description: Exposes health, discovery, diagnostics, and tool routes with per-tool concurrency bounds, request deduplication, and wall-clock timeouts.
+    - name: Constant evaluator
+      description: Evaluates allowlisted arithmetic through a bounded AST evaluator rather than executable constant evaluation in the Compose-reviewed revision.
+    - name: Container and integration boundary
+      description: Uses an unprivileged container user after CA setup, internal-only Compose exposure, read-only CA mounts, health checks, and shared source volumes.
+
+assessment:
+  title: audit-mcp Security Assessment
+  period: Source and configuration evidence reviewed through 2026-12-27; no live testing performed.
+  objective: >-
+    Assess the security-relevant implementation and supply-chain state of the
+    local host-launcher checkout and the separate Compose-pinned revision,
+    identify remediated and open risks, and define verification needed before
+    relying on the service outside its current internal boundary.
+  conclusion: >-
+    The Compose-pinned revision contains substantive runtime, analysis, Git,
+    and constant-evaluation remediations. The default host checkout does not
+    contain the December Git or evaluator fixes and has a modified server
+    file. Dependency resolution, pinned-revision CI, vulnerability auditing,
+    and network-boundary controls remain open. The evidence supports targeted
+    source-level conclusions, not live or independent security assurance.
+  status: Open remediation and verification required
+
+scope:
+  included:
+    - Local sibling source checkout used by the default Windows launcher, based on main revision 63ccfd7445c5fc80a86ca435977d7fd2263f154f dated 2026-08-01, with a modified src/audit_mcp/server.py.
+    - Compose-pinned revision 14bb8dd5d4d11b1b891ff8af707daad2f1c0d127 dated 2026-12-21, which is three commits ahead of the local base and is not the same artifact as the host checkout.
+    - Async HTTP runtime, HTTP route boundary, source search, qualified lookup, Git ingestion, constant evaluation, container declarations, dependency manifests, and project-owned test definitions.
+    - Public project commit metadata and available CI metadata for the reviewed revisions.
+  excluded:
+    - Live scanner, graph, Semble, Git, private-CA, or private-repository operations.
+    - Independent penetration testing, exploit validation, dependency vulnerability scanning, and execution of the project test suite.
+    - Security assessment of ICUHUB, Android MCP, REA, reverser-belt-mcp, or AILA itself.
+    - Internals of external scanners and analysis providers beyond their inspected integration and dependency declarations.
+  methods:
+    - Static inspection of local source, configuration, manifests, container settings, and test definitions.
+    - Comparison of the local host-launcher checkout with the distinct Compose-reviewed commit.
+    - Review of project-owned commits, remediation descriptions, regression-test definitions, and public CI metadata.
+    - Separation of locally observed facts, project-owned external evidence, and unavailable independent assurance.
+  limitations:
+    - No current project dependency-vulnerability or static application-security audit report was available.
+    - No pinned-revision CI run, independent assessment, live exploit validation, or live end-to-end acceptance was available.
+    - Health or protocol reachability would not establish correct scanner, graph, Semble, Git, or private-CA behavior; none was tested.
+    - The modified local server file means local behavior cannot be established from its base commit alone.
+    - The source-controlled inventory does not include an unseen runtime database catalog snapshot; additional operator-approved instances may exist outside this assessment.
+
+findings:
+  - id: AM-01
+    title: Async runtime gained concurrency bounds, deduplication, and timeouts
+    category: Availability and resource control
+    status: Resolved
+    discovered: Not established
+    fixed: '2026-05-28'
+    component: Async HTTP runtime
+    problem: >-
+      Concurrent and duplicate tool requests required explicit controls over
+      worker capacity, repeated in-flight work, and wall-clock execution time.
+    resolution: >-
+      Commit 16cb963 added per-tool semaphores, in-flight request
+      deduplication, and bounded wall-clock timeouts to the async HTTP runtime.
+    verification: >-
+      The runtime implementation and remediation commit were inspected. No
+      live concurrency, saturation, or timeout test was performed.
+    residual: >-
+      Implementation evidence does not establish behavior under production
+      load. Deployment-specific capacity still requires measurement and review.
+    references:
+      - https://github.com/project-lambda-zero/audit-mcp/commit/16cb963
+
+  - id: AM-02
+    title: Qualified method lookup no longer falsely reports missing callers
+    category: Analysis integrity
+    status: Resolved
+    discovered: Not established
+    fixed: '2026-08-01'
+    component: Source search and call analysis
+    problem: >-
+      Qualified method lookup could incorrectly report live functions as
+      having no callers, reducing the reliability of source-assisted review.
+    resolution: >-
+      Commit 63ccfd7 corrected qualified method lookup so that this false
+      no-caller result is avoided.
+    verification: >-
+      The correction is present in the local base and Compose-reviewed
+      history. No independent analysis-accuracy benchmark was run.
+    residual: >-
+      The correction does not establish complete or universally accurate call
+      and data-flow results for every supported language or provider.
+    references:
+      - https://github.com/project-lambda-zero/audit-mcp/commit/63ccfd7
+
+  - id: AM-03
+    title: Direct Git ingestion received credential, ref, TLS, and redaction hardening
+    category: Source ingestion and secret handling
+    status: Resolved in Compose-pinned revision; open in default host checkout
+    discovered: Not established
+    fixed: '2026-12-02'
+    component: Git ingestion
+    problem: >-
+      Direct Git ingestion required stronger control over credentials, refs,
+      transport failures, secret disclosure, and the identity of retrieved
+      source.
+    resolution: >-
+      Commit f62a1b6 introduced server-owned credentials, credential and ref
+      validation, secret redaction, typed TLS, authentication, and ref
+      failures, enterprise CA handling, exact resolved-commit reporting, and
+      security regression tests.
+    verification: >-
+      The implementation and project-owned security regression tests were
+      inspected at the pinned revision; they were not executed for this
+      assessment.
+    residual: >-
+      This remediation is absent from the default host checkout. Private-CA
+      and private-repository behavior remain unverified in a live environment.
+    references:
+      - https://github.com/project-lambda-zero/audit-mcp/commit/f62a1b6
+      - https://github.com/project-lambda-zero/audit-mcp/commit/14bb8dd5d4d11b1b891ff8af707daad2f1c0d127
+
+  - id: AM-04
+    title: Bounded AST evaluation replaced executable constant evaluation
+    category: Expression evaluation and resource control
+    status: Resolved in Compose-pinned revision; open in default host checkout
+    discovered: Not established
+    fixed: '2026-12-21'
+    component: Source search constant evaluator
+    problem: >-
+      Executable constant evaluation created an unsafe evaluation boundary and
+      lacked the explicit resource limits required for untrusted expressions.
+    resolution: >-
+      Commit d9148a1, merged at 14bb8dd, replaced executable evaluation with an
+      allowlisted AST arithmetic evaluator bounded by expression length, AST
+      node count and depth, exponent, shift, and integer size.
+    verification: >-
+      Project-owned tests include non-execution and resource-bound cases. The
+      tests and implementation were inspected, not executed.
+    residual: >-
+      The legacy executable evaluator remains in the default host checkout.
+      The bounded evaluator must not be attributed to that host deployment.
+    references:
+      - https://github.com/project-lambda-zero/audit-mcp/commit/d9148a1
+      - https://github.com/project-lambda-zero/audit-mcp/commit/14bb8dd5d4d11b1b891ff8af707daad2f1c0d127
+
+  - id: AM-05
+    title: Default host checkout predates December security fixes and contains a local server modification
+    category: Deployment provenance and patch alignment
+    status: Open
+    discovered: '2026-12-27'
+    fixed: null
+    component: Windows host launcher and local source checkout
+    problem: >-
+      The default launcher uses a local base from 2026-08-01 with a modified
+      src/audit_mcp/server.py. It lacks the December Git-ingestion and bounded
+      AST-evaluator remediations. The Compose pin is three commits ahead, so
+      reviewed Compose evidence cannot be transferred to this host source.
+    resolution: >-
+      Reconcile the launcher with a deliberately selected and reviewed source
+      revision. Review and disposition the local server modification rather
+      than discarding it blindly, record the exact active source or artifact,
+      and keep host and Compose provenance distinct until alignment is proved.
+    verification: >-
+      Local inspection established that the default host checkout is based on
+      63ccfd7445c5fc80a86ca435977d7fd2263f154f and has a locally modified
+      src/audit_mcp/server.py. After remediation, confirm the launcher's exact
+      source identity and clean or explicitly reviewed modification state, then
+      run the Git-ingestion and source-search regression suites in project-owned
+      CI against that source.
+    residual: >-
+      Until corrected, host-launched service instances do not have the source
+      basis required to claim either December remediation.
+    references:
+      - https://github.com/project-lambda-zero/audit-mcp
+      - https://github.com/project-lambda-zero/audit-mcp/commit/14bb8dd5d4d11b1b891ff8af707daad2f1c0d127
+      - https://github.com/project-lambda-zero/audit-mcp/commit/f62a1b6
+      - https://github.com/project-lambda-zero/audit-mcp/commit/d9148a1
+
+  - id: AM-06
+    title: No pinned-revision CI workflow or passing run is established
+    category: Build and test assurance
+    status: Verification required
+    discovered: '2026-12-27'
+    fixed: null
+    component: Project CI and reviewed revision
+    problem: >-
+      The pinned root has no GitHub workflow directory and no CI checks are
+      recorded for the pinned commit. The presence of Git, source-search,
+      query-bound, memory, task, and other tests does not show that they passed.
+    resolution: >-
+      Add a version-controlled project CI workflow and run it against the exact
+      reviewed revision. Cover a normally resolved installation, static checks,
+      compilation, and unit and security-regression tests, and retain results
+      linked to the full commit identifier.
+    verification: >-
+      Require a successful project-owned run for the full reviewed commit and
+      inspect individual step outcomes. Do not infer a pass from test files or
+      from AILA consumer tests.
+    residual: >-
+      The reviewed revision currently lacks reproducible project-owned CI
+      evidence for its declared tests and checks.
+    references:
+      - https://github.com/project-lambda-zero/audit-mcp/commit/14bb8dd5d4d11b1b891ff8af707daad2f1c0d127
+
+  - id: AM-07
+    title: Dependency conflict and unpinned build inputs prevent a normally resolved reproducible install
+    category: Dependency and container supply chain
+    status: Open
+    discovered: '2026-12-27'
+    fixed: null
+    component: Dependency manifest and Dockerfile
+    problem: >-
+      Trailmark and Semble declare conflicting tree-sitter-language-pack
+      requirements, and the manifest documents installation with --no-deps.
+      Several dependencies have only lower bounds, build-tool upgrades are
+      unversioned, and the container uses a mutable base-image tag. Bypassing
+      dependency resolution is not a safe resolution.
+    resolution: >-
+      Align Trailmark and Semble on compatible tree-sitter-language-pack
+      requirements and produce a normally resolved, reviewed dependency set
+      with exact constraints or a lockfile and integrity records. Pin build
+      tools and the base image to immutable versions or digests. Do not run or
+      recommend --no-deps as a safe workaround; installation must succeed
+      through the normal resolver with all required dependencies satisfied.
+    verification: >-
+      Build in a clean environment using normal dependency resolution, record
+      the resolved artifact identities, run project CI and dependency
+      vulnerability checks, and verify the resulting container from its pinned
+      inputs.
+    residual: >-
+      Current installation instructions can bypass required dependency
+      resolution, while lower bounds and mutable build inputs weaken
+      reproducibility and complicate vulnerability review.
+    references:
+      - https://github.com/project-lambda-zero/audit-mcp/commit/14bb8dd5d4d11b1b891ff8af707daad2f1c0d127
+
+  - id: AM-08
+    title: No current project vulnerability audit is available
+    category: Vulnerability management
+    status: Verification required
+    discovered: '2026-12-27'
+    fixed: null
+    component: Application and dependency set
+    problem: >-
+      No current dependency-vulnerability or static application-security audit
+      report for audit-mcp was found. AILA-side consumer tests do not establish
+      audit-mcp server security.
+    resolution: >-
+      After establishing a normally resolved dependency set, run current
+      dependency and static application-security audits against the reviewed
+      source and lock data. Triage findings, assign owners, document accepted
+      exceptions, and repeat the audits when source or dependencies change.
+    verification: >-
+      Retain dated tool output and triage records tied to the full source
+      revision and resolved dependency set. A clean result is a scoped check,
+      not proof that vulnerabilities are absent.
+    residual: >-
+      Known and unknown dependency or application weaknesses may remain
+      unidentified because the relevant current audit evidence is unavailable.
+    references:
+      - https://github.com/project-lambda-zero/audit-mcp
+
+  - id: AM-09
+    title: HTTP tool surface relies on loopback or internal-only network isolation
+    category: Network and access-control boundary
+    status: Open
+    discovered: '2026-12-27'
+    fixed: null
+    component: HTTP application and Compose exposure
+    problem: >-
+      The inspected application factory exposes health, tool discovery,
+      runtime diagnostics, and tool POST routes without an application-layer
+      authentication dependency. The default loopback bind and Compose
+      internal-only exposure are therefore essential trust controls rather
+      than optional hardening.
+    resolution: >-
+      Preserve loopback or internal-only exposure and do not publish the
+      current HTTP application to untrusted or broadly shared networks. If
+      remote or multi-user access is required, design and review explicit
+      authentication, authorization, transport protection, request and
+      resource limits, and audit controls before changing exposure.
+    verification: >-
+      Recheck route dependencies and deployment configuration after any
+      exposure change, and perform authorized boundary tests in a controlled
+      environment. No live boundary testing was performed for this report.
+    residual: >-
+      A deployment mistake or overly broad internal network could expose tool
+      invocation and runtime diagnostics without an application identity check.
+    references:
+      - https://github.com/project-lambda-zero/audit-mcp/commit/14bb8dd5d4d11b1b891ff8af707daad2f1c0d127
+
+cadence:
+  current: >-
+    Point-in-time source and configuration review completed 2026-12-27. No
+    continuous project-owned CI, vulnerability-audit cadence, or live assurance
+    program was established by the available evidence.
+  next_review: After host-source reconciliation and before any broader network exposure or dependency update is accepted.
+  recommendations:
+    - Reconcile the host launcher with a reviewed source artifact and explicitly disposition its modified server file.
+    - Establish CI for the exact reviewed revision and require a normally resolved compatible dependency installation.
+    - Complete dependency and static application-security audits, then track remediation and exceptions by owner.
+    - Preserve loopback and Compose internal-only exposure unless a separately reviewed access-control design replaces that boundary.
+    - Reassess after source, dependency, base-image, exposure, credential, CA, or provider changes.
+
+evidence:
+  - label: Upstream repository comparison evidence; local working-tree facts come from local inspection prose
+    date: '2026-12-27'
+    url: https://github.com/project-lambda-zero/audit-mcp
+  - label: Async runtime remediation
+    date: '2026-05-28'
+    url: https://github.com/project-lambda-zero/audit-mcp/commit/16cb963
+  - label: Qualified method lookup correction
+    date: '2026-08-01'
+    url: https://github.com/project-lambda-zero/audit-mcp/commit/63ccfd7
+  - label: Git ingestion security hardening
+    date: '2026-12-02'
+    url: https://github.com/project-lambda-zero/audit-mcp/commit/f62a1b6
+  - label: Bounded AST evaluator change
+    date: '2026-12-21'
+    url: https://github.com/project-lambda-zero/audit-mcp/commit/d9148a1
+  - label: Compose-reviewed merge revision
+    date: '2026-12-21'
+    url: https://github.com/project-lambda-zero/audit-mcp/commit/14bb8dd5d4d11b1b891ff8af707daad2f1c0d127
+
+glossary:
+  - term: AI
+    definition: Artificial intelligence; computational systems used to assist source-assisted analysis and reasoning.
+  - term: AILA
+    definition: AI Lab Assistant, the platform that consumes audit-mcp capabilities.
+  - term: Application-layer authentication
+    definition: Verification of a caller's identity by the HTTP application rather than reliance on network location alone.
+  - term: AST
+    definition: Abstract syntax tree; a structured representation of an expression that can be validated and evaluated without executing source text.
+  - term: CA
+    definition: Certificate authority; an entity whose certificates help authenticate TLS endpoints, including an enterprise private CA.
+  - term: CI
+    definition: Continuous integration; project-owned automated checks run against an identified source revision.
+  - term: Compose
+    definition: The container configuration used by AILA to define images, mounts, health checks, and network exposure.
+  - term: HTTP POST
+    definition: An HTTP request method used by the inspected application to submit tool-invocation requests.
+  - term: Data-flow analysis
+    definition: Analysis of how values move through program operations and source locations.
+  - term: Deduplication
+    definition: Sharing or suppressing duplicate in-flight work so identical requests do not each consume separate execution capacity.
+  - term: Dependency resolution
+    definition: Selection of a compatible set of package versions that satisfies declared requirements without bypassing the package resolver.
+  - term: Git
+    definition: A version-control system used to retrieve source and identify revisions by commits and refs.
+  - term: Git ref
+    definition: A named Git revision selector, such as a branch or tag, that must be validated and resolved to an exact commit.
+  - term: HTTP
+    definition: Hypertext Transfer Protocol; the network protocol used by the inspected audit-mcp application routes.
+  - term: Internal-only exposure
+    definition: Network configuration that permits container-network access without publishing the service port to the host.
+  - term: Loopback
+    definition: A local host network interface, conventionally reached at 127.0.0.1, that is not a remote-network listener by default.
+  - term: MCP
+    definition: Model Context Protocol; the tool-integration protocol through which AILA consumes audit-mcp capabilities.
+  - term: Redaction
+    definition: Removal or masking of secret values from errors, logs, and other output.
+  - term: Scanner correlation
+    definition: Relating scanner results to indexed source symbols and program-analysis context.
+  - term: Semble
+    definition: A code-analysis provider integrated by audit-mcp; its live operation was not verified in this assessment.
+  - term: Source indexing
+    definition: Construction of searchable representations of repository source, symbols, and relationships.
+  - term: TLS
+    definition: Transport Layer Security; the protocol used to authenticate and protect supported Git network connections.
+  - term: Trailmark
+    definition: A source-indexing dependency integrated by audit-mcp and involved in the documented parser-package conflict.
+  - term: tree-sitter-language-pack
+    definition: A parser dependency whose incompatible Trailmark and Semble requirements cause the documented resolution conflict.
+
+references:
+  - label: audit-mcp project repository
+    url: https://github.com/project-lambda-zero/audit-mcp
+  - label: Async runtime remediation commit
+    url: https://github.com/project-lambda-zero/audit-mcp/commit/16cb963
+  - label: Qualified method lookup correction commit
+    url: https://github.com/project-lambda-zero/audit-mcp/commit/63ccfd7
+  - label: Git ingestion hardening commit
+    url: https://github.com/project-lambda-zero/audit-mcp/commit/f62a1b6
+  - label: Bounded AST evaluator commit
+    url: https://github.com/project-lambda-zero/audit-mcp/commit/d9148a1
+  - label: Compose-reviewed merge commit
+    url: https://github.com/project-lambda-zero/audit-mcp/commit/14bb8dd5d4d11b1b891ff8af707daad2f1c0d127

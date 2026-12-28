@@ -1,0 +1,346 @@
+schema_version: 1
+project: Android MCP
+document_id: LZ-SR-ANDROID-MCP-2026-01
+report_version: '1.0'
+review_date: '2026-12-27'
+classification: 'Internal -- Security Architecture'
+solution:
+  tagline: Android application and device analysis through AILA's MCP integration.
+  overview: >-
+    Android MCP provides AILA with a path to APK decoding, JADX decompilation,
+    React Native extraction, and Android device analysis. This report reviews the
+    AILA-side integration that is visible in source. The server implementation and
+    deployment were not available, so this is explicitly an evidence-limited
+    integration assessment, not an Android MCP server security audit.
+  users: >-
+    Security architects, Android reverse engineers, and malware analysts who need
+    to understand the consumer-side controls and the assurance still required
+    before relying on application or device analysis results.
+  components:
+    - name: AILA Android middleware
+      description: >-
+        Applies module and phase allowlists, live-schema argument validation,
+        pipeline restrictions, host tool filtering, APK path handling, structured
+        status normalization, and bounded middleware behavior before calls reach
+        the configured server.
+    - name: Android MCP server
+      description: >-
+        An external service configured by default at the legacy loopback HTTP
+        endpoint http://127.0.0.1:18823. No server checkout, canonical repository,
+        or pinned server artifact was identifiable in the inspected configuration.
+    - name: Android analysis tools
+      description: >-
+        APKTool, JADX, apksigner, Drozer, Frida, MobSF, and Objection support
+        application decoding, decompilation, signing inspection, and device
+        analysis. Their server-side installation and execution controls were not
+        available for review.
+assessment:
+  title: Evidence-Limited Android MCP Integration Security Assessment
+  period: >-
+    Source and configuration available for review as of 2026-12-27. No live
+    server assessment period was established.
+  objective: >-
+    Establish which AILA consumer-side controls are present, identify the exact
+    evidence boundary, and define the server-side remediation and acceptance work
+    required for a supportable security conclusion.
+  conclusion: >-
+    AILA contains meaningful integration controls, but they do not establish the
+    security of the unidentified Android MCP server. Server source or artifact
+    identity, dependencies, tests, CI, authorization, upload and archive handling,
+    device authorization, egress, and secret controls remain unverified. The AILA
+    middleware tests fake transport, and no live server round-trip or Android tool
+    acceptance was available. No server vulnerability is asserted or excluded by
+    this report.
+  status: Evidence limited -- open remediation and verification required
+scope:
+  included:
+    - AILA's Android MCP middleware and server configuration.
+    - Per-module tool allowlists, phase restrictions, and live-schema argument validation.
+    - Pipeline-only handling of apktool_decode, jadx_decompile, and react_native_extract, including the explicit internal bypass.
+    - Host CLI catalog filtering for tools requiring apksigner, Drozer, Frida, or Objection.
+    - APK path normalization and partial-SHA recovery against the shared upload directory.
+    - Persistent HTTP pooling, the 1800-second default timeout, structured status normalization, and bounded middleware behavior.
+    - AILA middleware test definitions, including their explicit faked-transport limitation.
+  excluded:
+    - Android MCP server source review, configuration review, or vulnerability testing.
+    - Server dependencies, lockfiles, vulnerability audits, server-owned tests, CI results, and dated remediations.
+    - Server authentication and authorization implementation.
+    - Server upload limits, archive and decompiler isolation, path authorization, device authorization, egress policy, and secret handling.
+    - Live APK, device, Frida, Drozer, MobSF, or Objection acceptance.
+    - Independent penetration testing or other independent security assurance.
+  methods:
+    - Local source inspection of AILA's Android middleware, MCP server specification, and relevant test definitions.
+    - Review of AILA-owned test scope without representing mocked or offline tests as server results.
+    - Comparison of available consumer-side evidence with the server-side controls required for deployment assurance.
+  limitations:
+    - No Android MCP server checkout, canonical external repository, or pinned server artifact was identified; no repository URL is guessed in this report.
+    - No live server round-trip occurred in the reviewed middleware tests, and no live tool acceptance was performed.
+    - The source review establishes the presence of AILA-side controls, not their end-to-end enforcement by an external server.
+    - The inventory is based on source-controlled configuration. No snapshot of an unseen runtime database-backed catalog was available; additional operator-approved instances could exist outside this review.
+findings:
+  - id: ANDROID-CTRL-01
+    title: AILA restricts tool exposure and validates arguments
+    category: Reviewed integration control
+    status: Reviewed control
+    discovered: Not established
+    fixed: null
+    component: AILA Android middleware
+    problem: >-
+      An unconstrained MCP consumer could expose analysis actions outside the
+      intended module or phase or send arguments outside the advertised contract.
+    resolution: >-
+      The reviewed AILA integration applies per-module allowlists, phase
+      restrictions, and live-schema argument validation. It blocks apktool_decode,
+      jadx_decompile, and react_native_extract outside the pipeline, with an
+      explicit internal bypass. These are consumer-side controls, not evidence of
+      server authorization.
+    verification: >-
+      Source inspection established the controls. AILA middleware tests use faked
+      transport; no live server round-trip verified their combined behavior.
+    residual: >-
+      The server must independently enforce authentication, authorization, and
+      input constraints. A compromised or incorrectly configured server cannot be
+      assessed through these client controls alone.
+    references:
+      - https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/src/aila/platform/mcp/middleware/android.py
+      - https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/tests/test_rfc11_android_middleware.py
+  - id: ANDROID-CTRL-02
+    title: AILA filters unavailable host tools and normalizes APK paths
+    category: Reviewed integration control
+    status: Reviewed control
+    discovered: Not established
+    fixed: null
+    component: AILA Android middleware
+    problem: >-
+      Advertising operations whose host programs are unavailable can produce
+      misleading capabilities, while inconsistent APK paths can break the binding
+      between an uploaded artifact and an analysis request.
+    resolution: >-
+      AILA filters catalog entries that require apksigner, Drozer, Frida, or
+      Objection when the corresponding host CLI is unavailable. It also normalizes
+      APK paths and supports partial-SHA recovery against the shared upload
+      directory.
+    verification: >-
+      These behaviors were established by AILA source and test inspection. They
+      were not accepted against a live Android MCP server or Android device.
+    residual: >-
+      Catalog filtering does not establish the safety of a host tool, and AILA path
+      handling does not prove server-side path authorization or archive isolation.
+    references:
+      - https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/src/aila/platform/mcp/middleware/android.py
+      - https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/tests/test_rfc11_android_middleware.py
+  - id: ANDROID-CTRL-03
+    title: AILA applies bounded HTTP middleware behavior
+    category: Reviewed integration control
+    status: Reviewed control
+    discovered: Not established
+    fixed: null
+    component: AILA Android middleware
+    problem: >-
+      Long-running analysis and inconsistent server responses can otherwise
+      consume client resources or obscure operation outcomes.
+    resolution: >-
+      The reviewed configuration uses persistent HTTP pooling and a default
+      1800-second timeout. The middleware provides structured status normalization
+      and bounded behavior. The default endpoint is loopback HTTP, not evidence of
+      a protected remote deployment.
+    verification: >-
+      Source inspection established the configuration and middleware behavior.
+      Timeout, status, and resource behavior were not exercised with a live server.
+    residual: >-
+      Client bounds do not replace server-side request limits, resource controls,
+      isolation, or network security.
+    references:
+      - https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/src/aila/platform/mcp/middleware/android.py
+      - https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/src/aila/platform/mcp/server_specs.py
+  - id: ANDROID-OPEN-01
+    title: The server source and deployed artifact are unidentified and unpinned
+    category: Supply chain and reproducibility
+    status: Open
+    discovered: Not established
+    fixed: null
+    component: Android MCP server
+    problem: >-
+      The inspected configuration did not identify a server checkout, canonical
+      repository, immutable release, package version, or artifact digest. The
+      reviewed client therefore cannot be tied to a reproducible server codebase.
+    resolution: >-
+      Identify the actual server owner, source, and deployed artifact. Pin an
+      immutable reviewed revision or digest in deployment configuration, record
+      provenance, and reconcile the running service with that pin. Do not infer a
+      repository from the integration name.
+    verification: >-
+      Compare the deployed artifact and configuration with the recorded source
+      revision or digest, then repeat the assessment against that exact server.
+    residual: >-
+      Until identification and pinning are complete, dependency, boundary, test,
+      and remediation claims cannot be attributed to the operating server.
+    references:
+      - https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/src/aila/platform/mcp/server_specs.py
+  - id: ANDROID-OPEN-02
+    title: Server dependency, test, and CI assurance is unavailable
+    category: Security verification
+    status: Verification required
+    discovered: Not established
+    fixed: null
+    component: Android MCP server
+    problem: >-
+      No server dependency manifest, lockfile, vulnerability audit, server-owned
+      tests, CI results, or dated remediation history was available. This is an
+      evidence gap, not a finding that those controls are absent.
+    resolution: >-
+      Obtain the identified server's manifests and lockfiles, run its owned tests
+      in project CI, perform a dependency vulnerability audit, and retain dated
+      results tied to the pinned artifact. Remediate applicable findings and record
+      any exceptions with their basis.
+    verification: >-
+      Review passing server test and CI evidence for the pinned revision, inspect
+      dependency audit results, and rerun the checks after dependency or artifact
+      changes.
+    residual: >-
+      AILA's tests establish consumer behavior only and cannot substitute for
+      server-owned assurance.
+    references:
+      - https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/tests/test_rfc11_android_middleware.py
+  - id: ANDROID-OPEN-03
+    title: Server security boundaries are unverified
+    category: Server-side security controls
+    status: Verification required
+    discovered: Not established
+    fixed: null
+    component: Android MCP server
+    problem: >-
+      Server authentication and authorization, upload size limits, archive and
+      decompiler isolation, path authorization, device authorization, egress
+      policy, and secret handling were unavailable for review.
+    resolution: >-
+      Inspect and test each boundary on the identified server. Define authenticated
+      caller and device permissions, bounded uploads, archive extraction and
+      decompiler confinement, authorized path resolution, controlled network
+      egress, and secret redaction and storage requirements appropriate to the
+      deployment.
+    verification: >-
+      Execute server-side positive and negative tests for caller permissions,
+      cross-artifact and cross-device access, upload and archive limits, path
+      escape attempts, egress restrictions, and secret exposure. Keep the results
+      tied to the pinned server revision.
+    residual: >-
+      AILA allowlists, schema checks, host filtering, and path normalization do not
+      establish any of these server-side properties.
+    references:
+      - https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/src/aila/platform/mcp/middleware/android.py
+  - id: ANDROID-OPEN-04
+    title: No live round-trip or Android tool acceptance was established
+    category: Integration acceptance
+    status: Verification required
+    discovered: Not established
+    fixed: null
+    component: End-to-end Android analysis
+    problem: >-
+      The reviewed middleware test explicitly fakes transport. No live server
+      round-trip or live APK, device, Frida, Drozer, MobSF, or Objection acceptance
+      was available.
+    resolution: >-
+      In an isolated acceptance environment, exercise the pinned server through
+      AILA with representative APK and device workflows. Verify expected success,
+      refusal, timeout, cleanup, and result-integrity behavior for every enabled
+      tool, including operations filtered because host programs are unavailable.
+    verification: >-
+      Retain dated acceptance evidence that identifies the client and server
+      revisions, host tool versions, test artifacts or device model, and observed
+      outcomes without exposing secrets or sensitive application content.
+    residual: >-
+      Source inspection and mocked tests cannot establish live protocol
+      compatibility, device authorization, provider behavior, or operational
+      recovery.
+    references:
+      - https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/tests/test_rfc11_android_middleware.py
+cadence:
+  current: >-
+    One evidence-limited source review as of 2026-12-27. No recurring server
+    security review or live acceptance cadence was established.
+  next_review: >-
+    After the server source or artifact is identified and pinned, before production
+    reliance on live APK or device analysis, and whenever the server or integration
+    changes.
+  recommendations:
+    - Make server identification and immutable pinning the first remediation gate.
+    - Require server-owned CI, dependency review, and security-boundary tests for the pinned artifact.
+    - Perform isolated live protocol, APK, and device acceptance before representing the integration as operational.
+    - Reassess AILA allowlists and pipeline restrictions whenever the server tool catalog changes.
+evidence:
+  - label: AILA Android middleware source inspection
+    date: '2026-12-27'
+    url: https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/src/aila/platform/mcp/middleware/android.py
+  - label: AILA MCP server specification inspection
+    date: '2026-12-27'
+    url: https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/src/aila/platform/mcp/server_specs.py
+  - label: AILA RFC 11 Android middleware tests with faked transport
+    date: '2026-12-27'
+    url: https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/tests/test_rfc11_android_middleware.py
+glossary:
+  - term: AI
+    definition: Artificial intelligence.
+  - term: RFC
+    definition: Request for Comments, a numbered technical specification or design document.
+  - term: URL
+    definition: Uniform Resource Locator, an address for a source or evidence resource.
+  - term: AILA
+    definition: The AI Lab Assistant platform that consumes the Android MCP integration.
+  - term: APK
+    definition: Android Package, the package format used for Android applications.
+  - term: APKTool
+    definition: A tool for decoding and rebuilding Android application resources.
+  - term: apksigner
+    definition: An Android command-line tool for inspecting and applying APK signatures.
+  - term: Allowlist
+    definition: An explicit set of operations permitted for a module or phase.
+  - term: Archive isolation
+    definition: Controls that confine archive extraction and prevent unauthorized file access or resource exhaustion.
+  - term: CI
+    definition: Continuous integration, automated checks run for a project revision.
+  - term: CLI
+    definition: Command-line interface, a program operated through terminal commands.
+  - term: Decompilation
+    definition: Translation of compiled application code into a higher-level representation for analysis.
+  - term: Drozer
+    definition: An Android application security assessment framework.
+  - term: Egress
+    definition: Outbound network communication from a service or analysis environment.
+  - term: Frida
+    definition: A runtime instrumentation toolkit used for dynamic application analysis.
+  - term: HTTP
+    definition: Hypertext Transfer Protocol, the transport used by the default Android MCP endpoint.
+  - term: JADX
+    definition: A decompiler for Android application bytecode and related artifacts.
+  - term: Live-schema validation
+    definition: Argument checking against the tool schema advertised by the current server.
+  - term: Loopback
+    definition: A network interface addressed to the local host, such as 127.0.0.1.
+  - term: MCP
+    definition: Model Context Protocol, the protocol used to expose and invoke integration tools.
+  - term: Middleware
+    definition: AILA code that constrains, transforms, and observes calls between the platform and an MCP server.
+  - term: MobSF
+    definition: Mobile Security Framework, a mobile application analysis platform.
+  - term: Objection
+    definition: A runtime mobile exploration toolkit commonly used with instrumented applications and devices.
+  - term: Partial-SHA recovery
+    definition: Resolution of an uploaded artifact using a truncated Secure Hash Algorithm identifier.
+  - term: Path normalization
+    definition: Conversion of a file path to a consistent form before authorization or artifact lookup.
+  - term: Persistent HTTP pooling
+    definition: Reuse of HTTP connections across requests rather than creating a connection for every call.
+  - term: Pipeline restriction
+    definition: A rule that permits selected operations only within an authorized analysis workflow.
+  - term: React Native
+    definition: A framework whose application bundles may contain JavaScript and native Android components for extraction and analysis.
+  - term: Secret handling
+    definition: Controls for credential storage, use, redaction, and prevention of unintended disclosure.
+references:
+  - label: AILA Android middleware
+    url: https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/src/aila/platform/mcp/middleware/android.py
+  - label: AILA MCP server specification
+    url: https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/src/aila/platform/mcp/server_specs.py
+  - label: AILA RFC 11 Android middleware tests
+    url: https://github.com/project-lambda-zero/AILA/blob/4177715e7620b618545bb52c2a8126ea63117b6d/tests/test_rfc11_android_middleware.py
