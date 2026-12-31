@@ -14,6 +14,7 @@ Use [README.md](README.md) for setup and [CONTRIBUTING.md](CONTRIBUTING.md) for 
 - `packages/typescript-config/`, `tools/oxlint/`, and `tools/promptfoo-runner/`: shared workspace support packages.
 - `tests/`: pytest suite. `tests/test_e2e*.py` requires live infrastructure.
 - `docs/`: architecture, operations, security, module, and product documentation.
+- `external/icuhub/`: optional source checkout of the standalone ICUHUB integration hub. AILA installs, tests, and runs without the submodule; initialize it only when local ICUHUB source is needed. Never import its source from `src/aila/`; use documented service or published-package contracts and keep integrated vendor calls in ICUHUB without direct-vendor fallback. See [RFC-296](docs/rfc/RFC-296-icuhub-integration.md).
 
 ## Ownership and design rules
 
