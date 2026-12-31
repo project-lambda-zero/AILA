@@ -11,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import App from "./App";
+import { clearTeamScope, configureApi, setTeamScope, syncTeamScopeIdentity } from "./api/client";
+import { clearToasts, dismissToast, toast } from "./console/toast";
 import type { ModulePageProps } from "./console/contract";
 import { ConsoleWindow } from "./console/window";
 
@@ -25,10 +27,11 @@ function renderApp() {
 vi.mock("./api/auth", () => {
   const state = {
     status: "authed",
-    user: { id: "user-1", username: "operator", role: "operator", team_id: "team-1" },
+    user: { id: "user-1", username: "operator", role: "admin", team_id: "team-1" },
   };
-  return { useAuth: <T,>(selector: (current: typeof state) => T): T => selector(state) };
+  return { useAuth: Object.assign(<T,>(selector: (current: typeof state) => T): T => selector(state), { subscribe: () => () => {} }) };
 });
+vi.mock("./api/admin", () => ({ useTeamScope: () => ({ query: { isPending: false, isError: false }, teams: [{ id: "team-1", name: "Team One" }], teamId: "team-1", isPlatformAdmin: false, canSwitchTeam: false, ready: true, generation: 0 }), useIsAdmin: () => true, useIsGodTierAdmin: () => false }));
 vi.mock("./api/onboarding", () => ({ usePlatformSchema: () => ({ data: { onboardingCompleted: true } }) }));
 vi.mock("./api/cost", () => ({
   useCostRoi: () => ({ data: { run_count: 0, roi_percentage: 0, llm_cost_usd: 0 } }),
@@ -97,7 +100,6 @@ vi.mock("./console/SettingsOverlay", () => ({
     );
   },
 }));
-vi.mock("./console/toast", () => ({ ToastViewport: () => null }));
 vi.mock("./console/wizards", () => ({ resolveWizard: () => null }));
 
 const shellCss = [
@@ -133,11 +135,40 @@ afterEach(() => {
   cleanup();
   shellStyle.remove();
   for (const client of queryClients.splice(0)) client.clear();
+  clearToasts();
+  clearTeamScope();
+  syncTeamScopeIdentity(null);
   localStorage.clear();
   vi.unstubAllGlobals();
 });
 
 describe("compact primary navigation", () => {
+  it("clears composed shell toasts only through the effective-transition owner", () => {
+    configureApi({
+      getToken: () => null,
+      renewSession: async () => null,
+      onTeamScopeTransition: clearToasts,
+    });
+    syncTeamScopeIdentity({ id: "user-1", role: "admin", team_id: "team-1" });
+    setTeamScope("team-1");
+    renderApp();
+    let dismissedId = 0;
+    act(() => {
+      toast.info("same-team-visible");
+      dismissedId = toast.success("same-team-history");
+    });
+    act(() => dismissToast(dismissedId));
+
+    act(() => setTeamScope("team-1"));
+    expect(screen.getByText("same-team-visible")).toBeTruthy();
+    expect(screen.getByText("same-team-history")).toBeTruthy();
+
+    act(() => setTeamScope("team-2"));
+    expect(screen.queryByText("same-team-visible")).toBeNull();
+    expect(screen.queryByText("same-team-history")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Operator notifications" })).toBeNull();
+  });
+
   it("keeps tabs and search in the compact bar and docs/page controls in the drawer", async () => {
     renderApp();
     expect(document.querySelectorAll(".shell-topbar")).toHaveLength(1);
@@ -154,6 +185,19 @@ describe("compact primary navigation", () => {
     expect(screen.getByRole("button", { name: "Enter fullscreen" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Dismiss navigation" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Console navigation" })).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Search" }));
+    expect(await screen.findByRole("dialog", { name: "command palette" })).toBeTruthy();
+  });
+
+  it("keeps scope and search independently operable at 800px", async () => {
+    vi.stubGlobal("innerWidth", 800);
+    renderApp();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Effective scope:/ }));
+    const settings = await screen.findByRole("dialog", { name: "User settings" });
+    fireEvent.click(within(settings).getByRole("button", { name: "Close settings" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "User settings" })).toBeNull());
+
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
     expect(await screen.findByRole("dialog", { name: "command palette" })).toBeTruthy();
   });

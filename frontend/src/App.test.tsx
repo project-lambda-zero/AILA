@@ -18,9 +18,23 @@ function renderApp() {
 }
 
 vi.mock("./api/auth", () => ({
-  useAuth: (selector: (state: { status: string; user: { id: string; username: string; role: string; team_id: null } }) => unknown) => selector({
-    status: "authed",
-    user: { id: "user-1", username: "operator", role: "admin", team_id: null },
+  useAuth: Object.assign(
+    (selector: (state: { status: string; user: { id: string; username: string; role: string; team_id: null } }) => unknown) => selector({
+      status: "authed",
+      user: { id: "user-1", username: "operator", role: "admin", team_id: null },
+    }),
+    { subscribe: () => () => {} },
+  ),
+}));
+vi.mock("./api/admin", () => ({
+  useTeamScope: () => ({
+    query: { isPending: false, isError: false },
+    teams: [],
+    teamId: null,
+    isPlatformAdmin: true,
+    canSwitchTeam: true,
+    ready: true,
+    generation: 0,
   }),
 }));
 vi.mock("./api/cost", () => ({
@@ -47,7 +61,7 @@ vi.mock("./console/SettingsOverlay", () => ({ default: () => null }));
 vi.mock("./console/NotificationsCenter", () => ({ default: () => null }));
 vi.mock("./console/CommandPalette", () => ({ default: () => null }));
 vi.mock("./console/IntakeWizard", () => ({ default: () => null }));
-vi.mock("./console/toast", () => ({ ToastViewport: () => null }));
+vi.mock("./console/toast", () => ({ ToastViewport: () => null, clearToasts: () => {} }));
 vi.mock("./console/widgets/WidgetHost", () => ({ default: () => null }));
 vi.mock("./console/wizards", () => ({ resolveWizard: () => undefined }));
 vi.mock("./console/pages/registry", () => ({

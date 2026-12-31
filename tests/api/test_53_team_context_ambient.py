@@ -73,7 +73,7 @@ async def test_middleware_refuses_teamless_non_admin_before_downstream(
     response = await middleware.dispatch(request, call_next)  # type: ignore[arg-type]
 
     assert response.status_code == 403
-    assert response.body == b'{"detail":"Team membership required."}'
+    assert response.body == b'{"detail":"Team membership required.","code":null,"errors":null}'
 
 
 async def _seed_two_teams() -> tuple[str, str]:

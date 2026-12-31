@@ -135,7 +135,7 @@ export function DownloadBtn({
 }): JSX.Element {
   const m = useMutation({
     mutationFn: () => downloadForensicsFile(path, filename),
-    onError: (e) => toast.fail("download", apiErrDetail(e)),
+    onError: (e) => toast.fail("download", e),
   });
   return (
     <CtlBtn
@@ -155,7 +155,7 @@ function useExtractFile(projectId: string) {
     mutationFn: ({ virtualPath, evidenceId }: { virtualPath: string; evidenceId: string | null }) =>
       retrieveImageFile(projectId, virtualPath, evidenceId),
     onSuccess: (name) => toast.success(`saved ${name}`),
-    onError: (e) => toast.fail("extract", apiErrDetail(e)),
+    onError: (e) => toast.fail("extract", e),
   });
 }
 
@@ -249,10 +249,23 @@ export function TableWithDetail<R>({
   const rootRef = useRef<HTMLDivElement>(null);
   const backRef = useRef<HTMLButtonElement>(null);
   const returnFocusId = useRef<string | null>(null);
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const measure = (width: number): void => setNarrow(width <= 900);
+    measure(root.getBoundingClientRect().width);
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (entry) measure(entry.contentRect.width);
+    });
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, []);
   useEffect(() => {
     if (showDetail) {
       returnFocusId.current = detailId;
-      if (window.matchMedia?.("(max-width: 900px)").matches) backRef.current?.focus({ preventScroll: true });
+      if (narrow) backRef.current?.focus({ preventScroll: true });
       return;
     }
     const focusId = returnFocusId.current;
@@ -261,7 +274,7 @@ export function TableWithDetail<R>({
     const row = Array.from(rootRef.current?.querySelectorAll<HTMLTableRowElement>("tr[data-row-id]") ?? [])
       .find((candidate) => candidate.dataset.rowId === focusId);
     row?.focus({ preventScroll: true });
-  }, [detailId, showDetail]);
+  }, [detailId, narrow, showDetail]);
   const recordName = showDetail ? existingRecordName(detail) : null;
   const identity = (
     <span className="forensics-detail-identity">
@@ -270,7 +283,7 @@ export function TableWithDetail<R>({
     </span>
   );
   return (
-    <div className="forensics-table-detail" ref={rootRef}>
+    <div className="forensics-table-detail" ref={rootRef} data-inline-size={narrow ? "narrow" : "wide"}>
       {filters ? <div className="forensics-filters">{filters}</div> : null}
       <div className={`forensics-table-detail-body${showDetail ? " has-detail" : ""}`}>
         <div className="forensics-table-list">

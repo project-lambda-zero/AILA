@@ -2,8 +2,9 @@
  * creates the project and runs a real readiness check before the confirm
  * summary; the operator never opens a case the backend did not clear. */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
+import { Check } from "lucide-react";
 
 import type { ApiError } from "../../api/client";
 import { apiFetch } from "../../api/client";
@@ -54,6 +55,11 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
   const fxProjectId = fxProject?.id ?? null;
   const [fxResult, setFxResult] = useState<FxReadiness | null>(null);
   const [fxError, setFxError] = useState<string | null>(null);
+  const readinessAbort = useRef<AbortController | null>(null);
+
+  useEffect(() => () => {
+    readinessAbort.current?.abort();
+  }, []);
 
   // The analyzer select needs real registered systems (the backend requires a
   // numeric system_id, not a display label). Retry keeps the current entries.
@@ -101,6 +107,9 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
     setFxBusy(true);
     setFxError(null);
     setStep(1);
+    readinessAbort.current?.abort();
+    const controller = new AbortController();
+    readinessAbort.current = controller;
     // Real create, then a real readiness check. The readiness stages the
     // wizard used to animate are replaced by the backend's tool checks.
     // apiFetch already strips the {data:...} DataEnvelope, so read the
@@ -121,6 +130,7 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: createBody,
+            signal: controller.signal,
           }).then((created) => {
             setFxProject({ id: created.id, createBody });
             return created.id;
@@ -128,8 +138,8 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
 
     projectReady
       .then(async (projectId) => {
-        const task = await apiFetch<TaskActionResponse>(`/forensics/projects/${projectId}/readiness-check`, { method: "POST" });
-        const res = await fetchWorkerResult<FxReadiness>(task.task_id);
+        const task = await apiFetch<TaskActionResponse>(`/forensics/projects/${projectId}/readiness-check`, { method: "POST", signal: controller.signal });
+        const res = await fetchWorkerResult<FxReadiness>(task.task_id, { signal: controller.signal });
         setFxResult(res);
         // AC6: advance to confirm ONLY when the backend confirms the
         // analyzer is ready. A not-ready result keeps the operator on the
@@ -143,6 +153,7 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
         }
       })
       .catch((err: unknown) => {
+        if (controller.signal.aborted) return;
         setFxError(
           (err && typeof err === "object" && "message" in err
             ? String(/* SAFETY: err is the mutation rejection, an ApiError with a server message. */ (err as ApiError).message || "").slice(0, 400)
@@ -152,7 +163,9 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
         // without bouncing the operator back to the configure form.
         setStep(1);
       })
-      .finally(() => setFxBusy(false));
+      .finally(() => {
+        if (readinessAbort.current === controller) setFxBusy(false);
+      });
   };
   const onConfirm = (): void => {
     if (!fxProjectId) return;
@@ -172,12 +185,12 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
   const machineIsPositive = machineId.trim() !== "" && Number.isFinite(machineNum) && machineNum > 0;
   const fxIssues: WizardFieldIssue[] = [];
   if (step === 0) {
-    if (projectName.trim() === "") fxIssues.push({ label: "project name", reason: "required" });
-    if (evdir.trim() === "") fxIssues.push({ label: "evidence directory", reason: "required" });
+    if (projectName.trim() === "") fxIssues.push({ label: "project name", reason: "required", fieldId: "forensics-project-name" });
+    if (evdir.trim() === "") fxIssues.push({ label: "evidence directory", reason: "required", fieldId: "forensics-evidence-directory" });
     if (machineId.trim() === "") {
-      fxIssues.push({ label: "analyzer machine", reason: "pick a registered system" });
+      fxIssues.push({ label: "analyzer machine", reason: "pick a registered system", fieldId: "forensics-analyzer-machine" });
     } else if (!machineIsPositive) {
-      fxIssues.push({ label: "analyzer machine", reason: "must be a positive number" });
+      fxIssues.push({ label: "analyzer machine", reason: "must be a positive number", fieldId: "forensics-analyzer-machine" });
     }
   } else if (step === 2 && fxResult?.ready !== true) {
     fxIssues.push({ label: "readiness", reason: "analyzer not ready" });
@@ -209,7 +222,7 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
               value={projectName}
               onChange={(event): void => setDescField("project_name", event.target.value)}
               placeholder="Project name"
-              className="font-mono text-[13px]"
+              className="font-mono text-sm"
             />
           </Field>
           <Field>
@@ -220,13 +233,13 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
               onChange={(event): void => setDescField("description", event.target.value)}
               placeholder="Brief description of the investigation…"
               rows={3}
-              className="resize-none text-[13px]"
+              className="resize-none text-sm"
             />
           </Field>
           <Field>
             <FieldLabel htmlFor="forensics-analyzer-machine">Analyzer Machine</FieldLabel>
             <Select value={machineId || null} onValueChange={(value) => setDescField("analyzer_machine", value ?? "")} disabled={fxSystemsLoading || fxSystemsError !== null}>
-              <SelectTrigger id="forensics-analyzer-machine" aria-label="Analyzer Machine" className="w-full font-mono text-[13px]">
+              <SelectTrigger id="forensics-analyzer-machine" aria-label="Analyzer Machine" className="w-full font-mono text-sm">
                 <SelectValue placeholder="Select a system…" />
               </SelectTrigger>
               <SelectContent>
@@ -260,10 +273,11 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
                     <RadioGroupItem
                       value={projectKind.k}
                       aria-label={projectKind.l}
-                      className="aspect-auto size-auto min-h-20 w-full flex-col items-start justify-center gap-1 rounded-lg border-0 bg-transparent p-3 text-left data-checked:bg-transparent data-checked:text-foreground [&>[data-slot=radio-group-indicator]]:hidden"
+                      className="aspect-auto size-auto min-h-20 w-full flex-col items-start justify-center gap-1 rounded-lg border-0 bg-transparent p-3 text-left data-checked:bg-transparent data-checked:text-foreground"
                     >
-                      <span className={selected ? "text-[13px] text-primary" : "text-[13px] text-foreground"}>{projectKind.l}</span>
-                      <span className="whitespace-normal text-[13px] text-muted-foreground">{projectKind.sub}</span>
+                      <span data-selection-indicator aria-hidden="true" className="flex size-5 items-center justify-center rounded-full border border-current">{selected ? <Check className="size-4" /> : null}</span>
+                      <span className={selected ? "text-sm text-primary" : "text-sm text-foreground"}>{projectKind.l}</span>
+                      <span className="whitespace-normal text-sm text-muted-foreground">{projectKind.sub}</span>
                     </RadioGroupItem>
                   </Card>
                 );
@@ -281,9 +295,9 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
                     <RadioGroupItem
                       value={osKind.k}
                       aria-label={osKind.l}
-                      className="aspect-auto size-auto min-h-12 w-full rounded-lg border-0 bg-transparent p-3 data-checked:bg-transparent data-checked:text-foreground [&>[data-slot=radio-group-indicator]]:hidden"
+                      className="aspect-auto size-auto min-h-12 w-full rounded-lg border-0 bg-transparent p-3 data-checked:bg-transparent data-checked:text-foreground"
                     >
-                      {osKind.l}
+                      <span className="flex items-center justify-center gap-2"><span data-selection-indicator aria-hidden="true" className="flex size-5 items-center justify-center rounded-full border border-current">{selected ? <Check className="size-4" /> : null}</span>{osKind.l}</span>
                     </RadioGroupItem>
                   </Card>
                 );
@@ -298,7 +312,7 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
               value={evdir}
               onChange={(event): void => setDescField("evidence_directory", event.target.value)}
               placeholder="Absolute path on the analyzer"
-              className="font-mono text-[13px]"
+              className="font-mono text-sm"
             />
           </Field>
         </FieldGroup>
@@ -306,7 +320,7 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
 
       {step === 1 && (
         <div className="flex flex-col gap-2">
-          <div className="text-[13px] text-muted-foreground">
+          <div className="text-sm text-muted-foreground">
             {fxBusy ? `creating project + checking readiness on system ${machineId} — ${evdir}` : ""}
           </div>
           {fxError ? (
@@ -323,7 +337,7 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
             <div className={fxResult.ready ? "text-xs uppercase tracking-[0.14em] text-primary" : "text-xs uppercase tracking-[0.14em] text-destructive"}>
               {fxResult.ready ? "readiness passed · case ready" : "readiness failed — project created, fix the analyzer and re-check"}
             </div>
-            <dl className="grid grid-cols-[96px_minmax(0,1fr)] gap-x-2 gap-y-1 text-[13px]">
+            <dl className="grid grid-cols-[96px_minmax(0,1fr)] gap-x-2 gap-y-1 text-sm">
               <dt className="text-muted-foreground">project</dt>
               <dd>{projectName}</dd>
               <dt className="text-muted-foreground">kind</dt>
@@ -333,7 +347,7 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
               <dt className="text-muted-foreground">evidence</dt>
               <dd className="break-all">{evdir}</dd>
             </dl>
-            {fxResult.message ? <div className="text-[13px] leading-relaxed text-muted-foreground">{fxResult.message}</div> : null}
+            {fxResult.message ? <div className="text-sm leading-relaxed text-muted-foreground">{fxResult.message}</div> : null}
           </Card>
           <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">tool checks</div>
           {fxResult.tools.map((tool) => {
@@ -343,8 +357,8 @@ export function ForensicsWizard({ onBind }: { onBind: IntakeWizardProps["onBind"
               <Card key={tool.tool_name} size="sm" className="flex-row items-center gap-2 px-3 py-2">
                 <span className={`size-2 shrink-0 rounded-sm ${ok ? "bg-primary" : missing ? "bg-destructive" : "bg-muted-foreground"}`} aria-hidden="true" />
                 <span className="flex min-w-0 flex-1 flex-col">
-                  <span className="text-[13px] text-foreground">{tool.tool_name}{tool.required ? "" : " (opt)"}</span>
-                  <span className="text-[13px] text-muted-foreground">{tool.version || tool.message || ""}</span>
+                  <span className="text-sm text-foreground">{tool.tool_name}{tool.required ? "" : " (opt)"}</span>
+                  <span className="text-sm text-muted-foreground">{tool.version || tool.message || ""}</span>
                 </span>
                 <Badge variant={ok ? "secondary" : missing ? "destructive" : "outline"}>{tool.status}</Badge>
               </Card>

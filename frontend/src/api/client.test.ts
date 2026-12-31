@@ -85,12 +85,14 @@ describe("apiFetch response handling", () => {
     await expect(response.text()).resolves.toBe("plain");
   });
 
-  it("throws ApiError with the body detail on an error status", async () => {
+  it("throws a sanitized ApiError on an error status", async () => {
     stubFetch(new Response('{"detail":"gone"}', { status: 404, headers: { "content-type": "application/json" } }));
 
     const err = await apiFetch("/api/x").catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ApiError);
-    expect(err).toMatchObject({ status: 404, message: '{"detail":"gone"}' });
+    if (!(err instanceof ApiError)) throw new Error("Expected ApiError");
+    expect(err).toMatchObject({ status: 404, message: "gone", trusted: true });
+    expect(err.message).not.toContain('{"detail"');
   });
 
   it("does not retry a guarded request with Bob's token after Alice receives a 401", async () => {

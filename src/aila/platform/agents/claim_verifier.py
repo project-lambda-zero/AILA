@@ -154,8 +154,8 @@ def platform_claim_verifier_seed_entries() -> tuple[tuple[str, str], ...]:
     the row, the second returns the existing version.
     """
     return (
-        ("platform/claim_verifier/extractor", CLAIM_VERIFIER_EXTRACTOR_TEXT),
-        ("platform/claim_verifier/verdict", CLAIM_VERIFIER_VERDICT_TEXT),
+        ("platform/base/claim_verifier_extractor/default", CLAIM_VERIFIER_EXTRACTOR_TEXT),
+        ("platform/base/claim_verifier_verdict/default", CLAIM_VERIFIER_VERDICT_TEXT),
     )
 
 

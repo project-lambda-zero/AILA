@@ -12,6 +12,7 @@ module just covers the pure functions.
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 from aila.modules.vr.services.fuzz_service import (
     _compose_crash_summary,
@@ -40,8 +41,12 @@ def test_read_reproducer_head_nonexistent() -> None:
     assert _read_reproducer_head("/no/such/file.bin") == (None, None)
 
 
-def test_read_reproducer_head_truncates_to_limit(tmp_path: Path) -> None:
+def test_read_reproducer_head_truncates_to_limit(tmp_path: Path, monkeypatch) -> None:
     """Files larger than the limit are truncated; smaller files read fully."""
+    registry = SimpleNamespace(get_sync=lambda _namespace, _key: str(tmp_path))
+    monkeypatch.setattr(
+        "aila.modules.vr.services.fuzz_service._get_fuzz_registry", lambda: registry,
+    )
     small = tmp_path / "small.bin"
     small.write_bytes(b"\x41\x42\x43\x44")
     hex_str, size = _read_reproducer_head(str(small))

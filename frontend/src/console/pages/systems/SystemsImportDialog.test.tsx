@@ -99,6 +99,54 @@ describe("SystemsImportDialog", () => {
     expect(document.body).not.toHaveTextContent(passphrase);
   });
 
+  it("retains only rejected nonsecret rows for correction and retries without resubmitting created systems", async () => {
+    const originalKey = "failed-row-original-private-key";
+    const csv = [
+      "name,host,private_key,password",
+      `alpha,192.0.2.10,,`,
+      `beta,192.0.2.11,,`,
+      `gamma,192.0.2.12,${originalKey},original-password`,
+    ].join("\n");
+    const retryBodies: Record<string, unknown>[] = [];
+    let importCount = 0;
+    vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      retryBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      importCount += 1;
+      if (importCount === 1) {
+        return Response.json({
+          created: [createdSystem, { ...createdSystem, id: 42, name: "beta", host: "192.0.2.11" }],
+          errors: [{ row_index: 2, name: "gamma", reason: "Host is not allowed" }],
+        });
+      }
+      return Response.json({
+        created: [{ ...createdSystem, id: 43, name: "gamma-fixed", host: "192.0.2.33" }],
+        errors: [],
+      });
+    }));
+    const user = userEvent.setup();
+    render(<QueryClientProvider client={new QueryClient()}><SystemsImportDialog onClose={() => undefined} /></QueryClientProvider>);
+    fireEvent.change(screen.getByLabelText("CSV data"), { target: { value: csv } });
+    await user.click(screen.getByRole("button", { name: "Import systems" }));
+
+    expect(await screen.findByText("2 created; 1 failed. Successful creations remain registered even when other rows fail.")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Name for failed row 3" })).toHaveValue("gamma");
+    expect(document.body).not.toHaveTextContent(originalKey);
+    fireEvent.change(screen.getByRole("textbox", { name: "Name for failed row 3" }), { target: { value: "gamma-fixed" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "Host for failed row 3" }), { target: { value: "192.0.2.33" } });
+    fireEvent.change(screen.getByLabelText("Password for failed row 3 (optional)"), { target: { value: "replacement-password" } });
+    await user.click(screen.getByRole("button", { name: "Retry 1 failed row only" }));
+
+    expect(await screen.findByText("3 created; 0 failed. Successful creations remain registered even when other rows fail.")).toBeInTheDocument();
+    expect(retryBodies).toHaveLength(2);
+    expect(retryBodies[1]).toEqual({ systems: [{ name: "gamma-fixed", host: "192.0.2.33", password: "replacement-password" }] });
+    expect(JSON.stringify(retryBodies[1])).not.toContain("alpha");
+    expect(JSON.stringify(retryBodies[1])).not.toContain("beta");
+    expect(screen.getByRole("region", { name: "Created systems" })).toHaveTextContent("41");
+    expect(screen.getByRole("region", { name: "Created systems" })).toHaveTextContent("42");
+    expect(screen.getByRole("region", { name: "Created systems" })).toHaveTextContent("43");
+    expect(document.body).not.toHaveTextContent(originalKey);
+  });
+
   it("rejects malformed CSV locally and keeps it available for correction", async () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 500 }));
     vi.stubGlobal("fetch", fetchMock);

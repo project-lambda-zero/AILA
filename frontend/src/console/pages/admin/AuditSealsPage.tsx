@@ -46,7 +46,7 @@ export default function AuditSealsPage(props: ModulePageProps): JSX.Element {
     { label: "timestamp", cell: (s: AuditSeal) => fmtTime(s.timestamp) },
     { label: "task", cell: (s: AuditSeal) => s.task_type },
     { label: "model", cell: (s: AuditSeal) => s.model_id },
-    { label: "seal hash", cell: (s: AuditSeal) => <span className="font-mono">{s.seal_hash.slice(0, 16)}…</span> },
+    { label: "seal hash", cell: (s: AuditSeal) => <span className="break-all font-mono">{s.seal_hash}</span> },
     { label: "evidence", cell: (s: AuditSeal) => boolMark(s.evidence_validation_pass) },
     { label: "content", cell: (s: AuditSeal) => (s.content_stored ? "stored" : "—") },
   ] as const;

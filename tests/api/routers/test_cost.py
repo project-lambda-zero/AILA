@@ -106,7 +106,7 @@ async def cost_client(test_db):
 async def estimate_team_key_record(test_db):
     """Insert an ApiKeyRecord with team_id=ESTIMATE_TEAM_ID and return it."""
     from aila.api.auth import generate_api_key, hash_api_key
-    from aila.storage.db_models import ApiKeyRecord
+    from aila.storage.db_models import ApiKeyRecord, TeamRecord
 
     raw_key = generate_api_key()
     record = ApiKeyRecord(
@@ -119,6 +119,7 @@ async def estimate_team_key_record(test_db):
         team_id=ESTIMATE_TEAM_ID,
     )
     async with async_session_scope() as session:
+        session.add(TeamRecord(id=ESTIMATE_TEAM_ID, name="Cost estimation team"))
         session.add(record)
         await session.commit()
         await session.refresh(record)

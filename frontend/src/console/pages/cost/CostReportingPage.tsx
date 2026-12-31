@@ -96,11 +96,11 @@ export default function CostReportingPage(props: WindowChromeProps): JSX.Element
       <header className="flex flex-none flex-wrap items-center gap-3 border-b border-border bg-muted/50 px-4 py-2 text-[13px] uppercase tracking-[0.12em] text-muted-foreground">
         <span className="size-2 rounded-sm bg-primary shadow-[0_0_7px_var(--primary)]" />
         <span className="font-medium tracking-[0.16em] text-foreground">admin · cost &amp; reporting</span>
-        <span className="normal-case tracking-[0.04em]">spend, estimates, breakdowns, ROI, and cost configuration</span>
+        <span className="normal-case tracking-[0.04em] [@media(max-height:400px)]:hidden">spend, estimates, breakdowns, ROI, and cost configuration</span>
       </header>
 
-      <Tabs value={segment} onValueChange={(value) => goSegment(value as Segment)} className="min-h-0 flex-1 gap-0">
-        <nav aria-label="cost page segments" className="flex flex-none border-b border-border bg-muted/30 px-4 py-2">
+      <Tabs value={segment} onValueChange={(value) => goSegment(value as Segment)} className="min-h-0 min-w-0 flex-1 flex-col overflow-hidden gap-0">
+        <nav aria-label="cost page segments" className="flex min-w-0 flex-none overflow-x-auto overflow-y-hidden border-b border-border bg-muted/30 px-4 py-2 [@media(max-height:400px)]:py-1">
           <TabsList variant="line">
             {SEGMENTS.map((item) => (
               <TabsTrigger key={item} value={item}>{SEGMENT_LABEL[item]}</TabsTrigger>
@@ -108,17 +108,17 @@ export default function CostReportingPage(props: WindowChromeProps): JSX.Element
           </TabsList>
         </nav>
 
-        <main className="flex min-h-0 flex-1 flex-col p-3">
-          <TabsContent value="overview" className="flex min-h-0 flex-1 flex-col">
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-3">
+          <TabsContent value="overview" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             <CostOverview dim={dim} onDim={applyDim} />
           </TabsContent>
-          <TabsContent value="estimates" className="flex min-h-0 flex-1 flex-col">
+          <TabsContent value="estimates" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             <CostEstimates onViewRoi={() => goSegment("overview")} />
           </TabsContent>
-          <TabsContent value="detail" className="flex min-h-0 flex-1 flex-col">
+          <TabsContent value="detail" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             <CostDetail filters={detailFilters} onFilters={setDetailFilters} />
           </TabsContent>
-          <TabsContent value="configs" className="flex min-h-0 flex-1 flex-col">
+          <TabsContent value="configs" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             <CostConfigs />
           </TabsContent>
         </main>

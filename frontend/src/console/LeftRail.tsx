@@ -18,11 +18,9 @@ import { useInvestigations } from "../api/hooks";
 import { useMalwareInvestigations } from "../api/malwareHooks";
 import type { LeftRailProps } from "./contract";
 import { shortCaseId } from "./ids";
-import { ADMIN_CATS, GOD_TIER_ADMIN_ITEMS, MODULES, moduleLabel } from "./nav";
+import { ADMIN_CATS, MODULES, canAccessAdminItem, moduleLabel } from "./nav";
 import { selectRailRows } from "./railRows";
 import type { Workstream } from "./workstreams/model";
-
-const GOD_TIER_ONLY: Record<string, true> = Object.fromEntries(GOD_TIER_ADMIN_ITEMS.map((label) => [label, true]));
 const PIN_STORAGE_PREFIX = "aila.navigation.pins.v1";
 
 function pinStorageKey(userId: string | null | undefined): string | null {
@@ -65,6 +63,11 @@ export default function LeftRail(props: LeftRailComponentProps): ReactElement {
   // God-tier entries (reconcile, cross-team heatmap) are hidden from
   // team-scoped admins; the backend refuses them anyway (TEAM-06).
   const godTier = useAuth((s) => s.user?.role === "admin" && !s.user?.team_id);
+  const isAdmin = useAuth((s) => s.user?.role === "admin");
+  const capability = { isAdmin, isPlatformAdmin: godTier };
+  const adminCats = ADMIN_CATS
+    .map((group) => ({ ...group, items: group.items.filter((label) => canAccessAdminItem(label, capability)) }))
+    .filter((group) => group.items.length > 0);
   const userId = useAuth((s) => s.user?.id);
   const {
     moduleId,
@@ -90,18 +93,15 @@ export default function LeftRail(props: LeftRailComponentProps): ReactElement {
     return activeRegistryKey === `${activeModule.id}:${section.split(":")[0] ?? section}`;
   });
   const pagesExpanded = pagesOpen || hasActiveModulePage;
-  const activeAdminCategory = ADMIN_CATS.find((group) => group.items
-    .filter((label) => godTier || !GOD_TIER_ONLY[label])
+  const activeAdminCategory = adminCats.find((group) => group.items
     .some((label) => activeRegistryKey === `admin:${label.replace(/\s+/g, "-")}`))?.cat ?? null;
   const adminExpanded = adminOpen || activeAdminCategory !== null;
   const livePages = workstreams.filter((workstream) => workstream.page !== null);
-  // Every hook runs unconditionally so hook order is stable across module
-  // switches; a per-module `source` selection below picks which one drives
-  // the rail. The vulnerability and pentest modules have no per-case list endpoint --
-  // it renders an honest empty state instead of borrowing VR data.
-  const vrInvestigations = useInvestigations();
-  const malwareInvestigations = useMalwareInvestigations();
-  const forensicsProjects = useForensicsProjects();
+  // All hooks remain in stable order, but only the selected module's source is
+  // enabled. Previously visited sources retain their TanStack cache.
+  const vrInvestigations = useInvestigations(moduleId !== "malware" && moduleId !== "forensics" && moduleId !== "vulnerability" && moduleId !== "pentest");
+  const malwareInvestigations = useMalwareInvestigations(moduleId === "malware");
+  const forensicsProjects = useForensicsProjects(moduleId === "forensics");
 
   const source: { data?: RailRow[]; isLoading: boolean; isError: boolean } =
     moduleId === "malware"
@@ -265,7 +265,7 @@ export default function LeftRail(props: LeftRailComponentProps): ReactElement {
                           title={context}
                           onClick={() => onRestorePage(workstream.id)}
                         >
-                          <span className="break-words text-xs text-muted-foreground">{moduleLabel(workstream.moduleId)} · {workstream.title}</span>
+                          <span className={`break-words text-xs ${active ? "text-accent-foreground" : "text-muted-foreground"}`}>{moduleLabel(workstream.moduleId)} · {workstream.title}</span>
                           <span className="min-w-0 break-words [overflow-wrap:anywhere]">{page.title}</span>
                         </Button>
                       </li>
@@ -412,6 +412,7 @@ export default function LeftRail(props: LeftRailComponentProps): ReactElement {
       </div>
 
       <div className="flex max-h-[250px] shrink-0 flex-col border-t border-border bg-background">
+        {adminCats.length > 0 ? (
         <Accordion
           value={adminExpanded ? ["admin"] : []}
           onValueChange={(value) => {
@@ -439,19 +440,19 @@ export default function LeftRail(props: LeftRailComponentProps): ReactElement {
               >
               <Accordion
                 multiple
-                value={ADMIN_CATS.filter((group) => adminCatOpen[group.cat] || group.cat === activeAdminCategory).map((group) => group.cat)}
+                value={adminCats.filter((group) => adminCatOpen[group.cat] || group.cat === activeAdminCategory).map((group) => group.cat)}
                 onValueChange={(value: string[]) => {
-                  setAdminCatOpen(Object.fromEntries(ADMIN_CATS.map((group) => [group.cat, value.includes(group.cat)])));
+                  setAdminCatOpen(Object.fromEntries(adminCats.map((group) => [group.cat, value.includes(group.cat)])));
                 }}
               >
-                {ADMIN_CATS.map((group) => (
+                {adminCats.map((group) => (
                   <AccordionItem key={group.cat} value={group.cat} className="border-0">
                     <AccordionTrigger className="h-8 min-h-8 px-2 py-1 font-mono text-xs font-normal normal-case text-muted-foreground hover:no-underline">
                       {group.cat}
                     </AccordionTrigger>
                     <AccordionContent className="overflow-visible px-0 pb-1">
                       {group.items
-                        .filter((label) => godTier || !GOD_TIER_ONLY[label])
+                        .filter((label) => canAccessAdminItem(label, capability))
                         .map((label) => {
                           const pageId = label.replace(/\s+/g, "-");
                           const active = activeRegistryKey === `admin:${pageId}`;
@@ -485,6 +486,7 @@ export default function LeftRail(props: LeftRailComponentProps): ReactElement {
             </AccordionContent>
           </AccordionItem>
         </Accordion>
+        ) : null}
         <Button
           type="button"
           variant="ghost"

@@ -12,7 +12,7 @@
  *     `systems:tags` section, which SystemsRegistryPage consumes to raise
  *     the modal -- end-to-end reachable, never a dead picker row. */
 
-import type { WizardDef } from "./types";
+import type { WizardCapabilities, WizardDef } from "./types";
 
 export const WIZARDS: readonly WizardDef[] = [
   {
@@ -59,6 +59,7 @@ export const WIZARDS: readonly WizardDef[] = [
   },
   {
     id: "vuln-system",
+    platformAdmin: true,
     module: "vulnerability",
     label: "Register system",
     purpose: "add an SSH-reachable system to the platform registry.",
@@ -69,6 +70,7 @@ export const WIZARDS: readonly WizardDef[] = [
   },
   {
     id: "admin-automation",
+    platformAdmin: true,
     // Picker scope `platform`, not a console module: the automation wizard is a
     // platform-wide surface (chat-console-wizards.md req 53 lists it under the
     // "platform" catalog bucket). The chat is always bound to one of the four
@@ -81,6 +83,7 @@ export const WIZARDS: readonly WizardDef[] = [
   },
   {
     id: "tag-vocabulary",
+    platformAdmin: true,
     // Picker scope `platform` like admin-automation: the vocabulary editor
     // is a platform-wide surface (chat-console-wizards.md req 53 lists it
     // under the "platform" catalog bucket). The editor is a modal inside
@@ -98,12 +101,14 @@ export const WIZARDS: readonly WizardDef[] = [
  * module's own entries plus every `platform`-scoped wizard: platform surfaces
  * (e.g. the automation scheduler) have no console-module home, so they render
  * in every module's picker rather than being unreachable from the chat. */
-export function wizardsForModule(moduleId: string): WizardDef[] {
-  return WIZARDS.filter((w) => w.module === moduleId || w.module === "platform");
+export function wizardsForModule(moduleId: string, capabilities: WizardCapabilities = { platformAdmin: false }): WizardDef[] {
+  return WIZARDS.filter((w) =>
+    (w.module === moduleId || w.module === "platform") && (!w.platformAdmin || capabilities.platformAdmin));
 }
 
-export function resolveWizard(id: string): WizardDef | null {
-  return WIZARDS.find((w) => w.id === id) ?? null;
+export function resolveWizard(id: string, capabilities: WizardCapabilities = { platformAdmin: false }): WizardDef | null {
+  const wizard = WIZARDS.find((w) => w.id === id) ?? null;
+  return wizard?.platformAdmin && !capabilities.platformAdmin ? null : wizard;
 }
 
 /** The default wizard for a bare `+ new investigation` request or another
@@ -111,9 +116,9 @@ export function resolveWizard(id: string): WizardDef | null {
  * to their intake flow; vulnerability has no intake flow from chat, so it maps
  * to the register-system form -- matching the host's existing requestIntake
  * behavior. Returns null for an unknown module. */
-export function primaryWizardIdForModule(moduleId: string): string | null {
+export function primaryWizardIdForModule(moduleId: string, capabilities: WizardCapabilities = { platformAdmin: false }): string | null {
   if (moduleId === "vr" || moduleId === "malware") return `${moduleId}-intake`;
   if (moduleId === "forensics") return "forensics-intake";
-  if (moduleId === "vulnerability") return "vuln-system";
+  if (moduleId === "vulnerability") return capabilities.platformAdmin ? "vuln-system" : null;
   return null;
 }

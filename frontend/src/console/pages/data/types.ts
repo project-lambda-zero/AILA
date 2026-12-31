@@ -34,6 +34,8 @@ export interface PageColumn {
   /** Derive the sort key from the loaded row when the displayed cell is
    * computed. Returning null/undefined keeps the row in the missing-last set. */
   sortValue?: (row: DataRow) => unknown;
+  /** Backend allowlisted sort key when it differs from the row field. */
+  serverSortField?: string;
   render?: (value: unknown, row: DataRow) => ReactNode;
   /** Identifying columns stay visible and the first one is the row header. */
   essential?: boolean;
@@ -172,6 +174,10 @@ export interface PageAction {
   /** Confirmation prompt before firing (destructive or irreversible). Skipped
    * when `fields` is set -- the collection modal is the explicit confirm. */
   confirm?: string;
+  /** Refresh destructive scope immediately before opening and again before
+   * confirmation. Return fresh copy, or null when the scope cannot be proven.
+   * Changed copy requires a second explicit confirmation. */
+  refreshConfirmation?: () => Promise<string | null>;
   /** Tone the control as destructive (warn color). */
   destructive?: boolean;
   /** GET + open the substituted URL in a new tab (server streams a file). */
@@ -233,8 +239,13 @@ export interface PageListConfig {
   /** Initial single-column sort. Without an explicit value DataPage prefers a
    * declared timestamp (newest first), then the first identity column. */
   defaultSort?: SortState;
+  /** Allowlisted collection-wide backend ordering. Requests use
+   * `sort_by=<column.serverSortField ?? field>&order=asc|desc`, applied before
+   * pagination. Server-paged endpoints without this contract disable sorting
+   * rather than pretending to order the collection from one loaded page. */
+  serverSort?: { fields: string[] };
   /** Server-side pagination chrome (previous/next, result range, total). The
-   * operator chooses 10/25/50/100 rows (25 by default, persisted per page).
+   * operator chooses 25/50/100 rows (50 by default, restored per page view).
    * `page`/`page_size` are sent to the endpoint, which must return a `total`
    * (or `pages`) in the envelope. With `fetchAllPages` set, pagination slices
    * the client-side filtered full set instead. When the
@@ -249,10 +260,23 @@ export interface PageListConfig {
   groupBy?: string;
 }
 
+export interface DeleteConsequence {
+  /** Accurate verb for the confirmation action, e.g. "Delete permanently" or
+   * "Archive record". */
+  actionLabel: string;
+  /** Concrete outcome and known dependent effects for the selected record. */
+  consequence: string;
+  /** Actual recovery availability, e.g. "No undo is available." or "Restore
+   * from Archived records." */
+  recovery: string;
+}
+
 /** Backend calls the operator can fire from the page. */
 export interface PageActionsConfig {
-  /** DELETE endpoint template with `{id}` (and `{scope}`). Enables "delete". */
+  /** DELETE endpoint template with `{id}` (and `{scope}`). */
   delete?: string;
+  /** Required before the generic console will send the DELETE. */
+  deleteConsequence?: DeleteConsequence;
   /** Row-level actions rendered in the detail header. Each fires one backend
    * call with {id}/{scope} substituted; `whenStatus` gates by row status. */
   actions?: PageAction[];

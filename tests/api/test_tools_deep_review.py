@@ -19,6 +19,8 @@ from typing import Any
 import pytest
 from httpx import AsyncClient
 
+from tests.api.test_tasks import team_scoped_operator_token  # noqa: F401
+
 # ---------------------------------------------------------------------------
 # Mock tool matching ToolProtocol
 # ---------------------------------------------------------------------------
@@ -121,7 +123,7 @@ async def test_get_tool_detail_no_auth_returns_401(
 @pytest.mark.asyncio
 async def test_invoke_tool_operator_allowed(
     async_client_with_registries: AsyncClient,
-    operator_token: str,
+    team_scoped_operator_token: str,
 ) -> None:
     """POST /tools/{key} with operator token returns 200.
 
@@ -135,7 +137,7 @@ async def test_invoke_tool_operator_allowed(
     resp = await client.post(
         "/tools/test.op_invoke",
         json={"kwargs": {"x": 42}},
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert resp.status_code == 200
     data = resp.json()["data"]

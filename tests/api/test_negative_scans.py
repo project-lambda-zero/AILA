@@ -14,13 +14,13 @@ from httpx import AsyncClient
 
 @pytest.mark.asyncio
 async def test_analyze_reader_forbidden(
-    async_client: AsyncClient, reader_token: str
+    async_client: AsyncClient, team_scoped_reader_token: str
 ) -> None:
     """POST /analyze with reader token returns 403 (operator+ required)."""
     resp = await async_client.post(
         "/analyze",
         json={"query_text": "scan web01", "targets": ["web01"]},
-        headers={"Authorization": f"Bearer {reader_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
     )
     assert resp.status_code == 403
     detail = resp.json()["detail"]

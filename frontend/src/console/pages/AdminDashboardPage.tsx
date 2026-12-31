@@ -27,6 +27,8 @@ import type { WindowChromeProps } from "../contract";
 import { moduleLabel } from "../nav";
 import { ConsoleWindow } from "../window";
 import StructuredValue from "./StructuredValue";
+import { SEVERITY_CONTRACT } from "./badges";
+import { SEVC } from "./vulnerability/palette";
 
 /* ------------------------------- types ----------------------------------- */
 
@@ -54,29 +56,33 @@ interface DashboardEnvelope {
 
 /* ------------------------- severity color language ----------------------- */
 
-// A four-hue ramp drawn from the existing globals.css semantic tokens (the
-// same palette badges.tsx `severity` reads: status-err / status-warn /
-// status-signal / status-info). The bar segments and the legend swatches both
-// read this one map, so they agree by construction.
-const SEV: { key: keyof FleetStats; label: string; color: string }[] = [
-  { key: "critical_findings", label: "critical", color: "var(--status-err)" },
-  { key: "high_findings", label: "high", color: "var(--status-warn)" },
-  { key: "medium_findings", label: "medium", color: "var(--status-signal)" },
-  { key: "low_findings", label: "low", color: "var(--status-info)" },
-];
+// Ordered severity definitions are shared with vulnerability chips and charts.
+// The distribution reads that one contract, so labels and tones cannot drift.
+const SEVERITY_STATS_KEY = {
+  critical: "critical_findings",
+  high: "high_findings",
+  medium: "medium_findings",
+  low: "low_findings",
+} as const;
+
+const SEV = SEVERITY_CONTRACT.map((severity) => ({
+  key: SEVERITY_STATS_KEY[severity.key],
+  label: severity.key,
+  color: SEVC[severity.key],
+}));
 
 /* ------------------------------- styles ---------------------------------- */
 
-const sectionTitle = "font-mono text-xs uppercase tracking-[0.16em] text-muted-foreground";
+const sectionTitle = "type-label font-mono uppercase text-muted-foreground";
 const cardGrid = "grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-3";
 const card = "min-w-0 gap-1 rounded-md bg-card/85 py-3";
-const cardLabel = "font-mono text-xs uppercase tracking-[0.14em] text-muted-foreground";
-const bigNumber = "font-[var(--font-display)] text-3xl leading-none tabular-nums text-foreground";
-const caption = "font-mono text-sm leading-relaxed text-muted-foreground";
+const cardLabel = "type-label font-mono uppercase text-muted-foreground";
+const bigNumber = "type-metric font-[var(--font-display)] leading-none tabular-nums text-foreground";
+const caption = "type-body font-mono text-muted-foreground";
 const panel = "gap-3 rounded-md bg-card/85 py-3";
 const moduleGrid = "grid grid-cols-[repeat(auto-fit,minmax(280px,1fr))] gap-3";
-const emptyNote = "font-mono text-sm tracking-[0.03em] text-muted-foreground";
-const footerLine = "border-t border-border pt-3 font-mono text-sm leading-relaxed tracking-[0.03em] text-muted-foreground";
+const emptyNote = "type-helper font-mono text-muted-foreground";
+const footerLine = "type-helper border-t border-border pt-3 font-mono text-muted-foreground";
 
 /* ------------------------------ helpers ---------------------------------- */
 

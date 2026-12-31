@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -60,6 +60,50 @@ describe("ReasoningGraphReplay diff controls", () => {
     await user.click(to);
     await user.click(await screen.findByRole("option", { name: "step 2" }));
     await waitFor(() => expect(to.textContent).toContain("step 2"));
+    client.clear();
+  });
+
+  it("derives only current steps when switching investigations", async () => {
+    const diffs: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input), "http://test.local");
+      const current = url.pathname.includes("/inv-2/") ? SNAPSHOTS.slice(0, 2) : SNAPSHOTS.map((snapshot, index) => ({ ...snapshot, id: `old-${index}`, step_number: index + 10 }));
+      if (url.pathname.endsWith("/reasoning-graphs/diff")) {
+        diffs.push(url.href);
+        return jsonResponse({
+          diff: {
+            from_step: Number(url.searchParams.get("from_step")),
+            to_step: Number(url.searchParams.get("to_step")),
+            added_nodes: [], removed_nodes: [], added_edges: [], removed_edges: [],
+          },
+        });
+      }
+      return jsonResponse(current);
+    }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const user = userEvent.setup();
+    const view = render(
+      <QueryClientProvider client={client}>
+        <ReasoningGraphReplay projectId="p1" investigationId="inv-1" />
+      </QueryClientProvider>,
+    );
+    const from = await screen.findByRole("combobox", { name: "Diff from step" });
+    await user.click(from);
+    await user.click(await screen.findByRole("option", { name: "step 10" }));
+    await waitFor(() => expect(from.textContent).toContain("step 10"));
+
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <ReasoningGraphReplay projectId="p1" investigationId="inv-2" />
+      </QueryClientProvider>,
+    );
+    const currentFrom = await screen.findByRole("combobox", { name: "Diff from step" });
+    await waitFor(() => expect(currentFrom.textContent).toContain("step 1"));
+    expect(screen.getByRole("combobox", { name: "Diff to step" }).textContent).toContain("step 2");
+    await waitFor(() => expect(diffs.some((request) => request.includes("/inv-2/"))).toBe(true));
+    const currentDiffs = diffs.filter((request) => request.includes("/inv-2/"));
+    expect(currentDiffs.every((request) => request.includes("from_step=1") && request.includes("to_step=2"))).toBe(true);
+    expect(currentDiffs.some((request) => request.includes("from_step=10") || request.includes("to_step=12"))).toBe(false);
     client.clear();
   });
 });

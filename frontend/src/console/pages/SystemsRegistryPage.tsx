@@ -8,14 +8,15 @@
  */
 import type { JSX } from "react";
 
-import type { SectionRouteProps, WindowChromeProps } from "../contract";
+import type { EntityBindingProps, SectionRouteProps, WindowChromeProps } from "../contract";
 import { ConsoleWindow } from "../window";
 
 import SystemsSection from "./systems/SystemsPanel";
 
-export default function SystemsRegistryPage(props: WindowChromeProps & Pick<SectionRouteProps, "section">): JSX.Element {
+export default function SystemsRegistryPage(props: WindowChromeProps & Pick<SectionRouteProps, "section"> & EntityBindingProps): JSX.Element {
   const {
     section,
+    investigationId,
     windowId,
     title,
     isFocused,
@@ -44,7 +45,7 @@ export default function SystemsRegistryPage(props: WindowChromeProps & Pick<Sect
         <span className="systems-registry-header__subtitle">platform-owned SSH host registry</span>
       </header>
       <main className="systems-registry-main">
-        <SystemsSection initialVocabOpen={section === "systems:tags"} />
+        <SystemsSection initialVocabOpen={section === "systems:tags"} initialSelectedId={investigationId} />
       </main>
     </ConsoleWindow>
   );

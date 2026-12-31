@@ -96,7 +96,10 @@ const consentRequired: IcuHubConsentRequired = {
 
 let identity: IcuHubIdentity;
 
-function renderFlow(capability: IcuHubEmailCapability | null = null) {
+function renderFlow(
+  capability: IcuHubEmailCapability | null = null,
+  authorizedConnectionIds: readonly string[] = [],
+) {
   const onNavigate = vi.fn();
   const onClose = vi.fn();
   const view = render(
@@ -104,6 +107,7 @@ function renderFlow(capability: IcuHubEmailCapability | null = null) {
       authorizationUrl={authorizationUrl}
       identity={identity}
       capability={capability}
+      authorizedConnectionIds={authorizedConnectionIds}
       onClose={onClose}
       onNavigate={onNavigate}
     />,
@@ -145,6 +149,29 @@ afterEach(() => {
 });
 
 describe("AILA-rendered ICUHUB account flow", () => {
+  it("moves focus to the active heading after in-dialog view changes", async () => {
+    await renderSignin();
+    const signinHeading = screen.getByRole("heading", { name: "Sign in to authorize the connection" });
+    await waitFor(() => expect(signinHeading).toHaveFocus());
+
+    fireEvent.click(screen.getByRole("button", { name: "Create an ICUHUB account" }));
+    const signupHeading = screen.getByRole("heading", { name: "Create your ICUHUB account" });
+    await waitFor(() => expect(signupHeading).toHaveFocus());
+    expect(signupHeading.closest('[role="dialog"]')).not.toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Back to sign in" }));
+    await waitFor(() => expect(signinHeading).toHaveFocus());
+    fireEvent.click(screen.getByRole("button", { name: "Recover password" }));
+    const recoveryHeading = screen.getByRole("heading", { name: "Request a password recovery link" });
+    await waitFor(() => expect(recoveryHeading).toHaveFocus());
+
+    fireEvent.click(screen.getByRole("button", { name: "Back to sign in" }));
+    await waitFor(() => expect(signinHeading).toHaveFocus());
+    fireEvent.click(screen.getByRole("button", { name: "Resend verification email" }));
+    const resendHeading = screen.getByRole("heading", { name: "Resend verification email" });
+    await waitFor(() => expect(resendHeading).toHaveFocus());
+  });
+
   it("signs in locally and continues to consent without external navigation", async () => {
     const { onNavigate } = await renderSignin();
     fireEvent.change(screen.getByLabelText("Email"), { target: { value: "person@example.test" } });
@@ -245,8 +272,23 @@ describe("AILA-rendered ICUHUB account flow", () => {
     expect(window.location.search).toBe("");
     expect(window.location.hash).toBe("");
     renderFlow(capability);
-    fireEvent.change(screen.getByLabelText("New password"), { target: { value: "replacement-password-15" } });
-    fireEvent.change(screen.getByLabelText("Confirm new password"), { target: { value: "replacement-password-15" } });
+    const newPassword = screen.getByLabelText("New password") as HTMLInputElement;
+    const confirmation = screen.getByLabelText("Confirm new password") as HTMLInputElement;
+    fireEvent.change(newPassword, { target: { value: "replacement-password-15" } });
+    fireEvent.change(confirmation, { target: { value: "different-password-15" } });
+    fireEvent.click(screen.getByRole("button", { name: "Set new password" }));
+
+    const mismatch = screen.getByText("The new passwords do not match. Correct either password and submit again.");
+    expect(newPassword).toHaveFocus();
+    expect(newPassword).toHaveAttribute("aria-invalid", "true");
+    expect(confirmation).toHaveAttribute("aria-invalid", "true");
+    expect(newPassword.getAttribute("aria-describedby")).toBe(mismatch.id);
+    expect(confirmation.getAttribute("aria-describedby")).toBe(mismatch.id);
+    expect(newPassword.value).toBe("replacement-password-15");
+    expect(confirmation.value).toBe("different-password-15");
+    expect(api.confirmRecovery).not.toHaveBeenCalled();
+
+    fireEvent.change(confirmation, { target: { value: "replacement-password-15" } });
     fireEvent.click(screen.getByRole("button", { name: "Set new password" }));
 
     expect((screen.getByLabelText("New password") as HTMLInputElement).value).toBe("");
@@ -261,6 +303,26 @@ describe("AILA-rendered ICUHUB account flow", () => {
     expect(onNavigate).not.toHaveBeenCalled();
     expect(document.documentElement.innerHTML).not.toContain("replacement-password-15");
     expect(document.documentElement.innerHTML).not.toContain("recovery-capability");
+  });
+
+  it("preserves application history state and unrelated capability URL data", () => {
+    const state = { ailaWorkstreamId: "workstream-7", ailaConsoleWindowId: "window-3" };
+    const historyLength = window.history.length;
+    window.history.replaceState(
+      state,
+      "",
+      `/?settings=icuhub&icuhub_auth=recover&keep=tenant#token=recovery-capability&request_id=${requestId}&section=security`,
+    );
+
+    expect(consumeIcuHubEmailCapability()).toEqual({
+      kind: "recover",
+      token: "recovery-capability",
+      requestId,
+    });
+    expect(window.history.state).toEqual(state);
+    expect(window.location.search).toBe("?keep=tenant");
+    expect(window.location.hash).toBe("#section=security");
+    expect(window.history.length).toBe(historyLength);
   });
 
   it("verifies email, approves only selected connections, and navigates only to the AILA callback", async () => {
@@ -283,13 +345,15 @@ describe("AILA-rendered ICUHUB account flow", () => {
     expect(onNavigate).not.toHaveBeenCalled();
 
     const approve = screen.getByRole("button", { name: "Approve authorization" }) as HTMLButtonElement;
-    expect(approve.disabled).toBe(false);
-    expect(screen.getByRole("checkbox", { name: /Jira production/ }).getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByRole("checkbox", { name: /GitLab development/ }).getAttribute("aria-checked")).toBe("true");
-    fireEvent.click(screen.getByRole("checkbox", { name: /Jira production/ }));
-    fireEvent.click(screen.getByRole("checkbox", { name: /GitLab development/ }));
+    const jira = screen.getByRole("checkbox", { name: /Jira production/ });
+    const gitlab = screen.getByRole("checkbox", { name: /GitLab development/ });
     expect(approve.disabled).toBe(true);
-    fireEvent.click(screen.getByRole("checkbox", { name: /GitLab development/ }));
+    expect(jira.getAttribute("aria-checked")).toBe("false");
+    expect(gitlab.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(jira);
+    fireEvent.click(gitlab);
+    expect(approve.disabled).toBe(false);
+    fireEvent.click(jira);
     expect(approve.disabled).toBe(false);
     fireEvent.click(approve);
     await waitFor(() => expect(onNavigate).toHaveBeenCalledWith(callbackUrl));
@@ -324,17 +388,44 @@ describe("AILA-rendered ICUHUB account flow", () => {
     }), expect.anything());
   });
 
-  it("preselects every active full connection and submits exactly that initial grant", async () => {
+  it("defaults a new full grant to no connections and offers explicit select all", async () => {
     api.getAuthorization.mockResolvedValue(consentRequired);
     const { onNavigate } = renderFlow();
     expect(await screen.findByRole("heading", { name: "Authorize ICUHUB connections" })).toBeTruthy();
+    const approve = screen.getByRole("button", { name: "Approve authorization" }) as HTMLButtonElement;
+    expect(approve.disabled).toBe(true);
+    expect(screen.getByRole("checkbox", { name: /Jira production/ }).getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByRole("checkbox", { name: /GitLab development/ }).getAttribute("aria-checked")).toBe("false");
 
-    fireEvent.click(screen.getByRole("button", { name: "Approve authorization" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select all connections" }));
+    expect(approve.disabled).toBe(false);
+    fireEvent.click(approve);
 
     await waitFor(() => expect(onNavigate).toHaveBeenCalledWith(callbackUrl));
     expect(api.submitConsent).toHaveBeenCalledWith(authorizationUrl, expect.objectContaining({
       decision: "approve",
       connectionIds: ["connection-1", "connection-2"],
+    }), expect.anything());
+  });
+
+  it("preselects only the exact existing grant and highlights new execution access", async () => {
+    api.getAuthorization.mockResolvedValue({
+      ...consentRequired,
+      scopes: [...consentRequired.scopes, "actions:execute"],
+    });
+    const { onNavigate } = renderFlow(null, ["connection-2"]);
+    expect(await screen.findByRole("heading", { name: "Authorize ICUHUB connections" })).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: /Jira production/ }).getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByRole("checkbox", { name: /GitLab development/ }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText("· Not in current grant")).toBeTruthy();
+    expect(screen.getByText("· Currently authorized")).toBeTruthy();
+    expect(screen.getAllByText("— permits executing connector operations")).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve authorization" }));
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledWith(callbackUrl));
+    expect(api.submitConsent).toHaveBeenCalledWith(authorizationUrl, expect.objectContaining({
+      decision: "approve",
+      connectionIds: ["connection-2"],
     }), expect.anything());
   });
 

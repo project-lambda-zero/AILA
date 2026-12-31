@@ -21,8 +21,15 @@ def _seed_session(
     user_id: str,
     session_id: str,
     title: str = "T",
+    team_id: str | None = None,
 ) -> SessionRecord:
-    rec = SessionRecord(id=session_id, user_id=user_id, title=title, created_at=utc_now())
+    rec = SessionRecord(
+        id=session_id,
+        user_id=user_id,
+        title=title,
+        created_at=utc_now(),
+        team_id=team_id,
+    )
     with session_scope() as s:
         s.add(rec)
         s.commit()
@@ -50,15 +57,20 @@ async def test_list_sessions_returns_caller_only(
     async_client: AsyncClient,
     reader_key_record,
     admin_key_record,
-    reader_token: str,
+    team_scoped_reader_token: str,
 ) -> None:
     """GET /sessions returns only the caller's sessions (D-25 scoping)."""
-    _seed_session(reader_key_record.id, "sess-reader-1", "Reader chat")
+    _seed_session(
+        reader_key_record.id,
+        "sess-reader-1",
+        "Reader chat",
+        team_id=reader_key_record.team_id,
+    )
     _seed_session(admin_key_record.id, "sess-admin-1", "Admin chat")
 
     response = await async_client.get(
         "/sessions",
-        headers={"Authorization": f"Bearer {reader_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
     )
     assert response.status_code == 200
     data = response.json()["data"]
@@ -71,16 +83,21 @@ async def test_list_sessions_returns_caller_only(
 async def test_list_sessions_includes_preview_and_count(
     async_client: AsyncClient,
     reader_key_record,
-    reader_token: str,
+    team_scoped_reader_token: str,
 ) -> None:
     """last_message_preview + message_count populate from SessionMessageRecord."""
-    _seed_session(reader_key_record.id, "sess-preview-1", "P")
+    _seed_session(
+        reader_key_record.id,
+        "sess-preview-1",
+        "P",
+        team_id=reader_key_record.team_id,
+    )
     _seed_message("sess-preview-1", "user", "Hello")
     _seed_message("sess-preview-1", "assistant", "Hi there friend")
 
     response = await async_client.get(
         "/sessions",
-        headers={"Authorization": f"Bearer {reader_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
     )
     assert response.status_code == 200
     items = response.json()["data"]["items"]
@@ -94,12 +111,12 @@ async def test_list_sessions_includes_preview_and_count(
 @pytest.mark.asyncio
 async def test_list_sessions_empty_for_new_user(
     async_client: AsyncClient,
-    reader_token: str,
+    team_scoped_reader_token: str,
 ) -> None:
     """A reader with no sessions gets total=0, items=[]."""
     response = await async_client.get(
         "/sessions",
-        headers={"Authorization": f"Bearer {reader_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
     )
     assert response.status_code == 200
     data = response.json()["data"]

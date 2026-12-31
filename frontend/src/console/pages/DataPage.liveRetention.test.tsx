@@ -82,6 +82,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fakeFetch);
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   container = document.createElement("div");
+  window.history.replaceState(null, "", "/");
   document.body.append(container);
   root = createRoot(container);
 });

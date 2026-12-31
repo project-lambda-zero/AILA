@@ -81,6 +81,8 @@ export interface LiveEvent {
   project: ProjectStatusChange | null;
   /** Set for session.changed and session.message_changed frames. */
   session: SessionChange | null;
+  /** Structured payload parsed once at ingestion for memoized feed rows. */
+  structuredValue: Record<string, unknown> | null;
   /** One-line rendering of the payload for the feed. */
   summary: string;
 }
@@ -145,7 +147,7 @@ function parseLiveEvent(msg: SseMessage, seq: number): LiveEvent {
         : data
           ? JSON.stringify(data)
           : msg.data;
-  return { seq, type: msg.event, timestamp, investigation, project, session, summary };
+  return { seq, type: msg.event, timestamp, investigation, project, session, structuredValue: data, summary };
 }
 
 function invalidateInvestigationLists(qc: QueryClient, module: GenericInvestigationModule): void {

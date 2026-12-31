@@ -47,9 +47,11 @@ __all__ = [
     "INVESTIGATION_STATUS_CHANGED",
     "PROJECT_STATUS_CHANGED",
     "QUEUE_MAXSIZE",
+    "STREAM_REVALIDATE",
     "emit_platform_event",
     "install_investigation_status_forwarder",
     "investigation_status_recipients",
+    "notify_stream_revalidation",
     "subscribe_user",
     "uninstall_investigation_status_forwarder",
     "unsubscribe_user",
@@ -64,9 +66,10 @@ from datetime import UTC, datetime
 from sqlalchemy import or_
 from sqlmodel import select
 
+from ..platform.events.bus import publish
 from ..platform.events.bus import subscribe as bus_subscribe
 from ..platform.events.bus import unsubscribe as bus_unsubscribe
-from ..platform.events.domain_events import DomainEvent, EntityStatusChanged
+from ..platform.events.domain_events import DomainEvent, EntityStatusChanged, EntityStatusChangedPayload
 from ..platform.sse import QUEUE_MAXSIZE, UserFanoutRegistry
 from ..storage.database import async_session_scope
 from ..storage.db_models import TeamMemberRecord, UserRecord
@@ -74,6 +77,8 @@ from .auth import TeamContext
 
 INVESTIGATION_STATUS_CHANGED = "investigation.status_changed"
 PROJECT_STATUS_CHANGED = "project.status_changed"
+STREAM_REVALIDATE = "stream.revalidate"
+_STREAM_REVALIDATE_ENTITY = "stream.authorization"
 
 # ``entity_kind`` -> (SSE event type, payload key carrying the entity id).
 _STATUS_FRAMES: dict[str, tuple[str, str]] = {
@@ -148,6 +153,33 @@ async def emit_platform_event(
     await _registry.emit(_subscription_key(user_id, None, cross_team=True), payload)
 
 
+async def _deliver_stream_revalidation(event: EntityStatusChanged) -> None:
+    await emit_platform_event(
+        event.payload.entity_id,
+        STREAM_REVALIDATE,
+        {"reason": event.payload.status},
+        team_id=event.team_id,
+    )
+
+
+def notify_stream_revalidation(user_id: str, *, team_id: str | None, reason: str) -> None:
+    """Wake resource streams after a committed principal or membership change.
+
+    EntityStatusChanged uses the established domain-event journal and Redis
+    bridge, so the signal also reaches API processes other than the writer.
+    """
+    publish(EntityStatusChanged(
+        team_id=team_id,
+        source_module="platform",
+        payload=EntityStatusChangedPayload(
+            module_id="platform",
+            entity_kind=_STREAM_REVALIDATE_ENTITY,
+            entity_id=user_id,
+            status=reason,
+        ),
+    ))
+
+
 async def investigation_status_recipients(team_id: str | None) -> list[str]:
     """Return the user ids that may see an investigation owned by ``team_id``.
 
@@ -190,18 +222,25 @@ _forwarder_loop: asyncio.AbstractEventLoop | None = None
 
 
 def _forward_investigation_status(event: DomainEvent) -> None:
-    """DomainEventBus subscriber: push investigation and project status changes to SSE.
+    """Forward status changes and authorization revalidation signals to SSE.
 
     Runs on whatever thread published (request handler, consumer task,
     worker thread), so delivery is handed to the API event loop that owns
     the SSE queues.
     """
-    if not isinstance(event, EntityStatusChanged) or event.payload.entity_kind not in _STATUS_FRAMES:
+    if not isinstance(event, EntityStatusChanged):
+        return
+    if event.payload.entity_kind not in {_STREAM_REVALIDATE_ENTITY, *_STATUS_FRAMES}:
         return
     loop = _forwarder_loop
     if loop is None or loop.is_closed():
         return
-    future = asyncio.run_coroutine_threadsafe(_deliver_investigation_status(event), loop)
+    delivery = (
+        _deliver_stream_revalidation(event)
+        if event.payload.entity_kind == _STREAM_REVALIDATE_ENTITY
+        else _deliver_investigation_status(event)
+    )
+    future = asyncio.run_coroutine_threadsafe(delivery, loop)
 
     def _log_failure(done: Future[None]) -> None:
         if not done.cancelled() and (exc := done.exception()) is not None:

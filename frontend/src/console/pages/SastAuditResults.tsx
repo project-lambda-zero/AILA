@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useMemo, useState, type JSX } from "react";
 
 import { apiFetch } from "../../api/client";
-import { asRecord, readNum, readRecordArray, readStr } from "../../api/parse";
+import { apiErrDetail, asRecord, readNum, readRecordArray, readStr } from "../../api/parse";
 import type { Investigation } from "../../api/types";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -100,13 +100,14 @@ function sortLoadedResults(results: SastResult[], sort: SastSort): Array<{ resul
 function parseLocation(value: unknown): SastDiagnosticLocation | null {
   const row = asRecord(value);
   if (!row) return null;
-  return {
+  const location = {
     path: readStr(row, "path"),
     lineStart: readNum(row, "line_start"),
     lineEnd: readNum(row, "line_end"),
     columnStart: readNum(row, "column_start"),
     columnEnd: readNum(row, "column_end"),
   };
+  return Object.values(location).some((value) => value !== null) ? location : null;
 }
 
 function parseDiagnostic(value: unknown): SastDiagnostic | null {
@@ -136,15 +137,18 @@ function parseDiagnostic(value: unknown): SastDiagnostic | null {
 
 function parseAggregate(value: unknown): SastAggregate {
   const row = asRecord(value);
-  if (!row) return { parentStatus: "unknown", results: [], statusCounts: {}, diagnostics: [] };
-  const rawResults = Array.isArray(row.results) ? row.results : [];
-  const results = rawResults.flatMap((item) => {
+  if (!row) throw new Error("Malformed SAST audit aggregate: expected a JSON object.");
+  const parentStatus = readStr(row, "parent_status");
+  if (!parentStatus) throw new Error("Malformed SAST audit aggregate: parent_status is required.");
+  if (!Array.isArray(row.results)) throw new Error("Malformed SAST audit aggregate: results must be an array.");
+  const results = row.results.map((item, index): SastResult => {
     const result = asRecord(item);
-    if (!result) return [];
-    const skillId = readStr(result, "skill_id");
-    const investigationId = readStr(result, "investigation_id");
-    if (!skillId || !investigationId) return [];
-    return [{
+    const skillId = result ? readStr(result, "skill_id") : null;
+    const investigationId = result ? readStr(result, "investigation_id") : null;
+    if (!result || !skillId || !investigationId) {
+      throw new Error(`Malformed SAST audit aggregate: invalid result at index ${index}.`);
+    }
+    return {
       skillId,
       title: readStr(result, "title") ?? skillId,
       phase: readStr(result, "phase") ?? "detection",
@@ -153,19 +157,33 @@ function parseAggregate(value: unknown): SastAggregate {
       outcomeKind: readStr(result, "outcome_kind"),
       confidence: readStr(result, "confidence"),
       summary: readStr(result, "summary"),
-    }];
+    };
   });
-  const rawCounts = asRecord(row.status_counts) ?? {};
-  const statusCounts = Object.fromEntries(Object.entries(rawCounts).map(([key, count]) => [key, typeof count === "number" ? count : 0]));
-  return {
-    parentStatus: readStr(row, "parent_status") ?? "unknown",
-    results,
-    statusCounts,
-    diagnostics: readRecordArray(row, "diagnostics").flatMap((item) => {
-      const diagnostic = parseDiagnostic(item);
-      return diagnostic ? [diagnostic] : [];
-    }),
-  };
+  const rawCounts = asRecord(row.status_counts);
+  if (!rawCounts) throw new Error("Malformed SAST audit aggregate: status_counts must be an object.");
+  const statusCounts = Object.fromEntries(Object.entries(rawCounts).map(([key, count]) => {
+    if (typeof count !== "number" || !Number.isInteger(count) || count < 0) {
+      throw new Error(`Malformed SAST audit aggregate: invalid status count for ${key}.`);
+    }
+    return [key, count];
+  }));
+  if (row.diagnostics !== undefined && !Array.isArray(row.diagnostics)) {
+    throw new Error("Malformed SAST audit aggregate: diagnostics must be an array.");
+  }
+  const diagnostics = (Array.isArray(row.diagnostics) ? row.diagnostics : []).map((item, index) => {
+    const diagnostic = parseDiagnostic(item);
+    if (!diagnostic) throw new Error(`Malformed SAST audit aggregate: invalid diagnostic at index ${index}.`);
+    const source = asRecord(item);
+    const related = source?.related_locations;
+    if (related !== undefined && !Array.isArray(related)) {
+      throw new Error(`Malformed SAST audit aggregate: invalid related locations at diagnostic ${index}.`);
+    }
+    if (Array.isArray(related) && related.some((location) => parseLocation(location) === null)) {
+      throw new Error(`Malformed SAST audit aggregate: invalid related location at diagnostic ${index}.`);
+    }
+    return diagnostic;
+  });
+  return { parentStatus, results, statusCounts, diagnostics };
 }
 
 function SastQueryError({ message, detail, onRetry, retrying }: {
@@ -228,7 +246,7 @@ export default function SastAuditResults({ targetId, onOpenXray }: {
   );
   if (auditsQ.isError) return (
     <SastQueryError
-      message={`Could not load prepared SAST audits: ${auditsQ.error instanceof Error ? auditsQ.error.message : "Request failed."}`}
+      message={`Could not load prepared SAST audits: ${apiErrDetail(auditsQ.error)}`}
       onRetry={() => void auditsQ.refetch()}
       retrying={auditsQ.isFetching}
     />
@@ -241,7 +259,7 @@ export default function SastAuditResults({ targetId, onOpenXray }: {
   if (aggregateQ.isError) return (
     <SastQueryError
       message="The SAST audit aggregate could not be loaded."
-      detail={aggregateQ.error instanceof Error ? aggregateQ.error.message : "Request failed."}
+      detail={apiErrDetail(aggregateQ.error)}
       onRetry={() => void aggregateQ.refetch()}
       retrying={aggregateQ.isFetching}
     />

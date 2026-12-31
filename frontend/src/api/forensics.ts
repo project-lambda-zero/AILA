@@ -12,6 +12,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ApiError, apiFetch, authorizedFetch } from "./client";
 import {
   asRecord,
+  expectRecordArray,
   readBool,
   readNum,
   readRecordArray,
@@ -29,15 +30,10 @@ const numText = (o: Obj, k: string): string | null => {
   return n === null ? null : String(n);
 };
 
-/** Parse a JSON array response, keeping only object elements. */
-export function parseRows<T>(raw: unknown, parse: (o: Obj) => T): T[] {
-  if (!Array.isArray(raw)) return [];
-  const out: T[] = [];
-  for (const el of raw) {
-    const o = asRecord(el);
-    if (o) out.push(parse(o));
-  }
-  return out;
+/** Parse a JSON array response. Any contract violation is an error: silently
+ * dropping a malformed evidence row would make a partial response look clean. */
+export function parseRows<T>(raw: unknown, parse: (o: Obj) => T, resource = "response"): T[] {
+  return expectRecordArray(raw, `Malformed forensics ${resource}`).map(parse);
 }
 
 /** Parse a single-object response; a non-object body is a contract break. */
@@ -134,8 +130,9 @@ export interface EvidencePage {
 }
 
 export function parseEvidencePage(raw: unknown): EvidencePage {
-  const o = asRecord(raw) ?? {};
-  return { items: parseRows(o.items, parseEvidenceItem), total: readNum(o, "total") };
+  const o = asRecord(raw);
+  if (!o) throw new Error("Malformed forensics evidence page: expected an object.");
+  return { items: parseRows(o.items, parseEvidenceItem, "evidence page items"), total: readNum(o, "total") };
 }
 
 /* --- artifacts -------------------------------------------------------- */
@@ -229,8 +226,9 @@ export interface ArtifactPage {
 }
 
 export function parseArtifactPage(raw: unknown): ArtifactPage {
-  const o = asRecord(raw) ?? {};
-  return { items: parseRows(o.items, parseArtifact), total: readNum(o, "total") };
+  const o = asRecord(raw);
+  if (!o) throw new Error("Malformed forensics artifact page: expected an object.");
+  return { items: parseRows(o.items, parseArtifact, "artifact page items"), total: readNum(o, "total") };
 }
 
 /** Download path for a carved file (GET /pcap/carved/{sha256}). */
@@ -652,10 +650,17 @@ export interface StructuredAnalysis {
 }
 
 export function parseStructuredAnalysis(raw: unknown, sectionKeys: readonly string[], statsKey: string | null): StructuredAnalysis {
-  const o = asRecord(raw) ?? {};
+  const o = asRecord(raw);
+  if (!o) throw new Error("Malformed forensics structured analysis: expected an object.");
   const sections: Record<string, Obj[]> = {};
-  for (const k of sectionKeys) sections[k] = readRecordArray(o, k);
-  return { stats: statsKey ? asRecord(o[statsKey]) : null, sections };
+  for (const k of sectionKeys) {
+    sections[k] = o[k] === undefined ? [] : parseRows(o[k], (row) => row, `structured analysis section ${k}`);
+  }
+  const stats = statsKey ? asRecord(o[statsKey]) : null;
+  if (statsKey && o[statsKey] !== undefined && o[statsKey] !== null && !stats) {
+    throw new Error(`Malformed forensics structured analysis ${statsKey}: expected an object.`);
+  }
+  return { stats, sections };
 }
 
 /* --- authenticated download ------------------------------------------- */

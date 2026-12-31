@@ -763,7 +763,7 @@ export const PAGE_CONFIGS = {
           { name: "label", label: "label", type: "text", placeholder: "human-readable name" },
           {
             name: "team_id",
-            label: "team id (god-tier only)",
+            label: "team id (platform administrators only)",
             type: "text",
             placeholder: "blank = your own team",
             godTierOnly: true,
@@ -1584,29 +1584,148 @@ export const PAGE_CONFIGS = {
 /** DELETE wiring per page (a delete button with confirm is legitimate human
  * UI). Create/update are handled by dedicated typed forms + wizards, NOT here.
  * `{id}` / `{scope}` are filled from the selected row + active scope. */
-const DELETES: Record<string, { delete: string; idField?: string }> = {
-  "vr:workspaces": { delete: "/vr/workspaces/{id}" },
+const DELETES: Record<string, Pick<PageConfig, "delete" | "idField" | "deleteConsequence">> = {
+  "vr:workspaces": {
+    delete: "/vr/workspaces/{id}",
+    deleteConsequence: {
+      actionLabel: "Delete workspace permanently",
+      consequence: "This permanently deletes the empty workspace. The server refuses deletion while targets still belong to it.",
+      recovery: "No undo is available; move or delete its targets first, or recreate the workspace after deletion.",
+    },
+  },
   // vr:targets delete lives in the bespoke VRTargetDetail action toolbar
   // (with kind/state-aware siblings), so no generic header delete here.
-  "vr:investigations": { delete: "/vr/investigations/{id}" },
-  "vr:patterns": { delete: "/vr/patterns/{id}" },
-  "vr:disclosures": { delete: "/vr/disclosures/{id}" },
-  "vr:fuzz-campaigns": { delete: "/vr/fuzz/campaigns/{id}" },
-  "malware:workspaces": { delete: "/malware/workspaces/{id}" },
+  "vr:investigations": {
+    delete: "/vr/investigations/{id}",
+    deleteConsequence: {
+      actionLabel: "Delete investigation permanently",
+      consequence: "This permanently deletes the investigation, its branches, messages, outcomes, and target links. Referencing patterns remain but are de-linked.",
+      recovery: "No undo is available.",
+    },
+  },
+  "vr:patterns": {
+    delete: "/vr/patterns/{id}",
+    deleteConsequence: {
+      actionLabel: "Delete pattern permanently",
+      consequence: "This permanently deletes the pattern; it does not delete investigations or other records.",
+      recovery: "No undo is available; the pattern would need to be recreated.",
+    },
+  },
+  "vr:disclosures": {
+    delete: "/vr/disclosures/{id}",
+    deleteConsequence: {
+      actionLabel: "Delete disclosure permanently",
+      consequence: "This permanently deletes the disclosure submission record. Its associated finding is retained.",
+      recovery: "No undo is available; a new submission would need to be created.",
+    },
+  },
+  "vr:fuzz-campaigns": {
+    delete: "/vr/fuzz/campaigns/{id}",
+    deleteConsequence: {
+      actionLabel: "Delete campaign permanently",
+      consequence: "This permanently deletes the fuzz campaign and its crash records. The target and findings promoted from crashes are retained, but promoted findings lose a valid campaign back-link.",
+      recovery: "No undo is available.",
+    },
+  },
+  "malware:workspaces": {
+    delete: "/malware/workspaces/{id}",
+    deleteConsequence: {
+      actionLabel: "Archive workspace",
+      consequence: "This marks the workspace archived; its records are not permanently deleted.",
+      recovery: "Restore it in the workspace editor by setting status to active.",
+    },
+  },
   // malware:targets delete lives in the bespoke MalwareTargetDetail action
   // toolbar (soft-archive + state-aware siblings), so no generic header
   // delete here -- mirrors vr:targets above.
-  "malware:projects": { delete: "/malware/projects/{id}" },
-  "malware:investigations": { delete: "/malware/investigations/{id}" },
-  "malware:patterns": { delete: "/malware/patterns/{id}" },
-  "malware:findings": { delete: "/malware/findings/{id}" },
-  "malware:families": { delete: "/malware/families/{id}" },
-  "malware:playbooks": { delete: "/malware/playbooks/{id}" },
-  "admin:teams": { delete: "/admin/teams/{id}" },
-  "admin:oidc-providers": { delete: "/auth/oidc/providers/{id}" },
-  "admin:automation": { delete: "/automation/schedules/{id}" },
-  "admin:scheduled-reports": { delete: "/scheduled-reports/{id}" },
-  "admin:mcp-instances": { delete: "/platform/mcp/instances/{id}" },
+  "malware:projects": {
+    delete: "/malware/projects/{id}",
+    deleteConsequence: {
+      actionLabel: "Archive project",
+      consequence: "This marks the project archived and removes it from active project views without permanently deleting it.",
+      recovery: "The project is retained; this generic dialog provides no restore action.",
+    },
+  },
+  "malware:investigations": {
+    delete: "/malware/investigations/{id}",
+    deleteConsequence: {
+      actionLabel: "Abandon investigation",
+      consequence: "This marks the investigation abandoned and records its stop time; its analysis history is retained.",
+      recovery: "The investigation is retained; use its owning workflow for any available resume action.",
+    },
+  },
+  "malware:patterns": {
+    delete: "/malware/patterns/{id}",
+    deleteConsequence: {
+      actionLabel: "Archive pattern",
+      consequence: "This marks the pattern archived without permanently deleting its content.",
+      recovery: "Restore it in the pattern editor by setting status to active.",
+    },
+  },
+  "malware:findings": {
+    delete: "/malware/findings/{id}",
+    deleteConsequence: {
+      actionLabel: "Delete finding permanently",
+      consequence: "This permanently deletes the finding and all of its workflow-history records in one transaction.",
+      recovery: "No undo is available.",
+    },
+  },
+  "malware:families": {
+    delete: "/malware/families/{id}",
+    deleteConsequence: {
+      actionLabel: "Archive family",
+      consequence: "This marks the malware family archived without permanently deleting its metadata.",
+      recovery: "Restore it in the family editor by setting status to active.",
+    },
+  },
+  "malware:playbooks": {
+    delete: "/malware/playbooks/{id}",
+    deleteConsequence: {
+      actionLabel: "Archive playbook",
+      consequence: "This marks the playbook archived without permanently deleting its steps or family assignments.",
+      recovery: "Restore it in the playbook editor by setting status to active.",
+    },
+  },
+  "admin:teams": {
+    delete: "/admin/teams/{id}",
+    deleteConsequence: {
+      actionLabel: "Delete team",
+      consequence: "This soft-deletes the team and removes its memberships. The server refuses deletion while the team still owns systems.",
+      recovery: "Memberships are not restored by this console; reassign owned systems before deletion. No undelete action is provided here.",
+    },
+  },
+  "admin:oidc-providers": {
+    delete: "/auth/oidc/providers/{id}",
+    deleteConsequence: {
+      actionLabel: "Delete provider permanently",
+      consequence: "This permanently deletes the OIDC provider and its stored client-secret record, disabling that sign-in configuration.",
+      recovery: "No undo is available; the provider and secret would need to be configured again.",
+    },
+  },
+  "admin:automation": {
+    delete: "/automation/schedules/{id}",
+    deleteConsequence: {
+      actionLabel: "Delete schedule",
+      consequence: "This disables and tombstones the automation schedule with an audit reason instead of permanently erasing its history.",
+      recovery: "The tombstone is retained for audit; this console provides no undelete action.",
+    },
+  },
+  "admin:scheduled-reports": {
+    delete: "/scheduled-reports/{id}",
+    deleteConsequence: {
+      actionLabel: "Delete scheduled report permanently",
+      consequence: "This permanently deletes the scheduled-report configuration and stops its future scheduled deliveries.",
+      recovery: "No undo is available; the schedule would need to be recreated.",
+    },
+  },
+  "admin:mcp-instances": {
+    delete: "/platform/mcp/instances/{id}",
+    deleteConsequence: {
+      actionLabel: "Remove MCP registration",
+      consequence: "This permanently removes the MCP instance from AILA's catalog; it does not administer or erase the external server.",
+      recovery: "No undo is available; register and approve the instance again if needed.",
+    },
+  },
 };
 
 for (const [key, m] of Object.entries(DELETES)) {

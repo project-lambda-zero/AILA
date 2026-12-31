@@ -55,7 +55,7 @@ def _endpoint(path: str, method: str):
 
 
 def _admin() -> AuthContext:
-    return AuthContext(user_id="admin", role="admin", auth_type="user", team_id=None)
+    return AuthContext(user_id="admin", role="admin", auth_type="user", team_id=None, is_platform_admin=True)
 
 
 async def _count(model, project_id: str) -> int:

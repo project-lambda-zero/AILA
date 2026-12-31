@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 import pytest
 from sqlmodel import select
 
+from aila.modules.vr.config_schema import VRConfigSchema
 from aila.modules.vr.db_models import (
     VRInvestigationBranchRecord,
     VRInvestigationOutcomeRecord,
@@ -24,6 +25,8 @@ from aila.modules.vr.db_models import (
 from aila.modules.vr.services.investigation_finalizers import (
     synthesize_no_finding_for_investigation as vr_synthesize_no_finding_for_investigation,
 )
+from aila.platform.config import PlatformConfigSchema
+from aila.platform.config_base import _shared_registry
 from aila.platform.contracts.enums import BranchStatus, InvestigationStatus
 from aila.platform.services import investigation_finalizers as platform_fin
 from aila.platform.services.resilience import (
@@ -196,28 +199,30 @@ class TestRetryableInfraClasses:
 
 # ---------------------------------------------------------------------------
 # DB-backed integration test: proves the finalizer wires the classifier and
-# downgrades a multi-turn all-stale investigation to FAILED with a distinct
+# downgrades a multi-turn all-stale investigation to STALLED with a distinct
 # closed_reason. Guarded by test_db so a missing Postgres skips cleanly
 # (the outer suite reports it rather than the classifier tests failing).
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_finalizer_downgrades_stale_multi_turn_run_to_failed(
+async def test_finalizer_downgrades_stale_multi_turn_run_to_stalled(
     test_db, monkeypatch,  # noqa: ARG001 -- fixture wires the test DB
 ) -> None:
-    """Multi-turn investigation whose branches all closed stale => FAILED.
+    """Multi-turn investigation whose branches all closed stale => STALLED.
 
     Reproduces the RFC-07 gap: the outer LLM-health gate reads healthy at
     finalizer time, every branch is terminal via stale_no_progress_*, and
     without the classifier the previous behaviour would write a clean
     audit_memo outcome that reads as "we audited and found nothing".
-    Expected new behaviour: investigation flips to FAILED, orphan branches
+    Expected new behaviour: investigation flips to STALLED, orphan branches
     close with reason=auto_closed_infra, no outcome row is written.
     """
     # Pin the outer LLM-health gate to healthy so we exercise the classifier
     # path -- otherwise the whole tick short-circuits with return 0 before
     # ever reaching the tail-death classification.
+    await _shared_registry().register("platform", PlatformConfigSchema)
+    await _shared_registry().register("vr", VRConfigSchema)
     monkeypatch.setattr(
         platform_fin, "is_llm_recently_unhealthy", lambda window_s=600.0: False,
     )
@@ -288,8 +293,8 @@ async def test_finalizer_downgrades_stale_multi_turn_run_to_failed(
             )
         ).first()
         status_value = row if isinstance(row, str) else row[0]
-        assert status_value == InvestigationStatus.FAILED.value, (
-            f"expected FAILED after infra_death downgrade, got {status_value!r}"
+        assert status_value == InvestigationStatus.STALLED.value, (
+            f"expected STALLED after infra_death downgrade, got {status_value!r}"
         )
 
         outcome_count_rows = (

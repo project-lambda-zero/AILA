@@ -124,9 +124,9 @@ export function AutomationScheduleDetail({
     <div className="automation-schedule-detail">
       {tombstoned ? (
         <Alert>
-          <AlertTitle>Schedule tombstoned</AlertTitle>
+          <AlertTitle>Schedule deleted</AlertTitle>
           <AlertDescription>
-            Future dispatch is blocked. Occurrence history and assessment links are retained. Tombstoning did not cancel active local or remote work.
+            Future dispatch is blocked. Occurrence history and assessment links are retained. Deleting the schedule did not cancel active local or remote work.
           </AlertDescription>
         </Alert>
       ) : null}
@@ -135,7 +135,7 @@ export function AutomationScheduleDetail({
         <div><dt>Action</dt><dd>{schedule.action_id}</dd></div>
         <div><dt>Target</dt><dd>{schedule.target_name}</dd></div>
         <div><dt>Cron</dt><dd>{schedule.cron_expression} · {schedule.cron_timezone}</dd></div>
-        <div><dt>State</dt><dd>{tombstoned ? "Tombstoned" : schedule.enabled ? "Enabled" : "Paused"}</dd></div>
+        <div><dt>State</dt><dd>{tombstoned ? "Deleted" : schedule.enabled ? "Enabled" : "Paused"}</dd></div>
         <div><dt>Revision</dt><dd>{schedule.revision}</dd></div>
         <div><dt>Creator</dt><dd>{schedule.created_by}</dd></div>
         <div><dt>Current owner</dt><dd>{schedule.owner_user_id ?? "Not recorded"}</dd></div>
@@ -183,9 +183,9 @@ export function AutomationScheduleDetail({
                 <dl className="automation-detail-facts">
                   <div><dt>Occurrence UTC</dt><dd>{run.occurrence_at}</dd></div>
                   <div><dt>Started</dt><dd>{run.started_at}</dd></div>
-                  <div><dt>Finished</dt><dd>{run.finished_at ?? "Not terminal"}</dd></div>
+                  <div><dt>Finished</dt><dd>{run.finished_at ?? "Not finished"}</dd></div>
                   <div><dt>Task</dt><dd>{run.task_id ?? "No task submitted"}</dd></div>
-                  {run.coalesced_into_run_id ? <div><dt>Coalesced into</dt><dd>{run.coalesced_into_run_id}</dd></div> : null}
+                  {run.coalesced_into_run_id ? <div><dt>Combined with occurrence</dt><dd>{run.coalesced_into_run_id}</dd></div> : null}
                   {run.detail ? <div><dt>Dispatch detail</dt><dd>{run.detail}</dd></div> : null}
                 </dl>
                 {run.linked_assessment_id && onOpenPage ? (

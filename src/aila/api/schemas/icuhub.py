@@ -33,8 +33,6 @@ class IcuHubConnectionView(_ApiModel):
     manifest_version: str | None
     health_status: str | None
     last_health_at: datetime | None
-    enrollment_status: str | None
-    configured_secrets: list[str]
     last_synced_at: datetime
 
 

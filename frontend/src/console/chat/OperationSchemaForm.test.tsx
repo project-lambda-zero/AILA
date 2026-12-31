@@ -50,7 +50,82 @@ const schema: JsonSchema = {
   },
 };
 
+const forcepointGetIncidentsSchema: JsonSchema = {
+  additionalProperties: false,
+  allOf: [{
+    if: { properties: { type: { const: "DISCOVERY" } }, required: ["type"] },
+    then: { not: { anyOf: [
+      { required: ["destination"] }, { required: ["policies"] }, { required: ["action"] },
+      { required: ["source"] }, { required: ["endpoint_type"] }, { required: ["channel"] },
+    ] } },
+  }],
+  oneOf: [{
+    title: "ID mode",
+    not: { anyOf: [
+      { required: ["action"] }, { required: ["analyzed_by"] }, { required: ["assigned_to"] },
+      { required: ["channel"] }, { required: ["destination"] }, { required: ["detected_by"] },
+      { required: ["endpoint_type"] }, { required: ["event_id"] }, { required: ["from_date"] },
+      { required: ["policies"] }, { required: ["remove_ignored_incidents"] }, { required: ["severity"] },
+      { required: ["sort_by"] }, { required: ["source"] }, { required: ["status"] },
+      { required: ["tag"] }, { required: ["to_date"] },
+    ] },
+    properties: { ids: { type: "array", minItems: 1, maxItems: 1000 } },
+    required: ["type", "ids"],
+  }, {
+    title: "Filter mode",
+    not: { required: ["ids"] },
+    properties: {
+      from_date: { type: "string", pattern: "^[0-9]{2}/[0-9]{2}/[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}$" },
+      to_date: { type: "string", pattern: "^[0-9]{2}/[0-9]{2}/[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}$" },
+    },
+    required: ["type", "from_date", "to_date"],
+  }],
+  properties: {
+    action: { anyOf: [{ type: "string", enum: ["AUDITED", "QUARANTINED", "BLOCKED"] }, { type: "null" }], default: null },
+    from_date: { anyOf: [{ type: "string", pattern: "^[0-9]{2}/[0-9]{2}/[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}$" }, { type: "null" }], default: null },
+    to_date: { anyOf: [{ type: "string", pattern: "^[0-9]{2}/[0-9]{2}/[0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2}$" }, { type: "null" }], default: null },
+    ids: { anyOf: [{ type: "array", items: { anyOf: [{ type: "integer" }, { type: "string" }] }, minItems: 1, maxItems: 1000 }, { type: "null" }], default: null },
+    remove_ignored_incidents: { type: "boolean", default: false },
+    severity: { anyOf: [{ type: "string", enum: ["HIGH", "MEDIUM", "LOW"] }, { type: "null" }], default: null },
+    sort_by: { anyOf: [{ type: "string", const: "INSERT_DATE" }, { type: "null" }], default: null },
+    type: { type: "string", enum: ["INCIDENTS", "DISCOVERY"] },
+  },
+  required: ["type"],
+  title: "GetIncidentsArgs",
+  type: "object",
+};
+
+const forcepointIdExample = { ids: [373623, "373624"], type: "INCIDENTS" };
+const forcepointWindowExample = {
+  action: "BLOCKED",
+  from_date: "30/11/2026 23:59:59",
+  remove_ignored_incidents: false,
+  severity: "HIGH",
+  sort_by: "INSERT_DATE",
+  to_date: "02/12/2026 00:00:00",
+  type: "INCIDENTS",
+};
+
 describe("OperationSchemaForm", () => {
+  it("initializes and validates released Forcepoint ID and window modes without forbidden null fields", () => {
+    const initial = initialOperationArguments(forcepointGetIncidentsSchema);
+    expect(initial).toEqual({ ids: [], type: "INCIDENTS" });
+    expect(initial).not.toHaveProperty("from_date");
+    expect(initial).not.toHaveProperty("action");
+    expect(initial).not.toHaveProperty("remove_ignored_incidents");
+
+    expect(validateOperationArguments(forcepointGetIncidentsSchema, forcepointIdExample)).toEqual([]);
+    expect(validateOperationArguments(forcepointGetIncidentsSchema, forcepointWindowExample)).toEqual([]);
+    expect(validateOperationArguments(forcepointGetIncidentsSchema, {
+      ...forcepointIdExample,
+      from_date: null,
+    })).toContain("arguments must match exactly one declared schema variant.");
+    expect(validateOperationArguments(forcepointGetIncidentsSchema, {
+      ...forcepointWindowExample,
+      ids: null,
+    })).toContain("arguments must match exactly one declared schema variant.");
+  });
+
   it("initializes defaults and validates required, nested, nullable, and binary values", () => {
     const initial = initialOperationArguments(schema);
     expect(initial).toEqual({
@@ -247,5 +322,25 @@ describe("OperationSchemaForm", () => {
     const optional = screen.getByLabelText("optional cookie") as HTMLInputElement;
     expect(optional.type).toBe("password");
     expect(optional.autocomplete).toBe("off");
+  });
+
+  it("applies schema argument examples through the ordinary controlled value", () => {
+    const exampleSchema: JsonSchema = {
+      type: "object",
+      required: ["query"],
+      properties: { query: { type: "string", examples: ["incident limit", "host baseline"] } },
+    };
+    const onChange = vi.fn();
+    function Harness() {
+      const [value, setValue] = useState<Record<string, unknown>>({ query: "" });
+      return <OperationSchemaForm root={exampleSchema} value={value} onChange={(next) => {
+        onChange(next);
+        setValue(next);
+      }} />;
+    }
+    render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "Use schema example 1" }));
+    expect((screen.getByLabelText("query") as HTMLInputElement).value).toBe("incident limit");
+    expect(onChange).toHaveBeenLastCalledWith({ query: "incident limit" });
   });
 });

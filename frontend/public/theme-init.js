@@ -34,6 +34,7 @@
   el.classList.toggle("dark", theme[2] === "dark");
   el.setAttribute("data-theme", theme[1]);
   el.setAttribute("data-mode", theme[2]);
+  el.setAttribute("data-ag-theme-mode", theme[2]);
 
   try {
     localStorage.setItem("aila-theme", theme[0]);

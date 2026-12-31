@@ -47,9 +47,11 @@ import json
 from typing import Any
 
 import pytest
+import pytest_asyncio
 from httpx import AsyncClient
 from sqlmodel import select
 
+from aila.modules.vr.agents.vuln_researcher import seed_prompt_versions
 from aila.modules.vr.contracts.investigation import (
     InvestigationKind,
     InvestigationStatus,
@@ -67,6 +69,11 @@ from aila.modules.vr.masvs import (
     MasvsLevel,
 )
 from aila.platform.uow import UnitOfWork
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _seed_prompt_versions(test_db) -> None:
+    await seed_prompt_versions()
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -296,12 +303,10 @@ async def test_dispatch_submits_each_child_to_vr_queue(
 
     monkeypatch.setattr(deps_module, "get_task_queue", _stub_get_task_queue)
     # Commit 0025b93 ("batch APK MASVS audits") caps per-tick fan-out at
-    # MASVS_AUDIT_BATCH_SIZE (default 5) for android_apk targets. Raise
-    # the cap for this test so the D-2 invariant ("every child id lands
-    # in the vr queue on the initial dispatch") is exercised end-to-end
-    # rather than partially. Steady-state batching is exercised by the
-    # parent reconciler suite.
-    monkeypatch.setenv("MASVS_AUDIT_BATCH_SIZE", "999")
+    # five children by default. Raise the registered override so this test
+    # exercises the D-2 invariant that every child reaches the VR queue on
+    # initial dispatch. Steady-state batching is covered by the reconciler.
+    monkeypatch.setenv("AILA_VR_MASVS_AUDIT_BATCH_SIZE", "999")
 
     target_id = await _insert_android_apk_target(
         slug="d2-submits", with_static_summary=True,

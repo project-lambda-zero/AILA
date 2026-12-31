@@ -22,8 +22,9 @@ vi.mock("./api/auth", () => {
     status: "authed",
     user: { id: "user-1", username: "operator", role: "operator", team_id: "team-1" },
   };
-  return { useAuth: <T,>(selector: (current: typeof state) => T): T => selector(state) };
+  return { useAuth: Object.assign(<T,>(selector: (current: typeof state) => T): T => selector(state), { subscribe: () => () => {} }) };
 });
+vi.mock("./api/admin", () => ({ useTeamScope: () => ({ query: { isPending: false, isError: false }, teams: [{ id: "team-1", name: "Team One" }], teamId: "team-1", isPlatformAdmin: false, canSwitchTeam: false, ready: true, generation: 0 }) }));
 vi.mock("./api/onboarding", () => ({ usePlatformSchema: () => ({ data: { onboardingCompleted: true } }) }));
 vi.mock("./api/cost", () => ({
   useCostRoi: () => ({ data: { run_count: 0, roi_percentage: 0, llm_cost_usd: 0 } }),
@@ -90,7 +91,7 @@ vi.mock("./console/LeftRail", () => ({
 vi.mock("./console/Login", () => ({ default: () => <div>login fixture</div> }));
 vi.mock("./console/NotificationsCenter", () => ({ default: () => null }));
 vi.mock("./console/SettingsOverlay", () => ({ default: () => <div data-testid="settings-fixture" /> }));
-vi.mock("./console/toast", () => ({ ToastViewport: () => null }));
+vi.mock("./console/toast", () => ({ ToastViewport: () => null, clearToasts: () => {} }));
 vi.mock("./console/CommandPalette", () => ({ default: () => null }));
 vi.mock("./console/wizards", () => ({ resolveWizard: () => null }));
 

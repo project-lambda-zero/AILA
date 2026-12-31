@@ -18,6 +18,7 @@ import {
   forwardRef,
   Fragment,
   useContext,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -32,7 +33,31 @@ type DeleteThreadRequest = (threadId: string, title: string, invoker: HTMLElemen
 const ThreadExportContext = createContext<ExportThread | null>(null);
 const ThreadDeleteContext = createContext<DeleteThreadRequest | null>(null);
 
-export const ThreadList: FC<{ onExport?: ExportThread; onDeleteRequest: DeleteThreadRequest }> = ({ onExport, onDeleteRequest }) => {
+export const ThreadList: FC<{
+  onExport?: ExportThread;
+  onDeleteRequest: DeleteThreadRequest;
+  hasMore?: boolean;
+  onLoadMore?: () => void;
+  loadingMore?: boolean;
+  total?: number;
+  loadedCount?: number;
+  archivedHasMore?: boolean;
+  onLoadMoreArchived?: () => void;
+  loadingMoreArchived?: boolean;
+  archivedTotal?: number;
+}> = ({
+  onExport,
+  onDeleteRequest,
+  hasMore = false,
+  onLoadMore,
+  loadingMore = false,
+  total,
+  loadedCount,
+  archivedHasMore = false,
+  onLoadMoreArchived,
+  loadingMoreArchived = false,
+  archivedTotal,
+}) => {
   const [search, setSearch] = useState("");
   const [showArchived, setShowArchived] = useState(false);
   const hasThreads = useAuiState((s) => s.threads.threadIds.length > 0);
@@ -47,7 +72,15 @@ export const ThreadList: FC<{ onExport?: ExportThread; onDeleteRequest: DeleteTh
             <ThreadListSearch value={search} onValueChange={setSearch} />
           )}
           <ThreadListItems searchQuery={hasThreads ? search : ""} />
-          {archivedCount > 0 && (
+          {total !== undefined && loadedCount !== undefined && total > loadedCount ? (
+            <p className="text-muted-foreground px-2.5 py-1 text-xs">Showing {loadedCount} of {total} active conversations</p>
+          ) : null}
+          {hasMore && onLoadMore ? (
+            <Button type="button" variant="ghost" size="sm" className="justify-start" disabled={loadingMore} onClick={onLoadMore}>
+              {loadingMore ? "Loading older conversations…" : "Load more active conversations"}
+            </Button>
+          ) : null}
+          {(archivedCount > 0 || (archivedTotal ?? 0) > 0) && (
             <>
               <Button
                 type="button"
@@ -56,9 +89,14 @@ export const ThreadList: FC<{ onExport?: ExportThread; onDeleteRequest: DeleteTh
                 aria-expanded={showArchived}
                 onClick={() => setShowArchived((value) => !value)}
               >
-                Archived ({archivedCount})
+                Archived ({archivedTotal ?? archivedCount})
               </Button>
               {showArchived && <ThreadListPrimitive.Items archived components={{ ThreadListItem }} />}
+              {showArchived && archivedHasMore && onLoadMoreArchived ? (
+                <Button type="button" variant="ghost" size="sm" className="justify-start" disabled={loadingMoreArchived} onClick={onLoadMoreArchived}>
+                  {loadingMoreArchived ? "Loading older archived conversations…" : "Load more archived conversations"}
+                </Button>
+              ) : null}
             </>
           )}
         </ThreadListRoot>
@@ -194,6 +232,7 @@ export const useThreadListGroups = (searchQuery = "") => {
       .filter(
         ({ id }) =>
           !query ||
+          id.toLowerCase().includes(query) ||
           (itemsById.get(id)?.title || "New chat")
             .toLowerCase()
             .includes(query),
@@ -244,7 +283,7 @@ const ThreadListItemGroups: FC<{ searchQuery?: string }> = ({
         data-slot="aui_thread-list-empty"
         className="text-muted-foreground px-2.5 py-4 text-sm"
       >
-        No conversations found
+        No loaded conversations found. Load older conversations to widen this search.
       </div>
     );
   }
@@ -341,6 +380,7 @@ export const ThreadListItem: FC = () => {
   const [renaming, setRenaming] = useState(false);
   const [draft, setDraft] = useState(title);
   const [error, setError] = useState<string | null>(null);
+  const renameErrorId = useId();
 
   const rename = async (event: FormEvent) => {
     event.preventDefault();
@@ -366,17 +406,21 @@ export const ThreadListItem: FC = () => {
   if (renaming) {
     return (
       <ThreadListItemPrimitive.Root data-slot="aui_thread-list-item" className="rounded-md bg-muted p-1">
-        <form className="flex min-w-0 flex-1 items-center gap-1" onSubmit={rename}>
-          <Input
-            aria-label={`Rename ${title}`}
-            className="h-7 min-w-0 flex-1 px-2 text-sm"
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            autoFocus
-          />
-          <Button type="submit" size="sm" className="h-7 px-2">Save</Button>
-          <Button type="button" variant="ghost" size="sm" className="h-7 px-2" onClick={() => setRenaming(false)}>Cancel</Button>
-          {error && <span role="alert" className="sr-only">{error}</span>}
+        <form className="flex min-w-0 flex-1 flex-col gap-1" onSubmit={rename}>
+          <div className="flex min-w-0 items-center gap-1">
+            <Input
+              aria-label={`Rename ${title}`}
+              aria-invalid={error !== null}
+              aria-describedby={error ? renameErrorId : undefined}
+              className="h-7 min-w-0 flex-1 px-2 text-sm"
+              value={draft}
+              onChange={(event) => setDraft(event.target.value)}
+              autoFocus
+            />
+            <Button type="submit" size="sm" className="h-7 px-2">Save</Button>
+            <Button type="button" variant="ghost" size="sm" className="h-7 px-2" onClick={() => setRenaming(false)}>Cancel</Button>
+          </div>
+          {error && <span id={renameErrorId} role="alert" className="text-destructive px-1 text-xs break-words">{error}</span>}
         </form>
       </ThreadListItemPrimitive.Root>
     );
@@ -385,7 +429,7 @@ export const ThreadListItem: FC = () => {
   return (
     <ThreadListItemPrimitive.Root
       data-slot="aui_thread-list-item"
-      className="group hover:bg-muted focus-visible:bg-muted data-active:bg-muted has-focus-visible:bg-muted relative flex h-9 items-center rounded-md transition-colors focus-visible:outline-none"
+      className="group hover:bg-muted focus-visible:bg-muted data-active:bg-muted has-focus-visible:bg-muted relative flex h-9 items-center rounded-md transition-colors focus-visible:outline-none [contain-intrinsic-size:auto_36px] [content-visibility:auto]"
     >
       <ThreadListItemPrimitive.Trigger
         data-slot="aui_thread-list-item-trigger"

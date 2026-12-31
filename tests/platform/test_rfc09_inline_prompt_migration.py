@@ -196,17 +196,12 @@ async def test_section_writer_call_runs_inside_correlation_scope() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_writeup_builder_prompt_file_exists_and_matches_loader() -> None:
+def test_writeup_builder_prompt_is_canonical_inline_text() -> None:
     from aila.modules.forensics.reporting import writeup_builder
+    from aila.platform.prompts.seeds import FORENSICS_WRITEUP_TEXT
 
     body = writeup_builder._load_writeup_prompt()
-    prompt_path = (
-        Path(writeup_builder.__file__).parent
-        / "prompts" / "system_writeup.md"
-    )
-    assert prompt_path.exists(), f"prompt file missing: {prompt_path}"
-    on_disk = prompt_path.read_text(encoding="utf-8")
-    assert body == on_disk
+    assert body == FORENSICS_WRITEUP_TEXT
     assert body.startswith("You are a senior DFIR")
 
 
@@ -240,8 +235,7 @@ async def test_writeup_builder_call_runs_inside_correlation_scope(
     assert out == "ok"
     assert client.seen_hash == _sha256(writeup_builder._load_writeup_prompt())
     assert client.seen_task_type == "forensics_writeup"
-    # First message MUST be the file-resolved system prompt, not an inline
-    # literal.
+    # First message MUST be the canonical inline system prompt.
     assert client.seen_messages is not None
     assert client.seen_messages[0]["role"] == "system"
     assert client.seen_messages[0]["content"] == writeup_builder._load_writeup_prompt()
@@ -252,17 +246,12 @@ async def test_writeup_builder_call_runs_inside_correlation_scope(
 # ---------------------------------------------------------------------------
 
 
-def test_human_cost_prompt_file_exists_and_matches_loader() -> None:
+def test_human_cost_prompt_is_canonical_inline_text() -> None:
     from aila.platform.llm import human_cost
+    from aila.platform.prompts.seeds import HUMAN_COST_TEXT
 
     body = human_cost._load_human_cost_prompt()
-    prompt_path = (
-        Path(human_cost.__file__).resolve().parents[1]
-        / "prompts" / "system_human_cost.md"
-    )
-    assert prompt_path.exists(), f"prompt file missing: {prompt_path}"
-    on_disk = prompt_path.read_text(encoding="utf-8")
-    assert body == on_disk
+    assert body == HUMAN_COST_TEXT
     assert body.startswith("You are a security consulting cost estimator.")
 
 
@@ -315,10 +304,9 @@ async def test_human_cost_call_runs_inside_correlation_scope(
 def test_forensics_freeflow_prompt_assembles_from_base_plus_os_hint() -> None:
     from aila.modules.forensics.agents import investigator
 
-    prompts_dir = Path(investigator.__file__).parent / "prompts"
-    base = (prompts_dir / "system_base.md").read_text(encoding="utf-8")
-    linux = (prompts_dir / "os_hint_linux.md").read_text(encoding="utf-8")
-    windows = (prompts_dir / "os_hint_windows.md").read_text(encoding="utf-8")
+    base = investigator.FORENSICS_BASE_TEXT
+    linux = investigator.FORENSICS_OS_HINT_LINUX_TEXT
+    windows = investigator.FORENSICS_OS_HINT_WINDOWS_TEXT
 
     assert investigator.load_freeflow_prompt("linux") == base + linux
     assert investigator.load_freeflow_prompt("windows") == base + windows

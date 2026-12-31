@@ -55,7 +55,7 @@ async def _require_admin(
     if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Workflow-run administration is restricted to god-tier administrators.",
+            detail="Workflow-run administration requires a platform administrator without a team scope.",
         )
     return ctx
 

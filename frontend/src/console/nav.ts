@@ -134,3 +134,15 @@ export const GOD_TIER_ADMIN_ITEMS: readonly string[] = [
   "journal replay",
   "onboarding",
 ];
+
+export interface AdminCapability {
+  isAdmin: boolean;
+  isPlatformAdmin: boolean;
+}
+
+/** Navigation, commands, wizards and direct routes share this UX policy.
+ * Backend authorization remains authoritative for every operation. */
+export function canAccessAdminItem(item: string, capability: AdminCapability): boolean {
+  if (!capability.isAdmin) return false;
+  return capability.isPlatformAdmin || !GOD_TIER_ADMIN_ITEMS.includes(item);
+}

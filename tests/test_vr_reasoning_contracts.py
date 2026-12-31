@@ -38,10 +38,12 @@ class TestInvestigationEnums:
 
     def test_status_values(self) -> None:
         # ``stalled`` joined the set when RFC-13 escalation added a distinct
-        # terminal state for investigations that stopped making progress
+        # terminal state for investigations that stopped making progress;
+        # ``cancelled`` is the operator/task-cancellation terminal state
         # (see aila.platform.contracts.enums.InvestigationStatus).
         assert {m.value for m in InvestigationStatus} == {
-            "created", "running", "paused", "completed", "failed", "abandoned", "stalled",
+            "created", "running", "paused", "completed", "failed", "abandoned",
+            "cancelled", "stalled",
         }
 
     def test_pause_reason_values(self) -> None:

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { SandboxConfigRow, SandboxHistoryRow } from "../../../api/sandbox";
@@ -112,14 +112,25 @@ describe("SandboxSettingsTab request states and accessible table", () => {
     const region = screen.getByRole("region", { name: "Sandbox settings" });
     expect(region.tabIndex).toBe(0);
     expect(screen.getByRole("table", { name: "Sandbox settings" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit sandbox_timeout_s" }));
     const input = screen.getByRole("textbox", { name: "Value for sandbox_timeout_s" });
+    expect(document.activeElement).toBe(input);
     fireEvent.change(input, { target: { value: "45" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save sandbox_timeout_s" }));
     expect(states.mutation.current.mutateAsync).toHaveBeenCalledWith({
       key: "sandbox_timeout_s",
       body: { value: "45", value_type: "int" },
     });
-    expect(await screen.findByRole("button", { name: "Edit" })).toBeTruthy();
+    const editAfterSave = await screen.findByRole("button", { name: "Edit sandbox_timeout_s" });
+    await waitFor(() => expect(document.activeElement).toBe(editAfterSave));
+
+    fireEvent.click(editAfterSave);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel editing sandbox_timeout_s" }));
+    const editAfterCancel = screen.getByRole("button", { name: "Edit sandbox_timeout_s" });
+    await waitFor(() => expect(document.activeElement).toBe(editAfterCancel));
+    fireEvent.click(editAfterCancel);
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Value for sandbox_timeout_s" }), { key: "Escape" });
+    const editAfterEscape = screen.getByRole("button", { name: "Edit sandbox_timeout_s" });
+    await waitFor(() => expect(document.activeElement).toBe(editAfterEscape));
   });
 });

@@ -1,5 +1,5 @@
 import type { JSX, ReactNode } from "react";
-import { useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { useQuery } from "@tanstack/react-query";
 import { Check, Copy } from "lucide-react";
@@ -54,24 +54,44 @@ function PromptEmpty({ children }: { children: string }): JSX.Element {
 
 export function CopyButton({ text, label = "copy prompt" }: { text: string; label?: string }): JSX.Element {
   const [copied, setCopied] = useState(false);
-  const handleCopy = () => {
-    void navigator.clipboard.writeText(text).then(() => {
+  const [copyFailed, setCopyFailed] = useState(false);
+  const errorId = useId();
+  const resetTimer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (resetTimer.current !== null) window.clearTimeout(resetTimer.current);
+  }, []);
+  const handleCopy = async () => {
+    setCopyFailed(false);
+    try {
+      await navigator.clipboard.writeText(text);
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
+      if (resetTimer.current !== null) window.clearTimeout(resetTimer.current);
+      resetTimer.current = window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+      setCopyFailed(true);
+    }
   };
   return (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      onClick={handleCopy}
-      className="font-mono text-xs uppercase"
-      aria-label={copied ? "✓ copied" : label}
-    >
-      {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-      {copied ? "copied" : label}
-    </Button>
+    <span className="inline-flex max-w-full flex-wrap items-center gap-2">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => void handleCopy()}
+        className="font-mono text-xs uppercase"
+        aria-label={copied ? "✓ copied" : label}
+        aria-describedby={copyFailed ? errorId : undefined}
+      >
+        {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
+        {copied ? "copied" : label}
+      </Button>
+      {copyFailed ? (
+        <span id={errorId} role="alert" className="text-xs text-destructive">
+          Copy failed. Select the text and copy it manually.
+        </span>
+      ) : null}
+    </span>
   );
 }
 

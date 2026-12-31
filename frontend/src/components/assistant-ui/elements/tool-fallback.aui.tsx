@@ -301,10 +301,12 @@ function toolDisplayName(toolName: string): string {
   const exact = TOOL_NAME_LABELS[toolName];
   if (exact) return exact;
   const separator = toolName.indexOf(".");
-  const server = separator >= 0 ? toolName.slice(0, separator) : "";
-  const name = separator >= 0 ? toolName.slice(separator + 1) : toolName;
+  if (separator < 0) return toolFieldLabel(toolName);
+  const server = toolName.slice(0, separator);
+  const name = toolName.slice(separator + 1);
   const label = toolFieldLabel(name);
-  return TOOL_SERVER_LABELS[server] ? `${TOOL_SERVER_LABELS[server]} ${label}` : label;
+  if (!server) return label;
+  return `${TOOL_SERVER_LABELS[server] ?? server} ${label}`;
 }
 
 function toolCallSummary(args: unknown, argsText: string | undefined): string | undefined {
@@ -387,6 +389,11 @@ function ToolFallbackArgs({
         Arguments
       </p>
       <ToolFields value={value} />
+      <ToolValueDetail
+        value={value}
+        label="arguments"
+        exactText={argsText !== undefined && argsText !== value ? argsText : undefined}
+      />
     </div>
   );
 }
@@ -408,6 +415,95 @@ const formatUnknownValue = (value: unknown, space?: number): string => {
   }
 };
 
+function ToolStructuredValue({ value }: { value: unknown }) {
+  if (Array.isArray(value)) {
+    if (value.length === 0) return <span className="text-muted-foreground">No items</span>;
+    return (
+      <ol className="ml-5 list-decimal space-y-1">
+        {value.map((item, index) => (
+          <li key={index} className="pl-1"><ToolStructuredValue value={item} /></li>
+        ))}
+      </ol>
+    );
+  }
+  if (isToolRecord(value)) {
+    const entries = Object.entries(value);
+    if (entries.length === 0) return <span className="text-muted-foreground">No fields</span>;
+    return (
+      <dl className="grid gap-1">
+        {entries.map(([key, fieldValue]) => (
+          <div key={key} className="grid grid-cols-[minmax(6rem,auto)_minmax(0,1fr)] gap-3 border-b border-border/50 pb-1 last:border-0">
+            <dt className="text-muted-foreground font-medium">{toolFieldLabel(key)}</dt>
+            <dd className="min-w-0"><ToolStructuredValue value={fieldValue} /></dd>
+          </div>
+        ))}
+      </dl>
+    );
+  }
+  return <span className="break-words whitespace-pre-wrap">{formatUnknownValue(value)}</span>;
+}
+
+function ToolValueDetail({ value, label, exactText }: {
+  value: unknown;
+  label: "arguments" | "result";
+  exactText?: string | undefined;
+}) {
+  const [open, setOpen] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "error">("idle");
+  const json = open ? exactText ?? formatUnknownValue(value, 2) : "";
+  const download = () => {
+    const href = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+    const anchor = document.createElement("a");
+    anchor.href = href;
+    anchor.download = `tool-${label}.json`;
+    anchor.click();
+    URL.revokeObjectURL(href);
+  };
+  return (
+    <details
+      className="aui-tool-fallback-detail mt-2 rounded-md border border-border/60 p-2"
+      onToggle={(event) => {
+        const next = event.currentTarget.open;
+        setOpen(next);
+        if (!next) setCopyState("idle");
+      }}
+    >
+      <summary className="cursor-pointer text-xs font-medium">Structured detail and exact JSON</summary>
+      {open ? (
+        <div className="mt-2 grid gap-3">
+          <div className="max-h-80 overflow-auto text-xs"><ToolStructuredValue value={value} /></div>
+          <div>
+            <div className="mb-1 flex flex-wrap items-center gap-2">
+              <span className="text-muted-foreground text-xs font-medium">Exact JSON</span>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                aria-label={`Copy ${label} JSON`}
+                onClick={() => {
+                  if (!navigator.clipboard) {
+                    setCopyState("error");
+                    return;
+                  }
+                  void navigator.clipboard.writeText(json).then(
+                    () => setCopyState("copied"),
+                    () => setCopyState("error"),
+                  );
+                }}
+              >
+                {copyState === "copied" ? "Copied" : "Copy JSON"}
+              </Button>
+              <Button type="button" variant="outline" size="xs" onClick={download}>Download JSON</Button>
+              {copyState === "error" ? <span role="alert" className="text-destructive text-xs">Copy failed. Select the exact JSON manually.</span> : null}
+            </div>
+            <pre className="max-h-96 overflow-auto rounded bg-muted/60 p-2 text-xs whitespace-pre-wrap">{json}</pre>
+          </div>
+        </div>
+      ) : null}
+    </details>
+  );
+}
+
 function ToolFallbackResult({
   result,
   className,
@@ -427,6 +523,7 @@ function ToolFallbackResult({
         Result
       </p>
       <ToolFields value={result} />
+      <ToolValueDetail value={result} label="result" />
     </div>
   );
 }
@@ -469,7 +566,7 @@ const APPROVED_RESULT = "Approved by user";
 const DENIED_RESULT = "User denied tool execution";
 
 const APPROVAL_OPTION_DEFAULT_LABELS: Record<string, string> = {
-  "allow-once": "Allow",
+  "allow-once": "Allow once",
   "allow-always": "Always allow",
   "reject-once": "Deny",
   "reject-always": "Always deny",
@@ -832,6 +929,7 @@ type ToolFallbackApprovalProps = React.ComponentPropsWithoutRef<"div"> &
   > & {
     interrupt?: ToolCallMessagePart["interrupt"];
     approval?: ToolCallMessagePart["approval"];
+    toolName?: string;
   };
 
 const ToolFallbackApproval = forwardRef<
@@ -859,6 +957,7 @@ function ToolFallbackApprovalImpl({
   approval,
   respondToApproval,
   status,
+  toolName,
   ...props
 }: Omit<ToolFallbackApprovalProps, "ref"> & {
   forwardedRef: React.ForwardedRef<HTMLDivElement>;
@@ -1236,8 +1335,9 @@ function ToolFallbackApprovalImpl({
             className={pressable}
             onClick={() => respondWithOption(confirming)}
             disabled={locked}
+            aria-label={`${approvalOptionLabel(confirming)}: ${toolDisplayName(toolName ?? "tool")}`}
           >
-            Confirm
+            {approvalOptionLabel(confirming)}
           </Button>
           <Button
             size="sm"
@@ -1443,6 +1543,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
         )}
         {shouldRenderApproval && (
           <ToolFallbackApproval
+            toolName={toolName}
             addResult={addResult}
             resume={resume}
             interrupt={interrupt}

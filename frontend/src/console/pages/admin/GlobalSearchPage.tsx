@@ -9,6 +9,7 @@ import type { JSX } from "react";
 import { useGlobalSearch } from "../../../api/admin";
 import type { SearchResult } from "../../../api/admin";
 import type { ModulePageProps } from "../../contract";
+import { formatConsolePageUrl } from "../../pageHistory";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { AdminWindow, QueryState, Section, SubmitButton } from "./kit";
@@ -44,15 +45,25 @@ interface OpenRoute {
  * Module-owned hits open only when their `module_id` names the owning module,
  * so a hit without `module_id` renders without a link. */
 function routeFor(r: SearchResult): OpenRoute | null {
-  if (r.entity_type === "system") return { moduleKey: "admin", section: "systems", label: "systems", investigationId: null };
+  if (r.entity_type === "system") return { moduleKey: "admin", section: "systems", label: "systems", investigationId: r.entity_id };
   if (r.entity_type === "user") return { moduleKey: "admin", section: "users", label: "users", investigationId: r.entity_id };
   if (r.entity_type === "connector") return { moduleKey: "admin", section: "mcp-instances", label: "MCP instances", investigationId: r.entity_id };
   if (r.entity_type === "campaign" && r.module_id === "pentest") return { moduleKey: "pentest", section: "campaigns", label: "campaigns", investigationId: r.entity_id };
-  if (r.entity_type === "session") return { moduleKey: "admin", section: "sessions", label: "sessions", investigationId: null };
-  if (r.entity_type === "finding" && r.module_id) return { moduleKey: r.module_id, section: "findings", label: `${r.module_id} findings`, investigationId: null };
+  if (r.entity_type === "session") return { moduleKey: "admin", section: "sessions", label: "sessions", investigationId: r.entity_id };
+  if (r.entity_type === "finding" && r.module_id) return { moduleKey: r.module_id, section: "findings", label: `${r.module_id} findings`, investigationId: r.entity_id };
   if (r.entity_type === "target" && r.module_id === "malware") return { moduleKey: "malware", section: "targets", label: r.title || r.entity_id, investigationId: r.entity_id };
   if (r.entity_type === "investigation" && r.module_id === "vr") return { moduleKey: "vr", section: "xray", label: "x-ray", investigationId: r.entity_id };
   return null;
+}
+
+function routeHref(route: OpenRoute): string {
+  const baseSection = route.section.split(":", 1)[0] ?? route.section;
+  return formatConsolePageUrl(window.location, {
+    module: route.moduleKey,
+    registryKey: `${route.moduleKey}:${baseSection}`,
+    section: route.section,
+    investigationId: route.investigationId,
+  });
 }
 
 export default function GlobalSearchPage(props: ModulePageProps): JSX.Element {
@@ -99,32 +110,57 @@ export default function GlobalSearchPage(props: ModulePageProps): JSX.Element {
               <div className="flex flex-col gap-1">
                 {rows.map((r) => {
                   const route = routeFor(r);
-                  return (
-                    <Button
-                      key={`${r.entity_type}:${r.entity_id}`}
-                      type="button"
-                      variant="ghost"
-                      disabled={route === null && r.entity_type !== "connection"}
-                      onClick={() => {
-                        if (r.entity_type === "connection") {
-                          props.onOpenSettings?.("connectors");
-                        } else if (route) {
-                          props.onOpenPage?.(route.moduleKey, route.section, route.label, route.investigationId);
-                        }
-                      }}
-                      className="h-auto min-h-8 w-full min-w-0 justify-start gap-3 whitespace-normal rounded-none border-b border-border px-1 py-2 text-left"
-                    >
+                  const content = (
+                    <>
                       <span className="shrink-0 font-mono text-sm text-foreground">{r.title || r.entity_id}</span>
                       {r.snippet ? <span className="min-w-0 break-words text-sm text-muted-foreground">{r.snippet}</span> : null}
                       <span className="flex-1" />
                       {r.module_id ? <span className="shrink-0 font-mono text-xs text-muted-foreground">{r.module_id}</span> : null}
-                    </Button>
+                    </>
+                  );
+                  const resultClass = "flex h-auto min-h-8 w-full min-w-0 items-center justify-start gap-3 whitespace-normal rounded-none border-b border-border px-1 py-2 text-left hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-ring";
+                  if (route) {
+                    return (
+                      <a
+                        key={`${r.entity_type}:${r.entity_id}`}
+                        href={routeHref(route)}
+                        className={resultClass}
+                        onClick={(event) => {
+                          if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                          event.preventDefault();
+                          props.onOpenPage?.(route.moduleKey, route.section, route.label, route.investigationId);
+                        }}
+                      >
+                        {content}
+                      </a>
+                    );
+                  }
+                  if (r.entity_type === "connection") {
+                    return (
+                      <Button
+                        key={`${r.entity_type}:${r.entity_id}`}
+                        type="button"
+                        variant="ghost"
+                        onClick={() => props.onOpenSettings?.("connectors")}
+                        className={resultClass}
+                      >
+                        {content}
+                      </Button>
+                    );
+                  }
+                  return (
+                    <div key={`${r.entity_type}:${r.entity_id}`} className={resultClass}>
+                      {content}
+                      <span className="shrink-0 text-xs text-muted-foreground">No detail view available</span>
+                    </div>
                   );
                 })}
               </div>
             </Section>
           ))}
-          <div className="text-sm text-muted-foreground">First 100 results shown; narrow the query for more precision.</div>
+          {search.data && search.data.total > results.length ? (
+            <div className="text-sm text-muted-foreground">Showing {results.length} of {search.data.total} results; narrow the query for more precision.</div>
+          ) : null}
         </>
       )}
     </AdminWindow>

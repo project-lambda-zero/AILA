@@ -8,6 +8,7 @@ BASE_COMPOSE="$REPO_ROOT/infra/utilities/docker-compose.full.yml"
 ICUHUB_COMPOSE="$REPO_ROOT/infra/utilities/docker-compose.full.icuhub.yml"
 ENV_FILE="$REPO_ROOT/.env"
 ICUHUB_VOLUME="icuhub_postgres_data"
+ICUHUB_REVISION="a850ad9dbdac6931ab3faab5b3e523f568008ded"
 HEALTH_TIMEOUT_SECONDS="${DEPLOY_ICUHUB_HEALTH_TIMEOUT:-300}"
 
 COMPOSE=(
@@ -118,12 +119,13 @@ preflight_secret_files() {
 
 refuse_staged_icuhub() {
   printf 'ERROR: Refusing unattended ICUHUB direct-head migration at revision/state %s.\n' "$1" >&2
+  printf '%s\n' \
+    'The revision cannot prove that the explicit owner map and mandatory human' \
+    'inspection were completed. No ICUHUB data was migrated by this installer.' \
+    '' \
+    'Follow "Migrate existing installations" in the pinned ICUHUB README (commit' \
+    "${ICUHUB_REVISION}), not a downgrade:" >&2
   cat >&2 <<'EOF'
-The revision cannot prove that the explicit owner map and mandatory human
-inspection were completed. No ICUHUB data was migrated by this installer.
-
-Follow "Migrate existing installations" in the pinned ICUHUB README (commit
-d4cf72c87e6894435a135b06c7bed22c2940d0f8), not a downgrade:
   1. Stop every old ICUHUB API/worker, take a restorable backup, and preserve
      the existing KEK configuration and migration-role database access.
   2. For an unversioned or 0001-0005 installation, expand only to
@@ -196,7 +198,12 @@ check_icuhub_upgrade_safe() {
     0011_deferred_action_grants|\
     0012_raw_batch_retention|\
     0013_local_authentication|\
-    0014_consumer_browser_onboarding)
+    0014_consumer_browser_onboarding|\
+    0015_personal_owner_map_runtime_insert|\
+    0016_consent_grant_bindings|\
+    0017_empty_full_grants|\
+    0018_local_browser_session_csrf_contract|\
+    0019_operation_snapshots)
       return 0
       ;;
     0001_initial|\
@@ -303,5 +310,5 @@ wait_for "AILA /health (healthy JSON status)" probe_aila
 wait_for "AILA frontend HTTP" probe_frontend
 
 log "AILA + ICUHUB container health checks passed"
-printf '%s\n' "This unreleased combined stack is not live-certified; complete separate IdP and vendor acceptance."
+printf '%s\n' "This combined stack is not live-certified; complete separate IdP and vendor acceptance."
 printf '%s\n' "Final step: using an authenticated god-tier admin session, PUT /admin/integrations/icuhub/client with the registered client configuration and secret (not shown here)."

@@ -15,6 +15,7 @@ from aila.modules.vr.agents.branch_manager import (
     BranchManager,
     BranchManagerError,
 )
+from aila.modules.vr.config_schema import VRConfigSchema
 from aila.modules.vr.contracts import (
     BranchOperation,
     InvestigationKind,
@@ -26,7 +27,13 @@ from aila.modules.vr.db_models import (
     VRTargetRecord,
     VRWorkspaceRecord,
 )
+from aila.platform.config_base import _shared_registry
 from aila.platform.uow import UnitOfWork
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _vr_config_schema(test_db: None) -> None:
+    await _shared_registry().register("vr", VRConfigSchema)
 
 
 @pytest_asyncio.fixture

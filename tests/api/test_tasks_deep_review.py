@@ -19,6 +19,7 @@ from httpx import AsyncClient
 
 from aila.platform.tasks.models import TaskRecord, TaskStatus
 from aila.storage.database import session_scope
+from tests.api.test_tasks import team_scoped_operator_token  # noqa: F401
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -73,7 +74,7 @@ def successful_cancel_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_cross_user_cancel_returns_404(
     async_client: AsyncClient,
     reader_token: str,
-    operator_token: str,
+    team_scoped_operator_token: str,
     reader_key_record,
     operator_key_record,
     test_db,
@@ -83,7 +84,7 @@ async def test_cross_user_cancel_returns_404(
 
     response = await async_client.post(
         f"/tasks/{task.id}/cancel",
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert response.status_code == 404, (
         "Operator must not be able to cancel a reader-scoped task (FILE-08 cross-user isolation)"
@@ -94,7 +95,7 @@ async def test_cross_user_cancel_returns_404(
 async def test_cross_user_resume_returns_404(
     async_client: AsyncClient,
     reader_token: str,
-    operator_token: str,
+    team_scoped_operator_token: str,
     reader_key_record,
     operator_key_record,
     test_db,
@@ -104,7 +105,7 @@ async def test_cross_user_resume_returns_404(
 
     response = await async_client.post(
         f"/tasks/{task.id}/resume",
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert response.status_code == 404, (
         "Operator must not be able to resume a reader-scoped task (FILE-08 cross-user isolation)"
@@ -114,7 +115,7 @@ async def test_cross_user_resume_returns_404(
 @pytest.mark.asyncio
 async def test_cross_user_sse_returns_404(
     async_client: AsyncClient,
-    operator_token: str,
+    team_scoped_operator_token: str,
     operator_key_record,
     test_db,
 ) -> None:
@@ -123,7 +124,7 @@ async def test_cross_user_sse_returns_404(
 
     response = await async_client.get(
         f"/tasks/{task.id}/events",
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert response.status_code == 404, (
         "Operator must not be able to stream SSE for a reader-scoped task (FILE-08)"
@@ -389,7 +390,7 @@ async def test_sse_nonexistent_task_returns_404(
 @pytest.mark.asyncio
 async def test_sse_inaccessible_task_returns_404(
     async_client: AsyncClient,
-    operator_token: str,
+    team_scoped_operator_token: str,
     operator_key_record,
     test_db,
 ) -> None:
@@ -398,7 +399,7 @@ async def test_sse_inaccessible_task_returns_404(
 
     response = await async_client.get(
         f"/tasks/{task.id}/events",
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert response.status_code == 404, (
         "SSE must return 404 for inaccessible tasks before opening the stream"

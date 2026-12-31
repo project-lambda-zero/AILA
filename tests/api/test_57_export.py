@@ -1,7 +1,8 @@
 """Integration tests for vulnerability report export endpoints (Phase 57, Plans 02-03).
 
-Tests EXPORT-01 (JSON streaming), EXPORT-02 (CSV streaming), and EXPORT-03 (PDF)
-at both the generator function level and the HTTP route level.
+Tests EXPORT-01 (JSON streaming) and EXPORT-02 (CSV streaming) at both the
+generator function level and the HTTP route level. Asynchronous PDF task and
+artifact coverage lives in test_pdf_report_task.py.
 
 Task 1 tests (generator-level, no HTTP):
     test_export_json_stream  -- stream_findings_json yields valid JSON array bytes
@@ -15,11 +16,6 @@ Task 2 tests (HTTP-level, Plan 02):
     test_http_no_format      -- GET /vulnerability/reports/{run_id} (no format) -> ReportSummaryResponse
     test_export_unknown_format   -- GET /vulnerability/reports/{run_id}?format=xml -> 422
     test_export_missing_run_id   -- GET /vulnerability/reports/nonexistent?format=json -> 404
-
-Task 3 tests (HTTP-level, Plan 03 -- EXPORT-03):
-    test_export_pdf          -- GET /vulnerability/reports/{run_id}?format=pdf -> 200 application/pdf with valid %PDF-
-    test_export_pdf_404      -- GET /nonexistent?format=pdf -> 404
-    test_export_pdf_content_disposition -- response includes attachment; filename=*.pdf
 """
 from __future__ import annotations
 
@@ -30,15 +26,6 @@ import json
 import pytest
 
 from aila.modules.vulnerability.reporting.builder import VulnerabilityReportBuilder
-
-
-def _weasyprint_available() -> bool:
-    """Return True if weasyprint imports successfully in the current environment."""
-    try:
-        import weasyprint  # noqa: F401
-    except (ImportError, OSError):
-        return False
-    return True
 
 
 # ---------------------------------------------------------------------------
@@ -273,78 +260,3 @@ class TestExportErrorResponses:
             headers={"Authorization": f"Bearer {admin_token}"},
         )
         assert resp.status_code == 404, f"Expected 404 for missing run_id, got {resp.status_code}"
-
-
-# ---------------------------------------------------------------------------
-# Task 3: PDF export tests (Plan 03, EXPORT-03)
-# ---------------------------------------------------------------------------
-
-
-class TestExportPdfHttpEndpoint:
-    """GET /vulnerability/reports/{run_id}?format=pdf returns valid PDF (EXPORT-03)."""
-
-    @pytest.mark.asyncio
-    @pytest.mark.skipif(
-        not _weasyprint_available(),
-        reason="weasyprint not installed -- install with: pip install aila[pdf]",
-    )
-    async def test_export_pdf(self, async_client, admin_token, seeded_run, seeded_findings):
-        """Returns 200 with Content-Type: application/pdf and PDF magic bytes."""
-        resp = await async_client.get(
-            "/vulnerability/reports/run-test-001?format=pdf",
-            headers={"Authorization": f"Bearer {admin_token}"},
-        )
-        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
-        assert resp.headers["content-type"].startswith("application/pdf"), (
-            f"Expected application/pdf, got: {resp.headers.get('content-type')}"
-        )
-        assert resp.content[:5] == b"%PDF-", (
-            f"Expected PDF magic bytes at start, got: {resp.content[:10]!r}"
-        )
-
-    @pytest.mark.asyncio
-    @pytest.mark.skipif(
-        not _weasyprint_available(),
-        reason="weasyprint not installed -- install with: pip install aila[pdf]",
-    )
-    async def test_export_pdf_content_disposition(self, async_client, admin_token, seeded_run, seeded_findings):
-        """PDF response includes Content-Disposition: attachment; filename=*.pdf."""
-        resp = await async_client.get(
-            "/vulnerability/reports/run-test-001?format=pdf",
-            headers={"Authorization": f"Bearer {admin_token}"},
-        )
-        assert resp.status_code == 200
-        content_disposition = resp.headers.get("content-disposition", "")
-        assert "attachment" in content_disposition, (
-            f"Expected 'attachment' in Content-Disposition; got: {content_disposition!r}"
-        )
-        assert content_disposition.endswith(".pdf"), (
-            f"Expected Content-Disposition to end with '.pdf'; got: {content_disposition!r}"
-        )
-
-    @pytest.mark.asyncio
-    async def test_export_pdf_missing_run_id(self, async_client, admin_token, test_db):
-        """Nonexistent run_id with format=pdf returns HTTP 404."""
-        resp = await async_client.get(
-            "/vulnerability/reports/nonexistent-pdf-run?format=pdf",
-            headers={"Authorization": f"Bearer {admin_token}"},
-        )
-        assert resp.status_code == 404, f"Expected 404 for missing run_id, got {resp.status_code}"
-
-    @pytest.mark.asyncio
-    async def test_export_pdf_without_weasyprint_returns_503(self, async_client, admin_token, seeded_run):
-        """format=pdf returns 503 when weasyprint is not installed (ImportError -> 503)."""
-        import sys
-        from unittest.mock import patch
-
-        # Patch weasyprint out of sys.modules to simulate missing dependency
-        with patch.dict(sys.modules, {"weasyprint": None}):
-            resp = await async_client.get(
-                "/vulnerability/reports/run-test-001?format=pdf",
-                headers={"Authorization": f"Bearer {admin_token}"},
-            )
-        # If weasyprint IS installed, the patch may not work due to cached imports;
-        # in that case we accept either 200 or 503.
-        assert resp.status_code in (200, 503), (
-            f"Expected 200 or 503 for pdf export, got {resp.status_code}: {resp.text}"
-        )

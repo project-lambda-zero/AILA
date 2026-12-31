@@ -210,7 +210,7 @@ describe("FindingsTab workflow history", () => {
       if (url.pathname === "/forensics/projects/p1/disk-images") return json({ data: { items: [], total: 0, page: 1, page_size: 500, pages: 1 } });
       if (url.pathname === "/findings/workflow/states") return json({ data: { states: ["new", "investigating"], transitions: { new: ["investigating"] } } });
       if (url.pathname === "/findings/fp-1/workflow") {
-        if (historyFails) return json({ detail: "forensics workflow unavailable" }, 500);
+        if (historyFails) return json({ detail: "forensics workflow unavailable" }, 409);
         return json({ data: {
           finding_id: "fp-1",
           current_state: "verified",

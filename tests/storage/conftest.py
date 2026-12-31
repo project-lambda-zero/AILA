@@ -82,9 +82,12 @@ def pg_url():
     teardown race fix).
     """
     # Use explicit URL if provided
+    from aila.config import _build_settings
+
     explicit_url = os.environ.get("AILA_TEST_DATABASE_URL")
     if explicit_url:
         os.environ["AILA_DATABASE_URL"] = explicit_url
+        _build_settings.cache_clear()
         yield explicit_url
         _dispose_engines_sync()
         return
@@ -97,6 +100,7 @@ def pg_url():
         f"@{PG_HOST}:{PG_PORT}/{PG_TEST_DB}"
     )
     os.environ["AILA_DATABASE_URL"] = url
+    _build_settings.cache_clear()
     yield url
 
     # Dispose engines before pytest closes the event loop -- prevents
@@ -124,8 +128,8 @@ def pg_engine(pg_url):
 
 
 @pytest.fixture
-async def pg_session(pg_url):
-    """Yield an AsyncSession from async_session_scope."""
+async def pg_session(storage_db):
+    """Yield an AsyncSession after the current test schema is bootstrapped."""
     async with async_session_scope() as session:
         yield session
 

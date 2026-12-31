@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { getTeamScopeSnapshot, subscribeTeamScope } from "./client";
 import { useSseStream } from "./sse";
@@ -28,7 +28,7 @@ export type SessionEventJournalAction =
   | { type: "event"; event: SessionEventEnvelope }
   | { type: "resync"; after?: number };
 
-export type SessionResyncReason = "slow_consumer" | "cursor_expired" | "replay_unavailable" | "unknown";
+export type SessionResyncReason = "slow_consumer" | "cursor_expired" | "replay_unavailable" | "invalid_event" | "sequence_gap" | "unknown";
 
 export interface UseSessionEventsOptions {
   /** Null disables transport. An empty id is also treated as disabled. */
@@ -39,14 +39,18 @@ export interface UseSessionEventsOptions {
   /** Called only for events accepted by the monotonic journal. */
   onEvent?: (event: SessionEventEnvelope) => void;
   /** Called after a terminal server resync has cleared the journal and cursor. */
-  onResync?: (reason: SessionResyncReason) => void;
-  /** Reports malformed envelopes or mismatched SSE ids without reconnecting as a side effect. */
+  onResync?: (reason?: SessionResyncReason) => void;
+  /** Called after a transport reconnect opens with the last accepted cursor. */
+  onReconnect?: () => void;
+  /** Reports malformed envelopes or mismatched SSE ids and starts a fresh replay. */
   onInvalidEvent?: (error: Error) => void;
 }
 
 export interface UseSessionEventsResult extends SseStreamStatus {
   events: readonly SessionEventEnvelope[];
   cursor: number;
+  /** Reopen a terminally closed stream from the last accepted cursor. */
+  reconnect: () => void;
 }
 
 interface KeyedJournal {
@@ -136,15 +140,22 @@ export function createSessionEventJournal(after = 0): SessionEventJournalState {
   return { events: [], cursor: checkedCursor(after) };
 }
 
+export const SESSION_EVENT_JOURNAL_LIMIT = 512;
+
 /** At-least-once transport can replay a prefix: only strictly newer events are observable. */
 export function sessionEventJournalReducer(
   state: SessionEventJournalState,
   action: SessionEventJournalAction,
+  onAccept?: (event: SessionEventEnvelope) => void,
 ): SessionEventJournalState {
   if (action.type === "resync") return createSessionEventJournal(action.after ?? 0);
   if (action.event.sequence <= state.cursor) return state;
+  if (action.event.sequence !== state.cursor + 1) {
+    throw invalid(`sequence gap after ${state.cursor}: received ${action.event.sequence}`);
+  }
+  onAccept?.(action.event);
   return {
-    events: [...state.events, action.event],
+    events: [...state.events, action.event].slice(-SESSION_EVENT_JOURNAL_LIMIT),
     cursor: action.event.sequence,
   };
 }
@@ -175,7 +186,9 @@ export function useSessionEvents(options: UseSessionEventsOptions): UseSessionEv
   const [snapshot, setSnapshot] = useState<KeyedJournal>(() => ({ key: streamKey, journal: initialJournal }));
   const snapshotRef = useRef(snapshot);
   const callbacksRef = useRef(options);
+  const recoveringRef = useRef(false);
   const [resyncGeneration, setResyncGeneration] = useState(0);
+  const [retryGeneration, setRetryGeneration] = useState(0);
 
   useEffect(() => {
     callbacksRef.current = options;
@@ -184,57 +197,100 @@ export function useSessionEvents(options: UseSessionEventsOptions): UseSessionEv
   useEffect(() => {
     const next = { key: streamKey, journal: createSessionEventJournal(after) };
     snapshotRef.current = next;
+    recoveringRef.current = false;
     setSnapshot(next);
     setResyncGeneration(0);
+    setRetryGeneration(0);
   }, [streamKey, after]);
+
+  const reconnect = useCallback(() => setRetryGeneration((generation) => generation + 1), []);
 
   const path = useMemo(() => {
     if (!active || sessionId === null) return null;
     const query = new URLSearchParams();
-    if (after > 0 || resyncGeneration > 0) query.set("after", String(resyncGeneration > 0 ? 0 : after));
-    // Changing the path resets useSseStream's private Last-Event-ID after a terminal resync.
+    if (after > 0 || resyncGeneration > 0 || retryGeneration > 0) {
+      const resumeAfter = resyncGeneration > 0
+        ? 0
+        : retryGeneration > 0 ? snapshotRef.current.journal.cursor : after;
+      query.set("after", String(resumeAfter));
+    }
+    // Path generations reset the transport's private cursor without discarding
+    // accepted live content for an explicit terminal-error retry.
     if (resyncGeneration > 0) query.set("resync", String(resyncGeneration));
+    if (retryGeneration > 0) query.set("reconnect", String(retryGeneration));
     const suffix = query.size > 0 ? `?${query.toString()}` : "";
     return `/sessions/${encodeURIComponent(sessionId)}/events${suffix}`;
-  }, [active, sessionId, after, resyncGeneration]);
+  }, [active, sessionId, after, resyncGeneration, retryGeneration]);
 
   const status = useSseStream({
     path,
     resumeParam: "after",
-    onMessage: (message) => {
+    onOpen: ({ reconnected }) => {
+      if (reconnected) callbacksRef.current.onReconnect?.();
+      recoveringRef.current = false;
+    },
+    onMessage: (message): boolean => {
       const current = snapshotRef.current;
-      if (current.key !== streamKey || expectedStreamId === null) return;
+      if (current.key !== streamKey || expectedStreamId === null) return false;
+      if (recoveringRef.current) return false;
 
       if (message.event === "resync" || message.event === "error") {
         const reason = resyncReason(message.data);
         if (message.event === "error" && reason !== "replay_unavailable") {
+          recoveringRef.current = true;
           callbacksRef.current.onInvalidEvent?.(invalid("unexpected SSE error frame"));
-          return;
+          callbacksRef.current.onResync?.("invalid_event");
+        } else {
+          recoveringRef.current = true;
+          callbacksRef.current.onResync?.(reason);
         }
         const next = { key: streamKey, journal: sessionEventJournalReducer(current.journal, { type: "resync" }) };
         snapshotRef.current = next;
         setSnapshot(next);
         setResyncGeneration((generation) => generation + 1);
-        callbacksRef.current.onResync?.(reason);
-        return;
+        return false;
       }
 
       let event: SessionEventEnvelope;
       try {
         event = parseSessionEventMessage(message, expectedStreamId);
       } catch (error) {
-        callbacksRef.current.onInvalidEvent?.(error instanceof Error ? error : invalid("unknown parse failure"));
-        return;
+        recoveringRef.current = true;
+        const failure = error instanceof Error ? error : invalid("unknown parse failure");
+        callbacksRef.current.onInvalidEvent?.(failure);
+        const next = { key: streamKey, journal: sessionEventJournalReducer(current.journal, { type: "resync" }) };
+        snapshotRef.current = next;
+        setSnapshot(next);
+        setResyncGeneration((generation) => generation + 1);
+        callbacksRef.current.onResync?.("invalid_event");
+        return false;
       }
-      const journal = sessionEventJournalReducer(current.journal, { type: "event", event });
-      if (journal === current.journal) return;
+      let journal: SessionEventJournalState;
+      try {
+        journal = sessionEventJournalReducer(
+          current.journal,
+          { type: "event", event },
+          (accepted) => callbacksRef.current.onEvent?.(accepted),
+        );
+      } catch (error) {
+        recoveringRef.current = true;
+        const failure = error instanceof Error ? error : invalid("sequence gap");
+        callbacksRef.current.onInvalidEvent?.(failure);
+        const next = { key: streamKey, journal: sessionEventJournalReducer(current.journal, { type: "resync" }) };
+        snapshotRef.current = next;
+        setSnapshot(next);
+        setResyncGeneration((generation) => generation + 1);
+        callbacksRef.current.onResync?.("sequence_gap");
+        return false;
+      }
+      if (journal === current.journal) return false;
       const next = { key: streamKey, journal };
       snapshotRef.current = next;
       setSnapshot(next);
-      callbacksRef.current.onEvent?.(event);
+      return true;
     },
   });
 
   const journal = snapshot.key === streamKey ? snapshot.journal : initialJournal;
-  return { ...status, events: journal.events, cursor: journal.cursor };
+  return { ...status, events: journal.events, cursor: journal.cursor, reconnect };
 }

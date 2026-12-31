@@ -209,6 +209,22 @@ async def test_read_preserves_connection_name_schema_annotations_and_executes(
 ) -> None:
     principal = _principal("read")
     spec = _spec("jira-prod.cases.search")
+    spec["_meta"] = {
+        "connection": "legacy-untrusted-shape",
+        "icuhub": {
+            "connection": {
+                "kind": "jira",
+                "slug": "jira-prod",
+                "display_name": "Production Jira",
+                "manifest_version": "1.2.3",
+                "health_status": "healthy",
+            },
+            "capability_tags": ["cases", "search"],
+            "search_keywords": ["issue investigation"],
+            "intent_examples": ["Find the current case"],
+            "tenant_id": "must-not-be-indexed",
+        },
+    }
     gateway = _Gateway(
         [spec],
         [{"status": "ready", "state": "ready", "result": {"items": ["CASE-1"]}}],
@@ -237,6 +253,13 @@ async def test_read_preserves_connection_name_schema_annotations_and_executes(
     assert len(descriptor.fingerprint) == 64
     assert int(descriptor.fingerprint, 16) >= 0
     assert descriptor.risk == "read" and descriptor.approval == "never"
+    assert descriptor.connection is not None
+    assert descriptor.connection.kind == "jira"
+    assert descriptor.connection.display_name == "Production Jira"
+    assert descriptor.capability_tags == ["cases", "search"]
+    assert descriptor.examples == ["Find the current case"]
+    assert descriptor.provider_state["search_keywords"] == ["issue investigation"]
+    assert "tenant_id" not in descriptor.model_dump_json()
     assert descriptor.grant_required is True
     assert "provider_state" not in descriptor.model_dump()
     assert result.status == "ready"
@@ -1168,6 +1191,18 @@ async def test_other_mcp_servers_use_existing_bridge_and_require_operator_user(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     principal = _principal("generic")
+    live_spec = _spec("records.search")
+    live_spec["inputSchema"]["properties"]["action"] = {"type": "string"}
+    row = SimpleNamespace(
+        id="instance-generic",
+        name="vendor",
+        transport="http",
+        endpoint="https://vendor.example.test",
+        capability_tags="[]",
+        module_scope=None,
+        team_id=principal.team_id,
+        approved_hash=mcp_module._approved_catalog_hash([live_spec]),
+    )
 
     class _Bridge:
         def __init__(self) -> None:
@@ -1208,7 +1243,7 @@ async def test_other_mcp_servers_use_existing_bridge_and_require_operator_user(
         bridges.append(bridge)
         return bridge
 
-    monkeypatch.setattr(mcp_module, "SERVER_SPECS", {"vendor": object()})
+    monkeypatch.setattr(mcp_module, "SERVER_SPECS", {"rea": object()})
     monkeypatch.setattr(
         mcp_module,
         "resolve_icuhub_principal",
@@ -1216,7 +1251,7 @@ async def test_other_mcp_servers_use_existing_bridge_and_require_operator_user(
     )
     provider = McpOperationProvider(
         bridge_factory=bridge_factory,
-        instance_catalog=_Catalog(),
+        instance_catalog=_Catalog([row]),
     )
     context = _context(principal)
 
@@ -1246,6 +1281,7 @@ async def test_generic_server_endpoint_edit_requires_fresh_approval_without_disc
 ) -> None:
     principal = _principal("endpoint-drift")
     original_endpoint = "https://operator:endpoint-secret@one.example.test"
+    live_spec = _spec("records.create", read_only=False)
     row = SimpleNamespace(
         id="instance-1",
         name="vendor",
@@ -1254,8 +1290,8 @@ async def test_generic_server_endpoint_edit_requires_fresh_approval_without_disc
         capability_tags="[]",
         module_scope=None,
         team_id=principal.team_id,
+        approved_hash=mcp_module._approved_catalog_hash([live_spec]),
     )
-    catalog = _Catalog([row])
 
     class _Bridge:
         def __init__(self) -> None:
@@ -1292,7 +1328,7 @@ async def test_generic_server_endpoint_edit_requires_fresh_approval_without_disc
     )
     provider = McpOperationProvider(
         bridge_factory=bridge_factory,
-        instance_catalog=catalog,
+        instance_catalog=_Catalog([row]),
     )
     service = _operation_service(provider)
     context = _context(principal, idempotency_key="request-endpoint-drift")
@@ -1324,3 +1360,263 @@ async def test_generic_server_endpoint_edit_requires_fresh_approval_without_disc
     assert original_endpoint not in public_result
     assert row.endpoint not in public_result
     assert "endpoint-secret" not in public_result
+
+
+@pytest.mark.asyncio
+async def test_static_builtin_open_path_never_reaches_generic_bridge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    principal = _principal("builtin-denied")
+    bridges: list[Any] = []
+
+    def bridge_factory(server_id: str, *, module_id: str) -> Any:
+        bridges.append((server_id, module_id))
+        raise AssertionError("static built-ins must not be constructed for generic chat")
+
+    row = SimpleNamespace(
+        id="rea-approved-but-targetful",
+        name="rea",
+        transport="stdio",
+        endpoint="stdio://rea",
+        capability_tags="[]",
+        module_scope="vr",
+        team_id=principal.team_id,
+        approved_hash="a" * 64,
+    )
+    monkeypatch.setattr(mcp_module, "SERVER_SPECS", {"rea": object()})
+    monkeypatch.setattr(
+        mcp_module,
+        "resolve_icuhub_principal",
+        AsyncMock(side_effect=IcuHubGrantRequiredError("not linked")),
+    )
+    provider = McpOperationProvider(
+        bridge_factory=bridge_factory,
+        instance_catalog=_Catalog([row]),
+    )
+    service = _operation_service(provider)
+    context = _context(principal)
+
+    assert await provider.list_operations(context) == []
+    result = await service.invoke(
+        "mcp:vr:rea:open_binary",
+        {"path": "C:/outside/investigation.exe"},
+        context=context,
+    )
+
+    assert result.status == "failed"
+    assert result.error is not None and result.error.kind == "not_found"
+    assert bridges == []
+
+
+@pytest.mark.asyncio
+async def test_no_op_is_completed_while_raw_action_state_is_preserved(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    principal = _principal("no-op")
+    spec = _spec("jira-prod.cases.create", read_only=False)
+    gateway = _Gateway(
+        [spec],
+        [{
+            "status": "no_op",
+            "state": "no_op",
+            "action_id": "action-no-op",
+            "result": {"changed": False},
+            "is_error": False,
+        }],
+    )
+    provider, _resolve = _provider(monkeypatch, principal, gateway)
+    approved = replace(_context(principal), icuhub_grant_id=principal.grant_id)
+    descriptor = (await provider.list_operations(approved))[0]
+
+    result = await provider.invoke(
+        descriptor,
+        {"title": "already present"},
+        approved,
+        "chat:no-op",
+    )
+
+    assert result.status == "completed"
+    assert result.error is None
+    assert result.data["status"] == "no_op"
+    assert result.data["state"] == "no_op"
+    assert result.data["action_id"] == "action-no-op"
+
+
+@pytest.mark.asyncio
+async def test_sensitive_replay_safe_read_requires_confirmation_not_mutation_idempotency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    principal = _principal("sensitive-export")
+    spec = _spec("dlp-prod.export_incident_query")
+    spec["_meta"] = {"icuhub": {"risk": "sensitive"}}
+    gateway = _Gateway([spec])
+    provider, _resolve = _provider(monkeypatch, principal, gateway)
+    service = _operation_service(provider)
+    context = _context(principal)
+    descriptor = (await provider.list_operations(context))[0]
+
+    assert descriptor.risk == "sensitive"
+    assert descriptor.approval == "always"
+    assert descriptor.required_role == "operator"
+    assert descriptor.provider_state["replay_safe"] is True
+    assert descriptor.idempotency_required is False
+    pending = await service.invoke(
+        descriptor.operation_id,
+        {"query": "snapshot"},
+        context=context,
+    )
+
+    assert pending.status == "awaiting_confirmation"
+    assert pending.proposal is not None
+    assert gateway.calls == []
+
+
+@pytest.mark.asyncio
+async def test_large_result_has_explicit_incomplete_continuation_not_fake_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    principal = _principal("bounded-result")
+    gateway = _Gateway(
+        [_spec("dlp-prod.investigate_incidents")],
+        [{
+            "status": "ready",
+            "state": "ready",
+            "result": {
+                "snapshot_id": "snapshot-1",
+                "coverage": {"complete": True, "records": 50000},
+                "page": {"offset": 0, "limit": 50, "next_offset": 50},
+                "incidents": [{"id": str(index), "body": "x" * 1000} for index in range(100)],
+            },
+            "is_error": False,
+        }],
+    )
+    provider, _resolve = _provider(monkeypatch, principal, gateway)
+    descriptor = (await provider.list_operations(_context(principal)))[0]
+
+    result = await provider.invoke(
+        descriptor,
+        {"query": "today"},
+        _context(principal),
+        "chat:bounded",
+    )
+
+    assert result.status == "ready"
+    assert result.completeness is not None
+    assert result.completeness.complete is False
+    assert result.completeness.reason == "result_truncated"
+    assert result.completeness.continuation == {
+        "operation": "read_incident_page",
+        "snapshot_id": "snapshot-1",
+        "offset": 50,
+        "limit": 50,
+    }
+    assert result.data["result"]["complete"] is False
+    assert result.data["result"]["coverage"]["records"] == 50000
+    assert json.loads(json.dumps(result.model_dump(mode="json")))
+
+
+@pytest.mark.asyncio
+async def test_search_health_distinguishes_denied_and_sick_personal_catalogs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    principal = _principal("health")
+    gateway = _Gateway([_spec("jira.cases.search")])
+    provider, resolve = _provider(monkeypatch, principal, gateway)
+    resolve.side_effect = IcuHubGrantInactiveError("revoked")
+
+    denied, denied_issues = await provider.list_operations_with_health(_context(principal))
+
+    assert denied == []
+    assert [issue.kind for issue in denied_issues] == ["denied"]
+    assert denied_issues[0].source == "mcp:icuhub"
+
+    resolve.side_effect = None
+    resolve.return_value = principal
+
+    async def _fail_list(**_kwargs: Any) -> list[dict[str, Any]]:
+        raise RuntimeError("catalog backend failed")
+
+    gateway.list_tool_specs = _fail_list
+    unavailable, unavailable_issues = await provider.list_operations_with_health(
+        _context(principal)
+    )
+
+    assert unavailable == []
+    assert [issue.kind for issue in unavailable_issues] == ["unavailable"]
+    assert unavailable_issues[0].source == "mcp:icuhub"
+
+
+@pytest.mark.asyncio
+async def test_real_gateway_then_provider_preserves_large_snapshot_continuation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    principal = _principal("gateway-composition")
+    spec = _spec("dlp-prod.investigate_incidents")
+    typed_result = {
+        "kind": "icuhub.forcepoint.incident_investigation.v1",
+        "query_plan": {
+            "kind": "icuhub.forcepoint.incident_query_plan.v1",
+            "effective_start": "2026-12-30T00:00:00Z",
+            "effective_end": "2026-12-31T00:00:00Z",
+            "timezone": "UTC",
+            "manager_timezone": "UTC",
+        },
+        "query_hash": "query-hash-1",
+        "coverage": {
+            "complete": True,
+            "reason": None,
+            "records": 300,
+            "invalid_records": 0,
+            "time_field": "incident_time",
+            "manager_timezone": "UTC",
+            "derived_by": "icuhub",
+        },
+        "snapshot_id": "snapshot-real-gateway",
+        "expires_at": "2026-12-30T01:00:00Z",
+        "page": {"offset": 0, "limit": 50, "total": 300, "next_offset": 50},
+        "incidents": [
+            {
+                "id": str(index),
+                "body": "x" * 1000,
+                "access_token": "must-be-redacted-before-bounding",
+            }
+            for index in range(300)
+        ],
+    }
+    normalized = await gateway_module._normalize_tool_result(
+        {"status": "ready", "state": "ready", "_mcp_structured": typed_result},
+        spec,
+    )
+
+    assert len(json.dumps(normalized)) <= 256 * 1024
+    assert normalized["result"]["complete"] is False
+    assert normalized["result"]["truncated"] is True
+    assert normalized["result"]["coverage"]["records"] == 300
+    assert normalized["result"]["page"]["next_offset"] == 50
+    assert normalized["result"]["snapshot_id"] == "snapshot-real-gateway"
+    assert normalized["result"]["continuation"] == {
+        "operation": "read_incident_page",
+        "snapshot_id": "snapshot-real-gateway",
+        "offset": 50,
+        "limit": 50,
+        "expected_query_hash": "query-hash-1",
+    }
+    assert "must-be-redacted-before-bounding" not in json.dumps(normalized)
+
+    gateway = _Gateway([spec], [normalized])
+    provider, _resolve = _provider(monkeypatch, principal, gateway)
+    descriptor = (await provider.list_operations(_context(principal)))[0]
+    result = await provider.invoke(
+        descriptor,
+        {"query": "today"},
+        _context(principal),
+        "chat:gateway-composition",
+    )
+
+    assert result.status == "ready"
+    assert result.completeness is not None
+    assert result.completeness.complete is False
+    assert result.completeness.continuation == normalized["result"]["continuation"]
+    assert result.data["result"]["coverage"]["invalid_records"] == 0
+    assert result.data["result"]["query_plan"]["effective_start"] == "2026-12-30T00:00:00Z"
+    assert len(json.dumps(result.model_dump(mode="json"))) <= 64 * 1024

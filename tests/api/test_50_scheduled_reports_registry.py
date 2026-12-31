@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import ast
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from httpx import AsyncClient
@@ -52,6 +52,7 @@ def test_router_has_no_bare_config_registry_construction() -> None:
 async def test_trigger_reads_redis_url_via_injected_registry(
     async_client_with_registries: AsyncClient,
     admin_token: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Triggering a scheduled report reads redis_url from the injected registry.
 
@@ -78,9 +79,10 @@ async def test_trigger_reads_redis_url_via_injected_registry(
         await session.refresh(record)
         report_id = record.id
 
+    monkeypatch.delenv("AILA_PLATFORM_REDIS_URL", raising=False)
     with patch(
-        "aila.storage.registry.ConfigRegistry.get",
-        new=AsyncMock(return_value="redis://localhost:6379"),
+        "aila.storage.registry.ConfigRegistry.get_sync",
+        new=MagicMock(return_value="redis://localhost:6379"),
     ) as mock_get:
         resp = await async_client_with_registries.post(
             f"/scheduled-reports/{report_id}/trigger",

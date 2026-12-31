@@ -256,11 +256,15 @@ export function SuppressFindingForm({
 
   return (
     <FormBox
-      title="suppress finding as false-positive"
+      title="Suppress finding"
       onCancel={onClose}
       onSubmit={() => {
         if (!fingerprint) {
           setErr("row has no fingerprint");
+          return;
+        }
+        if (reasons.length === 0) {
+          setErr("Select at least one specific suppression reason.");
           return;
         }
         if (notes.length > 4000) {
@@ -270,7 +274,7 @@ export function SuppressFindingForm({
         setErr(null);
         m.mutate();
       }}
-      submitLabel="suppress"
+      submitLabel="Suppress finding"
       submitting={m.isPending}
       error={err}
     >
@@ -282,7 +286,7 @@ export function SuppressFindingForm({
       <Field label="path"><TextInput value={path} onChange={setPath} /></Field>
       <Field label="name"><TextInput value={name} onChange={setName} /></Field>
       <Field label="finding user"><TextInput value={findingUser} onChange={setFindingUser} /></Field>
-      <Field label="reasons" hint="Free-form tags. Press Enter or , to add. Presets suggested below.">
+      <Field label="Suppression reasons" hint="Required. Choose the specific reason. Suppression hides the matching finding from the findings list and retains a suppression record; reasons other than false-positive are not false-positive classifications. Press Enter or , to add a custom reason.">
         <ChipInput values={reasons} onChange={setReasons} placeholder={"reason\u2026"} />
         <div className="forensics-chip-presets">
           {REASON_PRESETS.map((r) => (
@@ -362,17 +366,17 @@ export function TagInvestigationForm({
         setErr(null);
         m.mutate();
       }}
-      submitLabel="tag"
+      submitLabel="Save evidence classification"
       submitting={m.isPending}
       error={err}
     >
-      <Field label="verdict" hint="true = confirmed positive; false = analyst-verified negative.">
+      <Field label="Evidence classification" hint="Classify the investigation's answer as confirmed evidence or an analyst-verified negative.">
         <Radio
           value={verdict}
           onChange={(v) => setVerdict(v)}
           options={[
-            { value: "true", label: "true (positive)" },
-            { value: "false", label: "false (negative)" },
+            { value: "true", label: "Confirmed evidence" },
+            { value: "false", label: "Analyst-verified negative" },
           ]}
         />
       </Field>

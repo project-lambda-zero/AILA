@@ -56,6 +56,7 @@ from aila.platform.sessions.service import (
     fail_turn,
     get_turn,
     start_turn,
+    turn_ancestry_ids,
 )
 from aila.platform.tasks.context import TaskContext
 from aila.platform.tasks.template import platform_task
@@ -395,11 +396,22 @@ class _TurnExecutionHooks(ChatExecutionHooks):
 
 async def _execution_messages(turn: TurnSnapshot) -> tuple[str, list[dict[str, str]]]:
     async with async_session_scope() as db:
+        selected_turn_ids = await turn_ancestry_ids(
+            db,
+            session_id=turn.session_id,
+            turn_id=turn.id,
+            user_id=turn.user_id,
+            team_id=turn.team_id,
+        )
         rows = list(
             (
                 await db.exec(
                     select(SessionMessageRecord)
                     .where(SessionMessageRecord.session_id == turn.session_id)
+                    .where(
+                        col(SessionMessageRecord.turn_id).is_(None)
+                        | col(SessionMessageRecord.turn_id).in_(selected_turn_ids)
+                    )
                     .order_by(col(SessionMessageRecord.created_at), col(SessionMessageRecord.id))
                 )
             ).all()

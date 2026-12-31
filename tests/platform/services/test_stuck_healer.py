@@ -195,9 +195,12 @@ class _CaptureReenqueue:
         branch_status_active: str | None = None,
         new_kind: str | None = None,
         new_strategy: str | None = None,
+        allowed_prior_statuses: tuple[str, ...] | None = None,
+        before_commit: Any = None,
     ) -> dict[str, Any]:
         del inv_model, fn_path_pattern, branch_model, branch_status_active
         del new_kind, new_strategy, prepare_submit  # unused by the spy
+        del allowed_prior_statuses, before_commit
         self.calls.append({"investigation_id": investigation_id})
         return {
             "submitted": 1,
@@ -377,9 +380,12 @@ async def test_stuck_healer_per_id_failure_isolates(
         branch_status_active: str | None = None,
         new_kind: str | None = None,
         new_strategy: str | None = None,
+        allowed_prior_statuses: tuple[str, ...] | None = None,
+        before_commit: Any = None,
     ) -> dict[str, Any]:
         del inv_model, fn_path_pattern, prepare_submit
         del branch_model, branch_status_active, new_kind, new_strategy
+        del allowed_prior_statuses, before_commit
         if investigation_id == _failed_id:
             raise OSError("simulated re-enqueue failure")
         return {

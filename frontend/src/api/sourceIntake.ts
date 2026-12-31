@@ -33,6 +33,8 @@ export interface IcuHubSourceConnectionsResult {
   error: Error | null;
   isError: boolean;
   isLoading: boolean;
+  /** Backend account state used to give an actionable connection recovery. */
+  accountStatus: string | null;
   refetch: () => Promise<void>;
 }
 
@@ -67,6 +69,7 @@ export function useIcuHubSourceConnections(enabled: boolean): IcuHubSourceConnec
     error: accountQuery.error ?? connectionsQuery.error,
     isError: accountQuery.isError || connectionsQuery.isError,
     isLoading: enabled && (accountQuery.isLoading || (active && connectionsQuery.isLoading)),
+    accountStatus: account?.status ?? null,
     refetch: async () => {
       // A failed account lookup must finish before connections reload: the
       // latter's query key is scoped to the refreshed active grant.
@@ -92,28 +95,31 @@ export function repositorySemantics(kind: string): { required: boolean; label: s
 
 export function validateIcuHubRef(ref: string): string | null {
   if (!ref) return null;
-  if (ref.length > 255 || !/^[\x00-\x7F]*$/.test(ref)) return "ref must be ASCII and at most 255 characters";
-  if (ref !== ref.trim() || /[\s\x00-\x1F\x7F]/.test(ref)) return "ref must not contain whitespace or control characters";
-  if (/^[-/]/.test(ref) || /[/.]$/.test(ref) || ref === "@") return "ref is not a valid Git ref";
-  if (/[\\:?*[\]~^]|\.\.|@\{/.test(ref)) return "ref contains forbidden Git ref or refspec syntax";
+  const correction = "Git ref: Enter a branch, tag, or commit such as main, v1.2.0, or a commit SHA.";
+  if (ref.length > 255 || !/^[\x00-\x7F]*$/.test(ref)) return `${correction} Use at most 255 plain ASCII characters.`;
+  if (ref !== ref.trim() || /[\s\x00-\x1F\x7F]/.test(ref)) return `${correction} Remove spaces and control characters.`;
+  if (/^[-/]/.test(ref) || /[/.]$/.test(ref) || ref === "@") return correction;
+  if (/[\\:?*[\]~^]|\.\.|@\{/.test(ref)) return `${correction} Remove unsupported characters such as .., ^, ~, :, ?, *, [, or @{.`;
   if (ref.split("/").some((part) => !part || part.startsWith(".") || part.toLowerCase().endsWith(".lock"))) {
-    return "ref contains an invalid path component";
+    return `${correction} Remove empty path segments, leading dots, and .lock suffixes.`;
   }
   return null;
 }
 
 export function validateIcuHubRepository(kind: string, repository: string): string | null {
-  if (kind === "generic_git") return repository ? "generic_git repository must be omitted" : null;
-  if (!repository) return "repository is required";
+  if (kind === "generic_git") return repository ? "Repository: This connection already defines the repository; leave the Repository field blank." : null;
+  if (!repository) return "Repository: Enter the repository path, for example owner/repository.";
   if (repository.length > 1024 || !/^[\x00-\x7F]*$/.test(repository) || /[\s\\?#%\x00-\x1F\x7F]/.test(repository)) {
-    return "repository must be an unencoded ASCII path without whitespace or URL delimiters";
+    return "Repository: Enter a plain repository path such as owner/repository, without spaces, URL encoding, or URL delimiters.";
   }
   const parts = repository.split("/");
-  if (parts.some((part) => !part || part === "." || part === "..")) return "repository contains an invalid path component";
+  if (parts.some((part) => !part || part === "." || part === "..")) return "Repository: Use non-empty path segments, for example owner/repository.";
   if (["github", "github_enterprise_server", "bitbucket_cloud"].includes(kind) && parts.length !== 2) {
-    return kind === "bitbucket_cloud" ? "use workspace/repo" : "use owner/repo";
+    return kind === "bitbucket_cloud"
+      ? "Repository: Enter the Bitbucket workspace and repository as workspace/repository."
+      : "Repository: Enter the owner and repository as owner/repository.";
   }
-  if (["gitlab", "gitlab_self_managed"].includes(kind) && parts.length < 2) return "use group/project";
+  if (["gitlab", "gitlab_self_managed"].includes(kind) && parts.length < 2) return "Repository: Enter the GitLab group and project as group/project.";
   return null;
 }
 
@@ -134,7 +140,7 @@ export function buildVRSourceDescriptor(input: {
     };
   }
   const connection = input.connection;
-  if (!connection) throw new Error("select an active ICUHUB source connection");
+  if (!connection) throw new Error("ICUHUB connection: Connect or reauthorize ICUHUB, then select an active ICUHUB source connection.");
   const repository = input.repository ?? "";
   const repositoryError = validateIcuHubRepository(connection.kind, repository);
   const refError = validateIcuHubRef(ref);

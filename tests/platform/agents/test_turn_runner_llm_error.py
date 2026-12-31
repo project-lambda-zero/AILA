@@ -31,6 +31,9 @@ class _ResearcherError(Exception):
 
 
 class _RaisingEngine:
+    def set_pending_retrieved_sections(self, sections: Any) -> None:
+        del sections
+
     async def decide_next_turn(self, **_kwargs: Any) -> Any:
         raise LLMError(
             "provider rejected request: model unavailable (400)",

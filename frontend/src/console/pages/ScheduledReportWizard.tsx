@@ -199,7 +199,7 @@ export default function ScheduledReportWizard(props: WindowChromeProps): JSX.Ele
           value={name}
           placeholder="fleet weekly summary"
           onChange={(event): void => setName(event.target.value)}
-          className="font-mono text-[13px]"
+          className="type-code"
         />
       </Field>
       <KindCatalog
@@ -278,7 +278,7 @@ export default function ScheduledReportWizard(props: WindowChromeProps): JSX.Ele
         <main className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto p-5">
           <CreatedPanel created={created} recipients={recipients} />
           <div>
-            <Button type="button" variant="outline" className="min-h-8 px-4 font-mono text-[13px] uppercase" onClick={onBack}>
+            <Button type="button" variant="outline" className="min-h-8 px-4 font-mono type-compact uppercase" onClick={onBack}>
               close
             </Button>
           </div>

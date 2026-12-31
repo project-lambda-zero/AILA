@@ -51,7 +51,7 @@ export default function OperationDialogShell({
         showCloseButton={false}
         initialFocus={initialFocusRef ?? closeRef}
         aria-busy={busy}
-        className={`flex max-h-[94vh] flex-col gap-0 overflow-hidden p-0 ${wide ? "sm:max-w-4xl" : "sm:max-w-xl"}`}
+        className={`flex min-h-0 max-h-[calc(100vh-1rem)] max-h-[calc(100dvh-1rem)] flex-col gap-0 overflow-hidden p-0 ${wide ? "sm:max-w-4xl" : "sm:max-w-xl"}`}
       >
         <DialogHeader className="flex-row items-center gap-3 border-b bg-muted/50 px-4 py-3 pr-12">
           <DialogTitle className="min-w-0 flex-1 break-words">{title}</DialogTitle>
@@ -70,8 +70,11 @@ export default function OperationDialogShell({
         >
           <X aria-hidden="true" />
         </DialogClose>
-        <ScrollArea className="min-h-0 flex-1">
-          <div className="p-4">{children}</div>
+        <ScrollArea
+          className="min-h-0 flex-1 overflow-hidden [&>[data-slot=scroll-area-viewport]]:max-h-[inherit]"
+          style={{ maxHeight: "calc(100dvh - 4rem)" }}
+        >
+          <div className="min-w-0 p-4">{children}</div>
         </ScrollArea>
       </DialogContent>
     </Dialog>

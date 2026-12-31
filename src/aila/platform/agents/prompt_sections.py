@@ -199,7 +199,7 @@ def render_available_tools_section(
             f"rejects unknown kwargs.\n",
         )
     for server in sorted(set(KNOWN_TOOLS) | set(specs_by_server)):
-        if server not in applicable and server not in specs_by_server:
+        if server not in applicable:
             continue
 
         live_specs = specs_by_server.get(server) or []

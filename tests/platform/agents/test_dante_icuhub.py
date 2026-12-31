@@ -1,7 +1,7 @@
 """Focused tests for Dante's generic operation and personal ICUHUB paths.
 
 All model, service, and prompt seams are in-memory. Tests pin full caller
-identity, the three-tool surface, bounded execution, server-created proposals,
+identity, generic and direct tool surfaces, bounded execution, server-created proposals,
 team filtering, and typed pending/unknown outcomes without replay.
 """
 from __future__ import annotations
@@ -204,7 +204,7 @@ def _prompt_double(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_generic_tool_surface_contains_only_search_describe_and_invoke() -> None:
+async def test_generic_tools_plus_deterministic_direct_aliases() -> None:
     client = _DanteClient([LLMResponse(content=json.dumps({"reply": "done"}), model="test")])
     service = _OperationService()
     agent = DanteAgent(client=client)  # type: ignore[arg-type]
@@ -217,9 +217,52 @@ async def test_generic_tool_surface_contains_only_search_describe_and_invoke() -
     )
     call = client.chat_json_calls[0]
     names = [tool["function"]["name"] for tool in call["kwargs"]["tools"]]
-    assert names == ["operation_search", "operation_describe", "operation_invoke"]
+    assert names[:3] == ["operation_search", "operation_describe", "operation_invoke"]
+    assert len(names) == 4
+    direct = call["kwargs"]["tools"][3]
+    assert direct["function"]["name"].startswith("aila_generic_git_read_branch_")
+    assert len(direct["function"]["name"]) <= 64
+    assert service.descriptor.operation_id in direct["function"]["description"]
+    assert direct["function"]["parameters"] == service.descriptor.input_schema
     assert call["schema"]["required"] == ["reply"]
     assert "actions" not in call["schema"]["properties"]
+
+
+@pytest.mark.asyncio
+async def test_direct_read_uses_server_alias_and_same_operation_authority() -> None:
+    client = _DanteClient([LLMResponse(content=json.dumps({"reply": "done"}), model="test")])
+    service = _OperationService()
+    service.result = OperationResult(
+        status="ready",
+        operation_id=service.descriptor.operation_id,
+        data={"branch": "main"},
+    )
+    agent = DanteAgent(client=client)  # type: ignore[arg-type]
+    await agent.respond(
+        query="read the repository branch",
+        history=[],
+        session_id="session-1",
+        execution_id="message-1",
+        **_operation_kwargs(service),
+    )
+    call = client.chat_json_calls[0]
+    alias = call["kwargs"]["tools"][3]["function"]["name"]
+    executor = call["kwargs"]["tool_executor"]
+
+    raw = await executor(alias, {"repository": "org/repo"})
+    result = json.loads(raw)
+    invocation = service.calls[-1]
+
+    assert result["status"] == "ready"
+    assert invocation["method"] == "invoke"
+    assert invocation["operation_id"] == service.descriptor.operation_id
+    assert invocation["arguments"] == {"repository": "org/repo"}
+    assert invocation["kwargs"]["confirmed"] is False
+    assert getattr(executor, "_aila_icuhub_tool_names")[alias] == service.descriptor.operation_id
+
+    unknown = json.loads(await executor("aila_generic_git_read_branch_000000000000", {}))
+    assert unknown["error"]["kind"] == "unknown_tool"
+    assert sum(call["method"] == "invoke" for call in service.calls) == 1
 
 
 @pytest.mark.asyncio
@@ -399,7 +442,7 @@ async def test_personal_executor_rejects_nested_secret_before_operation_service(
         })
 
     assert secret not in str(excinfo.value)
-    assert service.calls == []
+    assert all(call["method"] != "invoke" for call in service.calls)
 
 
 @pytest.mark.asyncio
@@ -428,10 +471,8 @@ async def test_actions_come_only_from_operation_service_proposals() -> None:
         **_operation_kwargs(service),
     )
     executor = client.chat_json_calls[0]["kwargs"]["tool_executor"]
-    raw_result = await executor("operation_invoke", {
-        "operation_id": service.descriptor.operation_id,
-        "arguments": {"repository": "org/repo"},
-    })
+    direct_alias = client.chat_json_calls[0]["kwargs"]["tools"][3]["function"]["name"]
+    raw_result = await executor(direct_alias, {"repository": "org/repo"})
     assert json.loads(raw_result)["state"] == "pending_approval"
 
     # A second identical invocation is deduplicated in the reply actions.
@@ -445,6 +486,58 @@ async def test_actions_come_only_from_operation_service_proposals() -> None:
         action.descriptor.operation_id != "model-invented"
         for action in pending_reply.actions
     )
+
+
+@pytest.mark.asyncio
+async def test_describe_and_search_use_valid_bounded_schema_projections() -> None:
+    client = _DanteClient([LLMResponse(content=json.dumps({"reply": "done"}), model="test")])
+    service = _OperationService()
+    service.descriptor.input_schema["$defs"] = {
+        "Repository": {
+            "type": "object",
+            "properties": {"name": {"type": "string", "minLength": 1}},
+            "required": ["name"],
+        }
+    }
+    service.descriptor.output_schema = {
+        "type": "object",
+        "properties": {
+            f"field_{index}": {
+                "type": "object",
+                "description": "Forcepoint incident model " + ("x" * 200),
+                "properties": {"nested": {"type": "string"}},
+            }
+            for index in range(500)
+        },
+        "$defs": {
+            f"Definition{index}": {"type": "object", "description": "y" * 1000}
+            for index in range(50)
+        },
+    }
+    agent = DanteAgent(client=client)  # type: ignore[arg-type]
+    await agent.respond(
+        query="describe DLP incidents",
+        history=[],
+        session_id="session-1",
+        execution_id="message-1",
+        **_operation_kwargs(service),
+    )
+    executor = client.chat_json_calls[0]["kwargs"]["tool_executor"]
+
+    described_raw = await executor("operation_describe", {
+        "operation_id": service.descriptor.operation_id,
+    })
+    described = json.loads(described_raw)
+    searched = json.loads(await executor("operation_search", {"query": "DLP"}))
+
+    assert len(described_raw) <= 32 * 1024
+    assert described["input_schema"] == service.descriptor.input_schema
+    assert described["output_schema_index"]["complete_schema_included"] is False
+    assert described["output_schema_index"]["byte_count"] > 32 * 1024
+    assert "output_schema" not in described
+    assert "input_schema" not in searched["items"][0]
+    assert "output_schema" not in searched["items"][0]
+    assert searched["catalog_complete"] is True
 
 
 @pytest.mark.asyncio
@@ -564,3 +657,38 @@ async def test_prompt_seed_promotes_generic_operations_over_obsolete_contract(
     assert "one composite domain operation" in prompt_seeds.DANTE_TEXT
     assert "place it automatically into the next relevant proposal" in prompt_seeds.DANTE_TEXT
     assert "copy, paste, or relay a credential or secret handle" in prompt_seeds.DANTE_TEXT
+    assert "Directly listed aila_* functions" in prompt_seeds.DANTE_TEXT
+    assert dante_agent.DANTE_PROMPT_VERSION == "dante:v5"
+
+
+@pytest.mark.asyncio
+async def test_prompt_seed_promotes_only_known_stock_v4_not_custom_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    alias_changes: list[dict[str, Any]] = []
+    stock_body = "known stock v4"
+
+    class _Store:
+        async def register(self, _key: str, _body: str, **_kwargs: Any) -> str:
+            return "1.1.0"
+
+        async def resolve(self, key: str, **_kwargs: Any) -> Any:
+            body = stock_body if key.endswith("/dante/default") else "current"
+            return SimpleNamespace(body=body)
+
+        async def set_alias(self, key: str, alias: str, version: str, **kwargs: Any) -> None:
+            alias_changes.append({"key": key, "alias": alias, "version": version, "kwargs": kwargs})
+
+    monkeypatch.setattr(prompt_seeds, "PromptVersionStore", _Store)
+    monkeypatch.setattr(
+        prompt_seeds,
+        "_STOCK_DANTE_V4_SHA256",
+        prompt_seeds.hashlib.sha256(stock_body.encode()).hexdigest(),
+    )
+    assert await prompt_seeds.seed_platform_prompts() == 1
+    assert alias_changes[0]["key"] == "platform/base/dante/default"
+
+    stock_body = "operator-customized production prompt"
+    alias_changes.clear()
+    assert await prompt_seeds.seed_platform_prompts() == 0
+    assert alias_changes == []

@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiFetch } from "./client";
 import type { OperationInvocationResponse } from "./sessions";
@@ -36,6 +36,32 @@ export type OperationActionStatus =
   | "unknown"
   | "expired";
 
+export type OperationSearchMode = "lexical" | "semantic" | "hybrid";
+export type OperationSemanticStatus = "not_requested" | "ready" | "disabled" | "unavailable";
+
+export interface OperationConnection {
+  kind: string;
+  slug: string;
+  display_name?: string | null;
+  manifest_version?: string | null;
+  health_status?: string | null;
+}
+
+export interface OperationCatalogError {
+  source: string;
+  kind: "unavailable" | "drift" | "denied";
+  message: string;
+}
+
+export interface OperationCompleteness {
+  complete: boolean;
+  reason?: string | null;
+  truncated: boolean;
+  sha256?: string | null;
+  artifacts: Array<Record<string, unknown>>;
+  continuation?: Record<string, unknown> | null;
+}
+
 export interface JsonSchema {
   $defs?: Record<string, JsonSchema>;
   definitions?: Record<string, JsonSchema>;
@@ -43,6 +69,7 @@ export interface JsonSchema {
   type?: string | string[];
   title?: string;
   description?: string;
+  examples?: unknown[];
   default?: unknown;
   properties?: Record<string, JsonSchema>;
   required?: string[];
@@ -51,6 +78,10 @@ export interface JsonSchema {
   anyOf?: JsonSchema[];
   oneOf?: JsonSchema[];
   allOf?: JsonSchema[];
+  not?: JsonSchema;
+  if?: JsonSchema;
+  then?: JsonSchema;
+  else?: JsonSchema;
   enum?: unknown[];
   const?: unknown;
   nullable?: boolean;
@@ -93,6 +124,8 @@ export interface OperationDescriptor {
   fingerprint: string;
   presentation: string | null;
   binding: OperationBinding;
+  capability_tags?: string[];
+  connection?: OperationConnection | null;
 }
 
 export interface OperationSearchResult {
@@ -100,6 +133,13 @@ export interface OperationSearchResult {
   total: number;
   module_counts: Record<string, number>;
   origin_counts: Record<string, number>;
+  next_offset?: number | null;
+  catalog_complete?: boolean;
+  catalog_errors?: OperationCatalogError[];
+  search_mode?: OperationSearchMode;
+  semantic_status?: OperationSemanticStatus;
+  embedding_model?: string | null;
+  match_reasons?: Record<string, string[]>;
 }
 
 export interface OperationError {
@@ -121,6 +161,7 @@ export interface OperationResult {
   data: unknown;
   error: OperationError | null;
   proposal: OperationProposal | null;
+  completeness?: OperationCompleteness;
 }
 
 export interface SessionOperationAction {
@@ -147,6 +188,7 @@ export interface OperationSearchParams {
   query?: string;
   moduleId?: string;
   origin?: OperationOrigin | "";
+  mode?: OperationSearchMode;
   limit?: number;
   offset?: number;
 }
@@ -160,6 +202,7 @@ function operationQuery(params: OperationSearchParams): string {
   if (params.query?.trim()) search.set("query", params.query.trim());
   if (params.moduleId) search.set("module_id", params.moduleId);
   if (params.origin) search.set("origin", params.origin);
+  if (params.mode && params.mode !== "lexical") search.set("mode", params.mode);
   search.set("limit", String(params.limit ?? 50));
   search.set("offset", String(params.offset ?? 0));
   return search.toString();
@@ -174,14 +217,16 @@ export function useOperations(params: OperationSearchParams, enabled = true) {
     query: params.query?.trim() ?? "",
     moduleId: params.moduleId ?? "",
     origin: params.origin ?? "",
+    mode: params.mode ?? "lexical",
     limit: params.limit ?? 50,
     offset: params.offset ?? 0,
   };
   return useQuery<OperationSearchResult>({
-    queryKey: ["operations", normalized.query, normalized.moduleId, normalized.origin, normalized.limit, normalized.offset],
+    queryKey: ["operations", normalized.query, normalized.moduleId, normalized.origin, normalized.mode, normalized.limit, normalized.offset],
     queryFn: ({ signal }) => apiFetch<OperationSearchResult>(`/operations?${operationQuery(normalized)}`, { signal }),
     enabled,
     staleTime: 15_000,
+    placeholderData: keepPreviousData,
   });
 }
 

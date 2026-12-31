@@ -1,4 +1,4 @@
-import { Suspense, memo, useCallback } from "react";
+import { Suspense, memo, useCallback, useEffect, useRef, useState } from "react";
 import type { Dispatch, JSX, ReactNode, SetStateAction } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 
@@ -52,7 +52,7 @@ export const TurnRow = memo(function TurnRow({
   const type = isSubmit ? "submit" : hasTool ? "tool run" : turnType(primary.payload_kind || "text");
   // Headline = the first step carrying real prose (usually the tool_call
   // reasoning); tool results often have empty prose.
-  const headline = group.map(turnProse).find((t) => t.trim()) || turnProse(primary);
+  const headline = group.map((message) => turnProse(message)).find((t) => t.trim()) || turnProse(primary);
   const turnNo = typeof primary.at_turn === "number" ? `t${primary.at_turn}` : "";
   const cardTone = isEngine ? H.lav : tone;
   const signal = isSubmit ? H.mint : isEngine ? H.lav : tone;
@@ -66,9 +66,8 @@ export const TurnRow = memo(function TurnRow({
   const view = toolMsg ? toolCallView(toolMsg.payload ?? {}) : null;
   return (
     <div
-      onClick={() => onToggle(turnKey)}
       style={css(
-        `display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-3) var(--space-3);border-left:${attention ? "3px" : "2px"} solid ${signal};border-bottom:1px solid var(--border-faint);cursor:pointer;${
+        `display:flex;flex-direction:column;gap:var(--space-1);padding:var(--space-3) var(--space-3);border-left:${attention ? "3px" : "2px"} solid ${signal};border-bottom:1px solid var(--border-faint);${
           attention
             ? `background:color-mix(in srgb,${signal} 8%,transparent);`
             : open
@@ -189,6 +188,41 @@ export const TurnRow = memo(function TurnRow({
   );
 });
 
+function LiveTurnAnnouncement({
+  groups,
+  resolvePersona,
+  streamId,
+}: {
+  groups: readonly Message[][];
+  resolvePersona: (m: Message) => Persona;
+  streamId: string;
+}): JSX.Element {
+  const seen = useRef(new Set<string>());
+  const activeStream = useRef(streamId);
+  const [announcement, setAnnouncement] = useState("");
+
+  useEffect(() => {
+    if (activeStream.current !== streamId) {
+      activeStream.current = streamId;
+      seen.current = new Set<string>();
+      setAnnouncement("");
+    }
+    const fresh = groups.filter((group) => group[0] && !seen.current.has(group[0].id));
+    // The first non-empty render is history loaded from the server, not a live
+    // addition. Later additions announce only the newest concise turn summary.
+    const initialHistory = seen.current.size === 0;
+    for (const group of groups) if (group[0]) seen.current.add(group[0].id);
+    if (initialHistory || fresh.length === 0) return;
+    const latest = fresh[0][0];
+    const { name } = resolvePersona(latest);
+    const type = turnType(latest.payload_kind || "text");
+    const turn = typeof latest.at_turn === "number" ? ` turn ${latest.at_turn}` : "";
+    setAnnouncement(`New ${name} ${type}${turn}.`);
+  }, [groups, resolvePersona, streamId]);
+
+  return <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</div>;
+}
+
 // The TURNS stream: one TurnRow per action card, one card open at a time.
 export function TurnList({
   groups,
@@ -197,6 +231,7 @@ export function TurnList({
   resolvePersona,
   showClock,
   headerAction,
+  streamId = "investigation",
 }: {
   groups: readonly Message[][];
   openTurn: string | null;
@@ -204,6 +239,7 @@ export function TurnList({
   resolvePersona: (m: Message) => Persona;
   showClock: boolean;
   headerAction?: (group: readonly Message[]) => ReactNode;
+  streamId?: string;
 }): JSX.Element {
   // One handler for every row: a per-row closure would defeat TurnRow's memo.
   const onToggle = useCallback(
@@ -212,21 +248,24 @@ export function TurnList({
   );
   return (
     <>
-      {groups.map((g) => {
-        const key = g[0].id;
-        return (
-          <TurnRow
-            key={key}
-            group={g}
-            resolvePersona={resolvePersona}
-            showClock={showClock}
-            headerAction={headerAction}
-            open={openTurn === key}
-            turnKey={key}
-            onToggle={onToggle}
-          />
-        );
-      })}
+      <LiveTurnAnnouncement groups={groups} resolvePersona={resolvePersona} streamId={streamId} />
+      <div role="region" aria-label="Live investigation transcript">
+        {groups.map((g) => {
+          const key = g[0].id;
+          return (
+            <TurnRow
+              key={key}
+              group={g}
+              resolvePersona={resolvePersona}
+              showClock={showClock}
+              headerAction={headerAction}
+              open={openTurn === key}
+              turnKey={key}
+              onToggle={onToggle}
+            />
+          );
+        })}
+      </div>
     </>
   );
 }

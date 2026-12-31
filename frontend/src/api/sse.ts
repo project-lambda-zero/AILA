@@ -45,7 +45,8 @@ export interface SseOpenInfo {
 export interface UseSseStreamOptions {
   /** API path (e.g. "/events/stream"); null disables the stream. */
   path: string | null;
-  onMessage: (msg: SseMessage) => void;
+  /** Return false to reject the frame without advancing the reconnect cursor. */
+  onMessage: (msg: SseMessage) => boolean | void;
   onOpen?: (info: SseOpenInfo) => void;
   /** Query parameter that carries the last event id on reconnect. */
   resumeParam?: string;
@@ -225,14 +226,17 @@ export function useSseStream(opts: UseSseStreamOptions): SseStreamStatus {
               await reader.cancel();
               return { kind: "aborted" };
             }
-            lastEventId = msg.lastEventId;
-            onMessageRef.current(msg);
+            const accepted = onMessageRef.current(msg);
+            if (accepted === false) {
+              parser.lastEventId = lastEventId;
+            } else {
+              lastEventId = msg.lastEventId;
+            }
             if (stopEvent && msg.event === stopEvent) {
               await reader.cancel();
               return { kind: "stopped" };
             }
           }
-          lastEventId = parser.lastEventId;
         }
       } catch {
         if (signal.aborted || !isTeamScopeGenerationCurrent(scopeGeneration)) return { kind: "aborted" };

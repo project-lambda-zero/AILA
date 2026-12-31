@@ -20,6 +20,8 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    /** True only after the transport has bounded and sanitized response text. */
+    public readonly trusted = false,
   ) {
     super(message);
     this.name = "ApiError";
@@ -29,6 +31,7 @@ export class ApiError extends Error {
 let tokenGetter: () => string | null = () => null;
 let sessionRenewer: () => Promise<string | null> = async () => null;
 let sessionExpirationHandler: () => void = () => {};
+let teamScopeTransitionHandler: () => void = () => {};
 let renewal: Promise<string | null> | null = null;
 let observedToken: string | null | undefined;
 let sessionGeneration = 0;
@@ -92,10 +95,13 @@ export function configureApi(opts: {
   renewSession: () => Promise<string | null>;
   /** Lock the local console and notify peer tabs after a terminal 401. */
   onSessionExpired?: () => void;
+  /** Purge scope-sensitive transient and retained UI after an effective team change. */
+  onTeamScopeTransition?: () => void;
 }): void {
   tokenGetter = opts.getToken;
   sessionRenewer = opts.renewSession;
   sessionExpirationHandler = opts.onSessionExpired ?? (() => {});
+  teamScopeTransitionHandler = opts.onTeamScopeTransition ?? (() => {});
   observedToken = tokenGetter();
   sessionGeneration += 1;
 }
@@ -159,8 +165,16 @@ function sameTeamScopeUser(a: NormalizedTeamScopeUser | null, b: NormalizedTeamS
 }
 
 function publishTeamScope(teamId: string | null, hasSelection: boolean): void {
+  const userId = teamScopeUser?.userId ?? null;
+  if (
+    teamScopeSnapshot.userId !== userId
+    || teamScopeSnapshot.teamId !== teamId
+    || teamScopeSnapshot.hasSelection !== hasSelection
+  ) {
+    teamScopeTransitionHandler();
+  }
   teamScopeSnapshot = {
-    userId: teamScopeUser?.userId ?? null,
+    userId,
     teamId,
     hasSelection,
     generation: teamScopeSnapshot.generation + 1,
@@ -308,14 +322,81 @@ function readCookie(name: string): string | null {
   return null;
 }
 
+const MAX_ERROR_BODY_BYTES = 16 * 1024;
+
+async function readErrorBody(res: Response): Promise<{ text: string; oversized: boolean }> {
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > MAX_ERROR_BODY_BYTES) {
+    await res.body?.cancel().catch(() => {});
+    return { text: "", oversized: true };
+  }
+  if (!res.body) {
+    const text = await res.text().catch(() => "");
+    return text.length > MAX_ERROR_BODY_BYTES
+      ? { text: "", oversized: true }
+      : { text, oversized: false };
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = "";
+  try {
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      bytes += chunk.value.byteLength;
+      if (bytes > MAX_ERROR_BODY_BYTES) {
+        await reader.cancel().catch(() => {});
+        return { text: "", oversized: true };
+      }
+      text += decoder.decode(chunk.value, { stream: true });
+    }
+    text += decoder.decode();
+    return { text, oversized: false };
+  } catch {
+    return { text: "", oversized: false };
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function safeErrorMessage(status: number, body: string, oversized: boolean, requestId: string | null): string {
+  const suffix = requestId && /^[\w.-]{1,128}$/.test(requestId) ? ` Request ID: ${requestId}.` : "";
+  if (oversized) return `The request failed (HTTP ${status}).${suffix}`;
+  if (status >= 400 && status < 500 && body) {
+    try {
+      const parsed: unknown = JSON.parse(body);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, unknown>;
+        const envelope = record.data && typeof record.data === "object" && !Array.isArray(record.data)
+          ? record.data as Record<string, unknown>
+          : null;
+        const detail = record.detail ?? envelope?.detail;
+        if (typeof detail === "string" && detail.trim()) return detail.trim().slice(0, 1000);
+        if (Array.isArray(detail) && detail.every((item) => item && typeof item === "object")) {
+          return JSON.stringify({ detail });
+        }
+      }
+    } catch {
+      // Non-JSON and malformed bodies are not trusted UI copy.
+    }
+  }
+  return status >= 500
+    ? `The service could not complete the request (HTTP ${status}).${suffix}`
+    : `The request was rejected (HTTP ${status}).${suffix}`;
+}
+
+export async function responseApiError(res: Response): Promise<ApiError> {
+  const { text, oversized } = await readErrorBody(res);
+  const requestId = res.headers.get("x-request-id") ?? res.headers.get("x-correlation-id");
+  return new ApiError(res.status, safeErrorMessage(res.status, text, oversized, requestId), true);
+}
+
 /** Parse a backend JSON response: throws `ApiError` on non-2xx, malformed
  * JSON, or a non-empty non-JSON success body. Empty success bodies return
  * undefined. Explicit text/blob downloads use authorizedFetch directly. */
 async function readBody(res: Response, path: string): Promise<unknown> {
-  if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    throw new ApiError(res.status, detail || res.statusText);
-  }
+  if (!res.ok) throw await responseApiError(res);
 
   // A 204 (or any empty success body) has nothing to parse; the backend
   // still labels some empty 204s as application/json.
@@ -363,7 +444,7 @@ async function requestJson(path: string, opts: AuthorizedRequestInit): Promise<u
   const res = await authorizedFetch(path, { ...opts, headers });
 
   if (res.status === 401) {
-    throw new ApiError(401, "Session expired -- sign in again.");
+    throw new ApiError(401, "Session expired -- sign in again.", true);
   }
 
   return readBody(res, path);

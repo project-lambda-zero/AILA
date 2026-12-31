@@ -31,6 +31,10 @@ __all__ = [
     "SessionQuestionSettlementResponse",
     "SessionTurnEventsResponse",
     "SessionTurnCancelRequest",
+    "SessionTurnEditRequest",
+    "SessionTurnAlternative",
+    "SessionTurnAlternativesResponse",
+    "SessionBranchSelectionResponse",
     "SessionTurnState",
     "SessionTurnStatusResponse",
     "SessionTurnSubmissionResponse",
@@ -50,6 +54,13 @@ class SessionCreateRequest(APIModel):
     """Request body for POST /sessions (D-10, TASK-02)."""
 
     title: str = Field(default="Untitled", description="Human-readable session title")
+
+    @field_validator("title")
+    @classmethod
+    def _reject_nul(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("title must not contain NUL characters")
+        return value
 
 
 class SessionAttachmentMetadata(APIModel):
@@ -110,6 +121,24 @@ class SessionMessageRequest(APIModel):
         return values
 
 
+class SessionTurnEditRequest(APIModel):
+    """Create a durable edited-prompt alternative without mutating its source."""
+
+    content: str = Field(..., min_length=1, max_length=100_000)
+    attachment_ids: list[str] | None = Field(
+        default=None,
+        max_length=16,
+        description="Null inherits source attachments; an empty list intentionally removes them.",
+    )
+
+    @field_validator("attachment_ids")
+    @classmethod
+    def validate_attachment_ids(cls, values: list[str] | None) -> list[str] | None:
+        if values is None:
+            return None
+        return SessionMessageRequest.validate_attachment_ids(values)
+
+
 class SessionUpdateRequest(APIModel):
     """Rename or move a caller-owned session between active and archived lists."""
 
@@ -135,6 +164,7 @@ class SessionResponse(APIModel):
     title: str
     created_at: datetime
     archived_at: datetime | None = None
+    active_turn_id: str | None = None
 
 
 class SessionOperationAction(APIModel):
@@ -209,6 +239,8 @@ class SessionTurnState(APIModel):
     idempotency_key: str
     user_message_id: str
     assistant_message_id: str | None = None
+    parent_turn_id: str | None = None
+    branch_kind: Literal["submit", "edit", "regenerate"] = "submit"
     task_id: str | None = None
     status: Literal[
         "queued",
@@ -236,6 +268,32 @@ class SessionTurnSubmissionResponse(APIModel):
     message: SessionMessageResponse
     cursor: int = Field(ge=0)
     created: bool
+    active_turn_id: str | None = None
+
+
+class SessionTurnAlternative(APIModel):
+    turn: SessionTurnState
+    user_message: SessionMessageResponse
+    assistant_message: SessionMessageResponse | None = None
+    alternative_index: int = Field(ge=1)
+    alternative_count: int = Field(ge=1)
+    selected: bool
+
+
+class SessionTurnAlternativesResponse(APIModel):
+    session_id: str
+    source_turn_id: str
+    parent_turn_id: str | None = None
+    active_turn_id: str | None = None
+    selected_turn_id: str | None = None
+    items: list[SessionTurnAlternative] = Field(default_factory=list)
+
+
+class SessionBranchSelectionResponse(APIModel):
+    session_id: str
+    active_turn_id: str
+    cursor: int = Field(ge=0)
+    changed: bool
 
 
 class SessionTurnStatusResponse(APIModel):

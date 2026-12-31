@@ -91,7 +91,7 @@ export function IngestModal({ onClose }: { onClose: () => void }): JSX.Element {
         <DialogHeader className="border-b border-border pb-3 pr-16">
           <DialogTitle>add operator note</DialogTitle>
           <DialogDescription>
-            Store knowledge in the exact scope agents will retrieve on their next turn.
+            Make this note available for retrieval in the selected scope.
           </DialogDescription>
           <DialogClose render={<Button variant="ghost" size="sm" className="absolute right-3 top-3" />}>
             <X aria-hidden="true" /> close
@@ -102,17 +102,17 @@ export function IngestModal({ onClose }: { onClose: () => void }): JSX.Element {
           <div className="flex min-h-0 flex-col gap-4 overflow-y-auto py-1">
             <Alert role="status">
               <AlertDescription className="text-foreground">
-                note {result.operation} — entry #{result.entry_id ?? "?"}
+                Note stored in the selected scope — entry #{result.entry_id ?? "?"}
               </AlertDescription>
             </Alert>
             <Field>
-              <FieldLabel>landed namespace</FieldLabel>
+              <FieldLabel>Stored namespace</FieldLabel>
               <Badge variant="outline" className="h-auto max-w-full whitespace-normal break-all font-mono">
                 {result.namespace}
               </Badge>
             </Field>
             <p className="text-sm text-muted-foreground">
-              agents in this scope recall it on their next turn.
+              Eligible agents can retrieve it on later turns.
             </p>
             <DialogFooter className="mx-0 -mb-1 border-0 bg-transparent p-0 sm:justify-start">
               <Button onClick={() => ingest.reset()}>add another</Button>
@@ -214,7 +214,7 @@ export function IngestModal({ onClose }: { onClose: () => void }): JSX.Element {
                   id="knowledge-ingest-content"
                   value={content}
                   onChange={(event) => setContent(event.target.value)}
-                  placeholder="knowledge the agents should recall in this scope…"
+                  placeholder="knowledge to make available for retrieval in this scope…"
                   rows={7}
                   className="min-h-30 resize-y font-mono"
                 />

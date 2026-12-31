@@ -9,7 +9,8 @@
 
 import type { JSX } from "react";
 
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Progress, ProgressIndicator, ProgressTrack } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -49,6 +50,22 @@ export default function BudgetWidget(_props: WidgetProps): JSX.Element {
         <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">this month spend</div>
         <Alert variant="destructive" className="border-destructive/30 bg-transparent px-2 py-1.5">
           <AlertDescription className="text-xs">failed to load cost history</AlertDescription>
+        </Alert>
+      </Card>
+    );
+  }
+
+  if (config.isError) {
+    return (
+      <Card className="min-h-0 flex-1 gap-2 overflow-hidden rounded-none p-2.5 font-mono ring-0">
+        <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">this month spend</div>
+        <Alert variant="destructive" className="border-destructive/30 bg-transparent px-2 py-1.5">
+          <AlertDescription className="text-xs">Budget configuration is unavailable; the spending cap is unknown.</AlertDescription>
+          <AlertAction>
+            <Button type="button" variant="outline" size="sm" disabled={config.isFetching} onClick={() => void config.refetch()}>
+              {config.isFetching ? "Retrying…" : "Retry"}
+            </Button>
+          </AlertAction>
         </Alert>
       </Card>
     );

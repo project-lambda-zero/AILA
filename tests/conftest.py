@@ -30,8 +30,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import event
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy import event, inspect
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.engine import Engine
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -183,20 +182,23 @@ async def test_db(_root_session_async_engine) -> AsyncGenerator[None, None]:
         _db_module._ASYNC_ENGINES[TEST_DB_URL] = engine
         _db_module._INITIALIZED_URLS.add(TEST_DB_URL)
 
-    yield
+    try:
+        yield
+    finally:
+        try:
+            async with engine.connect() as conn:
+                conn.sync_connection.connection.rollback()
+                async with conn.begin():
+                    existing_tables = await conn.run_sync(
+                        lambda sync_conn: set(inspect(sync_conn).get_table_names())
+                    )
+                    for table in reversed(SQLModel.metadata.sorted_tables):
+                        if table.name in existing_tables:
+                            await conn.execute(table.delete())
+        finally:
+            if old_db_url is None:
+                os.environ.pop("AILA_DATABASE_URL", None)
+            else:
+                os.environ["AILA_DATABASE_URL"] = old_db_url
 
-    async with engine.begin() as conn:
-        for table in reversed(SQLModel.metadata.sorted_tables):
-            try:
-                await conn.execute(table.delete())
-            except DBAPIError as exc:
-                sqlstate = getattr(exc.orig, "pgcode", None) or getattr(exc.orig, "sqlstate", None)
-                if sqlstate != "42P01":
-                    raise
-
-    if old_db_url is None:
-        os.environ.pop("AILA_DATABASE_URL", None)
-    else:
-        os.environ["AILA_DATABASE_URL"] = old_db_url
-
-    _build_settings.cache_clear()
+            _build_settings.cache_clear()

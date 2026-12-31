@@ -38,7 +38,7 @@ from aila.storage.db_models import ManagedSystemRecord
 
 pytestmark = pytest.mark.usefixtures("test_db")
 
-_AUTH = AuthContext(user_id="admin", role="admin", auth_type="user", team_id=None)
+_AUTH = AuthContext(user_id="admin", role="admin", auth_type="user", team_id=None, is_platform_admin=True)
 
 
 @pytest.fixture(autouse=True)

@@ -11,11 +11,11 @@ const states = vi.hoisted(() => ({
   discovery: { current: {} as Record<string, unknown> },
   log: { current: {} as Record<string, unknown> },
   breakdown: { current: {} as Record<string, unknown> },
-  queries: { current: [] as Array<{ limit?: number; offset?: number }> },
+  queries: { current: [] as Array<{ limit?: number; offset?: number; timestamp_since?: string; timestamp_until?: string; model?: string[] }> },
 }));
 
 vi.mock("../../../api/cost", () => ({
-  useLlmLog: (query: { limit?: number; offset?: number }) => {
+  useLlmLog: (query: { limit?: number; offset?: number; timestamp_since?: string; timestamp_until?: string; model?: string[] }) => {
     states.queries.current.push(query);
     return query.limit === 200 ? states.discovery.current : states.log.current;
   },
@@ -68,8 +68,8 @@ beforeEach(() => {
 
 afterEach(cleanup);
 
-function renderDetail() {
-  return render(<CostDetail filters={EMPTY_DETAIL_FILTERS} onFilters={vi.fn()} />);
+function renderDetail(filters = EMPTY_DETAIL_FILTERS, onFilters = vi.fn()) {
+  return render(<CostDetail filters={filters} onFilters={onFilters} />);
 }
 
 describe("CostDetail accessible interaction table", () => {
@@ -295,5 +295,44 @@ describe("CostDetail accessible interaction table", () => {
     fireEvent.click(screen.getByRole("button", { name: "Go to next page" }));
     expect(states.queries.current.filter((query) => query.limit === 50).at(-1)?.offset).toBe(50);
     expect(screen.getByRole("button", { name: "Page 2" }).getAttribute("aria-current")).toBe("page");
+  });
+
+  it("serializes selected local dates as an explicit half-open UTC interval", () => {
+    renderDetail({ ...EMPTY_DETAIL_FILTERS, since: "2026-12-03", until: "2026-12-03", model: "claude-*" });
+    const query = states.queries.current.find((item) => item.limit === 50);
+    expect(query?.timestamp_since).toBe(new Date(2026, 11, 3).toISOString());
+    expect(query?.timestamp_until).toBe(new Date(2026, 11, 4).toISOString());
+    expect(query?.timestamp_until).not.toContain("23:59:59");
+    expect(query?.model).toEqual(["claude-*"]);
+    expect(screen.getByText(/use \\\* for a literal asterisk/)).toBeTruthy();
+  });
+
+  it("blocks reversed ranges, identifies both fields, and preserves drafts while correcting them", () => {
+    const onFilters = vi.fn();
+    renderDetail(EMPTY_DETAIL_FILTERS, onFilters);
+    fireEvent.change(screen.getByLabelText("since"), { target: { value: "2026-12-04" } });
+    fireEvent.change(screen.getByLabelText("until"), { target: { value: "2026-12-03" } });
+    fireEvent.change(screen.getByLabelText("cost min ($)"), { target: { value: "5" } });
+    fireEvent.change(screen.getByLabelText("cost max ($)"), { target: { value: "1" } });
+    fireEvent.click(screen.getByRole("button", { name: "apply" }));
+
+    expect(onFilters).not.toHaveBeenCalled();
+    expect(screen.getAllByText("Start date must be on or before the end date.")).toHaveLength(2);
+    expect(screen.getAllByText("Minimum cost must be less than or equal to maximum cost.")).toHaveLength(2);
+    expect(document.activeElement).toBe(screen.getByLabelText("since"));
+
+    fireEvent.change(screen.getByLabelText("since"), { target: { value: "2026-12-02" } });
+    fireEvent.click(screen.getByRole("button", { name: "apply" }));
+    expect(onFilters).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByLabelText("cost min ($)"));
+    fireEvent.change(screen.getByLabelText("cost min ($)"), { target: { value: "0.5" } });
+    fireEvent.click(screen.getByRole("button", { name: "apply" }));
+    expect(onFilters).toHaveBeenCalledWith({
+      ...EMPTY_DETAIL_FILTERS,
+      since: "2026-12-02",
+      until: "2026-12-03",
+      costMin: "0.5",
+      costMax: "1",
+    });
   });
 });

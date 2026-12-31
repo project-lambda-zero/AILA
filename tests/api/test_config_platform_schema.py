@@ -184,7 +184,7 @@ async def test_schema_rejects_team_scoped_admin(platform_app) -> None:
     async with AsyncClient(transport=ASGITransport(app=platform_app), base_url="http://testserver") as c:
         resp = await c.get(_SCHEMA_URL)
     assert resp.status_code == 403
-    assert "god-tier" in resp.json()["detail"]
+    assert resp.json()["detail"] == "Platform configuration requires a platform administrator without a team scope."
 
 
 @pytest.mark.asyncio
@@ -211,7 +211,7 @@ async def test_config_write_requires_god_tier_admin(platform_app) -> None:
         allowed = await c.put("/config/platform/sandbox_backend", json={"value": target})
 
     assert denied.status_code == 403
-    assert "god-tier" in denied.json()["detail"]
+    assert denied.json()["detail"] == "Platform configuration requires a platform administrator without a team scope."
     assert unchanged == before
     assert allowed.status_code == 200, allowed.text
     assert allowed.json()["effective_value"] == target

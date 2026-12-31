@@ -87,7 +87,10 @@ async def test_panel_view_includes_branches_votes_and_recent_tool_results(test_d
 
         envelope = await _endpoint()(
             request=object(), project_id=project_id, investigation_id=inv_id,
-            auth=AuthContext(user_id="admin", role="admin", auth_type="user", team_id=None),
+            auth=AuthContext(
+                user_id="admin", role="admin", auth_type="user", team_id=None,
+                is_platform_admin=True,
+            ),
         )
 
         assert [(b.persona_voice, b.turn_count) for b in envelope.data.branches] == [

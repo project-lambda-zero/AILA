@@ -25,9 +25,9 @@ Design notes:
   value (``?model=a,b``). Both forms flatten identically (AND across
   fields, repeated-or-comma-OR within a field).
 * The content endpoint never decrypts the ``prompt_content_encrypted`` /
-  ``response_content_encrypted`` columns. In the paranoid posture only
-  encrypted copies exist and the endpoint resolves to ``preview`` or
-  ``missing``.
+  ``response_content_encrypted`` columns. In the paranoid posture encrypted
+  copies resolve to ``encrypted`` and only nonciphertext row previews, when
+  present, are returned.
 """
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from sqlalchemy import case, func
+from sqlalchemy import case, func, or_
 from sqlmodel import select
 
 from aila.api.auth import AuthContext, TeamContext, require_role
@@ -83,6 +83,46 @@ def _flatten(values: list[str] | None) -> list[str] | None:
     return out or None
 
 
+def _model_filter(values: list[str]) -> Any:
+    """Build an exact/wildcard OR predicate without interpolating SQL.
+
+    ``*`` matches any sequence. ``\\*`` is an exact asterisk; SQL LIKE's
+    backslash, percent, and underscore characters are always escaped. Values
+    without an unescaped wildcard retain exact membership semantics.
+    """
+    exact: list[str] = []
+    patterns: list[str] = []
+    for value in values:
+        literal: list[str] = []
+        pattern: list[str] = []
+        wildcard = False
+        index = 0
+        while index < len(value):
+            char = value[index]
+            if char == "\\" and index + 1 < len(value) and value[index + 1] == "*":
+                literal.append("*")
+                pattern.append("*")
+                index += 2
+                continue
+            if char == "*":
+                wildcard = True
+                pattern.append("%")
+            else:
+                literal.append(char)
+                pattern.append(char.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_"))
+            index += 1
+        if wildcard:
+            patterns.append("".join(pattern))
+        else:
+            exact.append("".join(literal))
+
+    predicates: list[Any] = []
+    if exact:
+        predicates.append(LLMCostRecord.model_id.in_(exact))  # type: ignore[attr-defined]
+    predicates.extend(LLMCostRecord.model_id.like(pattern, escape="\\") for pattern in patterns)
+    return or_(*predicates)
+
+
 @router.get(
     "/llm-log",
     response_model=DataEnvelope[LLMLogResponse],
@@ -93,12 +133,12 @@ async def list_llm_log(
     request: Request,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-    model: list[str] | None = Query(default=None, description="Model filter (repeated or comma-OR)"),
+    model: list[str] | None = Query(default=None, description="Model filter (repeated or comma-OR; * wildcard, \\* literal)"),
     task_type: list[str] | None = Query(default=None, description="Task-type filter (repeated or comma-OR)"),
     user_id: str | None = Query(default=None, description="User id (exact match)"),
     team_id: str | None = Query(default=None, description="Team id (admin-only cross-tenant)"),
     timestamp_since: datetime | None = Query(default=None, description="Earliest created_at (ISO 8601)"),
-    timestamp_until: datetime | None = Query(default=None, description="Latest created_at (ISO 8601)"),
+    timestamp_until: datetime | None = Query(default=None, description="Exclusive created_at upper bound (ISO 8601)"),
     status: list[str] | None = Query(default=None, description="Status filter (repeated or comma-OR)"),
     cost_usd_min: float | None = Query(default=None, ge=0.0),
     cost_usd_max: float | None = Query(default=None, ge=0.0),
@@ -116,6 +156,10 @@ async def list_llm_log(
     model_values = _flatten(model)
     task_type_values = _flatten(task_type)
     status_values = _flatten(status)
+    if timestamp_since is not None and timestamp_until is not None and timestamp_since >= timestamp_until:
+        raise HTTPException(status_code=422, detail="timestamp_since must be earlier than timestamp_until.")
+    if cost_usd_min is not None and cost_usd_max is not None and cost_usd_min > cost_usd_max:
+        raise HTTPException(status_code=422, detail="cost_usd_min must be less than or equal to cost_usd_max.")
 
     # #204: aggregate + page in SQL. Previously loaded every matching row into
     # Python to compute ``total`` + ``total_cost`` and then sliced
@@ -135,7 +179,7 @@ async def list_llm_log(
         filters.append(LLMCostRecord.team_id == auth.team_id)
 
     if model_values:
-        filters.append(LLMCostRecord.model_id.in_(model_values))  # type: ignore[attr-defined]
+        filters.append(_model_filter(model_values))
     if task_type_values:
         filters.append(LLMCostRecord.task_type.in_(task_type_values))  # type: ignore[attr-defined]
     if status_values:
@@ -143,7 +187,7 @@ async def list_llm_log(
     if timestamp_since is not None:
         filters.append(LLMCostRecord.created_at >= timestamp_since)
     if timestamp_until is not None:
-        filters.append(LLMCostRecord.created_at <= timestamp_until)
+        filters.append(LLMCostRecord.created_at < timestamp_until)
     if cost_usd_min is not None or cost_usd_max is not None:
         filters.append(LLMCostRecord.pricing_status == "configured")
     if cost_usd_min is not None:
@@ -287,11 +331,13 @@ async def get_llm_log_content(
        ``model_id``, picked by closest ``created_at``) and stores BOTH
        ``prompt_content`` and ``response_content``, return those with
        ``source="audit_seal"``.
-    2. Else if either preview column on the cost row is non-null, return
+    2. Else if the paired seal retains either encrypted body, return only any
+       row previews with ``source="encrypted"``; ciphertext is never returned.
+    3. Else if either preview column on the cost row is non-null, return
        the previews with ``source="preview"``.
-    3. Else return null bodies with ``source="missing"``.
+    4. Else return null bodies with ``source="missing"``.
 
-    In cases 2 and 3 ``config_flag`` names the
+    In cases 2 through 4 ``config_flag`` names the
     ``llm_seal_store_content_<task_type>`` toggle so the operator knows
     which ConfigRegistry setting would enable full retention.
 
@@ -338,6 +384,17 @@ async def get_llm_log_content(
             source="audit_seal",
             task_type=task_type,
             config_flag=None,
+        )
+    elif seal is not None and (
+        seal.prompt_content_encrypted is not None
+        or seal.response_content_encrypted is not None
+    ):
+        content = LLMLogContent(
+            prompt_content=rec.prompt_preview,
+            response_content=rec.response_preview,
+            source="encrypted",
+            task_type=task_type,
+            config_flag=f"llm_seal_store_content_{task_type}",
         )
     elif rec.prompt_preview is not None or rec.response_preview is not None:
         content = LLMLogContent(

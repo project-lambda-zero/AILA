@@ -20,7 +20,7 @@ const columns = [
 ] as const;
 
 describe("admin table", () => {
-  it("activates rows from the keyboard without giving tr button semantics", () => {
+  it("exposes row activation as a named button while preserving native table rows", () => {
     const onRowClick = vi.fn();
     const view = render(
       <Table rows={rows} columns={columns} rowKey={(row) => row.id} onRowClick={onRowClick} selectedKey={null} caption="Evaluation runs" />,
@@ -29,20 +29,22 @@ describe("admin table", () => {
     const row = screen.getByText("Alpha").closest("tr");
     expect(region.tabIndex).toBe(0);
     expect(screen.getByRole("table", { name: "Evaluation runs" })).toBeTruthy();
-    expect(row?.getAttribute("role")).not.toBe("button");
-    expect(row?.tabIndex).toBe(0);
-    expect(row?.getAttribute("aria-selected")).toBe("false");
+    expect(row?.getAttribute("role")).toBeNull();
+    expect(row?.tabIndex).toBe(-1);
+    expect(row?.getAttribute("aria-selected")).toBeNull();
 
-    if (!row) throw new Error("admin row not rendered");
-    fireEvent.keyDown(row, { key: "Enter" });
-    fireEvent.keyDown(row, { key: " " });
+    const action = screen.getByRole("button", { name: "View run-1" });
+    expect(action).toHaveTextContent("View");
+    fireEvent.click(action);
+    fireEvent.click(action);
     expect(onRowClick).toHaveBeenCalledTimes(2);
     expect(onRowClick).toHaveBeenLastCalledWith(rows[0]);
 
     view.rerender(
       <Table rows={rows} columns={columns} rowKey={(row) => row.id} onRowClick={onRowClick} selectedKey="run-1" caption="Evaluation runs" />,
     );
-    expect(row.getAttribute("aria-selected")).toBe("true");
+    expect(action.getAttribute("aria-pressed")).toBe("true");
+    expect(row?.getAttribute("data-state")).toBe("selected");
   });
 
   it("uses sentence-case headers and preserves numeric values", () => {
@@ -58,7 +60,7 @@ describe("admin query states", () => {
     expect(screen.getByText("Loading…")).toBeTruthy();
     view.rerender(<QueryState loading={false} error={new Error("offline")} empty={false} emptyText="No runs" />);
     expect(screen.getByText("Request failed")).toBeTruthy();
-    expect(screen.getByText(/offline/)).toBeTruthy();
+    expect(screen.getByText("offline")).toBeTruthy();
     view.rerender(<QueryState loading={false} error={null} empty emptyText="No runs" />);
     expect(screen.getByText("No runs")).toBeTruthy();
   });

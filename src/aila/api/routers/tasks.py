@@ -55,6 +55,7 @@ from aila.api.schemas.tasks import (
     TaskResumeRequest,
 )
 from aila.api.schemas.transitions import TransitionView
+from aila.api.sse_authorization import authorized_sse_frames
 from aila.config import get_settings
 from aila.platform.contracts import JsonObject
 from aila.platform.contracts.audit import AUDIT_STATUS_COMPLETED
@@ -263,7 +264,7 @@ async def _require_platform_admin(
     if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Task queue administration is restricted to god-tier administrators.",
+            detail="Task queue administration requires a platform administrator without a team scope.",
         )
     return ctx
 
@@ -808,13 +809,12 @@ async def stream_task_events(
     enforce_sse_cap()
     cursor = resolve_stream_cursor(last_id, request.headers.get("last-event-id"))
 
-    # Verify task exists and is accessible before opening the stream
-    async def _fetch_task() -> TaskRecord | None:
+    async def _task_visible(current_auth: AuthContext) -> bool:
         async with async_session_scope() as session:
-            return await TaskRepository.get_for_user(session, task_id, auth)
+            return await TaskRepository.get_for_user(session, task_id, current_auth) is not None
 
-    record = await _fetch_task()
-    if record is None:
+    # Verify task exists and is accessible before opening the stream.
+    if not await _task_visible(auth):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Task {task_id!r} not found or not accessible -- verify the task_id via GET /tasks",
@@ -893,7 +893,12 @@ async def stream_task_events(
             ACTIVE_SSE.dec()
 
     return StreamingResponse(
-        _sse_generator(),
+        authorized_sse_frames(
+            _sse_generator(),
+            request=request,
+            auth=auth,
+            resource_check=_task_visible,
+        ),
         media_type=MEDIA_TYPE_SSE,
         headers={
             "Cache-Control": "no-cache",

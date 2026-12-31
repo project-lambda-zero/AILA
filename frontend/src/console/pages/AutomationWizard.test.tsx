@@ -140,6 +140,47 @@ describe("integration automation schedule grants", () => {
   });
 });
 
+describe("automation action catalog recovery", () => {
+  it("distinguishes an outage from an empty registry and preserves a prefilled target through retry", async () => {
+    let actionRequests = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (url.pathname === "/automation/actions") {
+        actionRequests += 1;
+        return actionRequests === 1
+          ? Response.json({ detail: "catalog unavailable" }, { status: 503 })
+          : Response.json({ data: [{ ...ACTION, target_kind: "managed_system", requires_icuhub_grant: false }] });
+      }
+      if (url.pathname === "/systems") {
+        return Response.json({ data: { items: [SYSTEM], total: 1, page: 1, page_size: 200, pages: 1 } });
+      }
+      return Response.json({ detail: "not found" }, { status: 404 });
+    }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    clients.push(client);
+    render(<QueryClientProvider client={client}><AutomationWizard
+      investigationId={ACTION.action_id}
+      windowId="new-automation"
+      title="new automation"
+      onBack={() => undefined}
+      onMinimize={() => undefined}
+    /></QueryClientProvider>);
+
+    expect(await screen.findByRole("combobox", { name: "target system" })).toBeTruthy();
+    expect(screen.queryByText(/Unknown automation action/)).toBeNull();
+    expect(screen.queryByText(/no actions registered/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "back" }));
+    expect(await screen.findByText("Could not load the automation action catalog")).toBeTruthy();
+    expect(screen.queryByText(/no actions registered/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry catalog" }));
+
+    expect(await screen.findByRole("button", { name: /icuhub.list_items/ })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "next" }));
+    expect(await screen.findByRole("combobox", { name: "target system" })).toHaveTextContent("integration-target");
+    expect(actionRequests).toBe(2);
+  });
+});
+
 describe("target-kind automation prefill", () => {
   it("parses only the allowlisted target context and preserves legacy action ids", () => {
     expect(parseAutomationPrefill("icuhub.list_items")).toEqual({
@@ -161,12 +202,17 @@ describe("target-kind automation prefill", () => {
         requires_icuhub_grant: true,
       }] });
       if (url.pathname === "/systems") return Response.json({ data: { items: [], total: 0, page: 1, page_size: 200, pages: 0 } });
-      if (url.pathname === "/pentest/integrations/litellm") return Response.json({ data: {
-        integration_id: "integration-1", configured: true, enabled: true, gateway_url: "https://gateway.example",
+      if (url.pathname === "/pentest/integrations/litellm") return Response.json({ data: [{
+        integration_id: "integration-1", configured: true, enabled: true, gateway_url: "https://gateway-one.example",
         credential_stored: true, credential_generation: 2, last_checked_at: null, last_check_status: null,
         last_discovery_at: null, last_error: null,
         counts: { visible: 1, imported: 1, targets: 1, schedules: 0, active_work: 0 },
-      } });
+      }, {
+        integration_id: "integration-2", configured: true, enabled: true, gateway_url: "https://gateway-two.example",
+        credential_stored: true, credential_generation: 1, last_checked_at: null, last_check_status: null,
+        last_discovery_at: null, last_error: null,
+        counts: { visible: 1, imported: 1, targets: 1, schedules: 0, active_work: 0 },
+      }] });
       if (url.pathname === "/me/integrations/icuhub") return Response.json({ data: {
         configured: true, status: "active", grant_id: "grant-security", grant_generation: 1,
         account_label: null, scopes: [], linked_at: null, last_verified_at: null,
@@ -195,6 +241,14 @@ describe("target-kind automation prefill", () => {
 
     const target = await screen.findByRole("combobox", { name: "LiteLLM integration" });
     expect(target.textContent).toContain("integration-1");
+    expect(target.textContent).not.toContain("integration-2");
+    fireEvent.click(target);
+    expect(await screen.findAllByRole("option")).toHaveLength(2);
+    const selected = screen.getByRole("option", { name: /integration-1/ });
+    fireEvent.pointerDown(selected, { pointerType: "mouse", button: 0, buttons: 1 });
+    fireEvent.pointerUp(selected, { pointerType: "mouse", button: 0, buttons: 0 });
+    fireEvent.click(selected, { pointerType: "mouse", button: 0, detail: 1 });
+    await waitFor(() => expect(target.getAttribute("aria-expanded")).toBe("false"));
     for (const step of [3, 4, 5]) {
       fireEvent.click(screen.getByRole("button", { name: "next" }));
       await screen.findByText(new RegExp(`step ${step} of 5`));
@@ -208,5 +262,45 @@ describe("target-kind automation prefill", () => {
     })]);
     expect(bodies[0]).not.toHaveProperty("action_kwargs");
     expect(JSON.stringify(bodies[0])).not.toContain("do-not-submit");
+  });
+
+  it("validates enablement on the selected item rather than another collection entry", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (url.pathname === "/automation/actions") return Response.json({ data: [{
+        action_id: "pentest.litellm_inventory_sync", description: "Refresh agent inventory",
+        module_id: "pentest", target_kind: "litellm_integration", param_schema: null,
+        requires_icuhub_grant: false,
+      }] });
+      if (url.pathname === "/systems") return Response.json({ data: { items: [], total: 0, page: 1, page_size: 200, pages: 0 } });
+      if (url.pathname === "/pentest/integrations/litellm") return Response.json({ data: [
+        { integration_id: "integration-1", configured: true, enabled: true, gateway_url: "https://one.example", credential_stored: true, credential_generation: 1, last_checked_at: null, last_check_status: null, last_discovery_at: null, last_error: null, counts: {} },
+        { integration_id: "integration-2", configured: true, enabled: false, gateway_url: "https://two.example", credential_stored: true, credential_generation: 1, last_checked_at: null, last_check_status: null, last_discovery_at: null, last_error: null, counts: {} },
+      ] });
+      return Response.json({ detail: "not found" }, { status: 404 });
+    }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    clients.push(client);
+    render(<QueryClientProvider client={client}><AutomationWizard
+      investigationId="pentest.litellm_inventory_sync?target_kind=litellm_integration&target_id=integration-2"
+      windowId="new-automation"
+      title="new automation"
+      onBack={() => undefined}
+      onMinimize={() => undefined}
+    /></QueryClientProvider>);
+
+    const target = await screen.findByRole("combobox", { name: "LiteLLM integration" });
+    expect(target.textContent).toContain("integration-2");
+    expect(await screen.findByText("The selected integration is disabled.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "next" }).getAttribute("aria-disabled")).toBe("true");
+
+    fireEvent.click(target);
+    const enabled = await screen.findByRole("option", { name: /integration-1/ });
+    fireEvent.pointerDown(enabled, { pointerType: "mouse", button: 0, buttons: 1 });
+    fireEvent.pointerUp(enabled, { pointerType: "mouse", button: 0, buttons: 0 });
+    fireEvent.click(enabled, { pointerType: "mouse", button: 0, detail: 1 });
+    await waitFor(() => expect(screen.getByRole("button", { name: "next" }).getAttribute("aria-disabled")).toBe("false"));
+    fireEvent.click(screen.getByRole("button", { name: "next" }));
+    expect(await screen.findByText(/step 3 of 5/)).toBeTruthy();
   });
 });

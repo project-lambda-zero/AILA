@@ -92,6 +92,9 @@ class _UnsafeDecisionEngine:
     async def resolve_model_family(self, _task_type: str) -> None:
         return None
 
+    def set_pending_retrieved_sections(self, sections: Any) -> None:
+        del sections
+
     async def decide_next_turn(self, **kwargs: Any) -> ReasoningTurnDecision:
         self.prompts.append(kwargs)
         return self.decision

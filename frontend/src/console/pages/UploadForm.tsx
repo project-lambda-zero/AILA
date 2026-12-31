@@ -470,7 +470,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
     }
     if (isSourceRepo && vrSource === "icuhub") {
       if (sourceConnections.isLoading) out.push({ label: "ICUHUB connections", reason: "loading" });
-      else if (!selectedSourceConnection) out.push({ label: "ICUHUB connection", reason: "select an active grant-selected connection" });
+      else if (!selectedSourceConnection) out.push({ label: "ICUHUB connection", reason: "Select an active source-control connection. If none is listed, connect or reauthorize ICUHUB, then retry." });
       if (sourceRepositoryError) out.push({ label: "ICUHUB repository", reason: sourceRepositoryError });
       if (sourceRefError) out.push({ label: "ICUHUB ref", reason: sourceRefError });
     }
@@ -628,6 +628,7 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
           display_name: t.display_name,
           kind: t.kind,
           uploaded_filename: t.uploaded_filename ?? undefined,
+          enqueue_error: t.enqueue_error,
         });
         onDone?.({ id: t.id, display_name: t.display_name, kind: t.kind });
         return;
@@ -822,7 +823,17 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
             ) : sourceConnections.isError ? (
               <Alert variant="destructive"><AlertDescription className="flex flex-wrap items-center gap-2"><span className="flex-1">Failed to load active ICUHUB connections.</span><Button type="button" variant="outline" size="sm" onClick={() => void sourceConnections.refetch()}>Retry</Button></AlertDescription></Alert>
             ) : (sourceConnections.data ?? []).length === 0 ? (
-              <Empty className="gap-0 border-0 p-3"><EmptyDescription>no active grant-selected source-control connections</EmptyDescription></Empty>
+              <Empty className="gap-2 border-0 p-3">
+                <EmptyDescription>
+                  {sourceConnections.accountStatus === "active"
+                    ? "No active source-control connections are available for your selected ICUHUB grant. Connect a source in ICUHUB or select an authorized grant, then retry."
+                    : "ICUHUB is not connected or its authorization is no longer active. Connect or reauthorize ICUHUB, then retry."}
+                </EmptyDescription>
+                <div className="flex flex-wrap justify-center gap-2">
+                  <Button type="button" variant="outline" size="sm" onClick={() => { window.location.assign("/?settings=icuhub"); }}>Connect or reauthorize ICUHUB</Button>
+                  <Button type="button" variant="ghost" size="sm" onClick={() => void sourceConnections.refetch()}>Retry</Button>
+                </div>
+              </Empty>
             ) : (
               <Select items={sourceConnectionItems} value={icuhubConnectionId || null} onValueChange={(value) => {
                 setIcuHubConnectionId(value ?? "");
@@ -983,8 +994,9 @@ export default function UploadForm(props: UploadFormProps): JSX.Element {
 
             {created ? (
               <Alert>
-                <AlertTitle>target created · ingestion enqueued</AlertTitle>
+                <AlertTitle>{created.enqueue_error ? "Target created; ingestion not queued" : "Target created; ingestion queued"}</AlertTitle>
                 <AlertDescription>
+                  {created.enqueue_error ? <p className="mb-2 text-destructive">The target was saved, but ingestion could not be queued. Correct the queue problem, then retry ingestion from the target detail before starting another upload.</p> : null}
                   <div className="grid grid-cols-[120px_1fr] gap-x-2.5 gap-y-1 text-[13px]">
                     <span className="text-muted-foreground">id</span><span className="break-all text-foreground">{created.id}</span>
                     <span className="text-muted-foreground">name</span><span className="text-foreground">{created.display_name}</span>

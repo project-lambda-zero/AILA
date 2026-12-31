@@ -96,7 +96,9 @@ function connectionTone(status: string | null | undefined): "ok" | "err" | "mute
 
 /* =============================== SYSTEMS ================================= */
 
-function SystemsSection({ initialVocabOpen = false }: { initialVocabOpen?: boolean }): JSX.Element {
+function SystemsSection({ initialVocabOpen = false, initialSelectedId = null }: { initialVocabOpen?: boolean; initialSelectedId?: string | null }): JSX.Element {
+  const parsedInitialId = Number(initialSelectedId);
+  const deepLinkId = initialSelectedId && Number.isSafeInteger(parsedInitialId) && parsedInitialId > 0 ? parsedInitialId : null;
   const [roleFilter, setRoleFilter] = useState<string>("");
   const [nameDirection, setNameDirection] = useState<"ascending" | "descending">("ascending");
   // `probe` toggles a live-heartbeat pass on the list endpoint. Setting it
@@ -107,7 +109,8 @@ function SystemsSection({ initialVocabOpen = false }: { initialVocabOpen?: boole
   const systemsQ = useSystems(1, 200, roleFilter.trim() || undefined, probe);
   const [formMode, setFormMode] = useState<"create" | { edit: SystemEnriched } | null>(null);
   const [importOpen, setImportOpen] = useState(false);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(deepLinkId);
+  const deepLinkQ = useSystem(deepLinkId);
   const role = useAuth((s) => s.user?.role);
   const isAdmin = roleRank(role) >= ROLE_RANK.admin;
   const [vocabOpen, setVocabOpen] = useState<boolean>(false);
@@ -122,6 +125,10 @@ function SystemsSection({ initialVocabOpen = false }: { initialVocabOpen?: boole
   }, [initialVocabOpen]);
 
   useEffect(() => {
+    if (deepLinkId !== null) setSelectedId(deepLinkId);
+  }, [deepLinkId]);
+
+  useEffect(() => {
     if (probe && !systemsQ.isFetching) setProbe(false);
   }, [probe, systemsQ.isFetching]);
 
@@ -129,7 +136,19 @@ function SystemsSection({ initialVocabOpen = false }: { initialVocabOpen?: boole
     const byName = a.name.localeCompare(b.name);
     return (nameDirection === "ascending" ? byName : -byName) || a.id - b.id;
   });
-  const selected = items.find((s) => s.id === selectedId) ?? null;
+  const selected = items.find((s) => s.id === selectedId) ?? (
+    deepLinkQ.data && selectedId === deepLinkId
+      ? {
+          ...deepLinkQ.data,
+          connectivity_status: null,
+          last_checked_at: null,
+          tags: [],
+          last_scan_at: null,
+          last_scan_status: null,
+          top_severity: null,
+        }
+      : null
+  );
 
   const closeDetail = (): void => {
     const closingId = selectedId;

@@ -8,6 +8,7 @@ import CommandPalette from "./CommandPalette";
 
 vi.mock("../api/admin", () => ({
   useIsGodTierAdmin: () => false,
+  useIsAdmin: () => true,
 }));
 
 vi.mock("./nav", () => ({
@@ -24,6 +25,8 @@ vi.mock("./nav", () => ({
   ],
   ADMIN_CATS: [{ cat: "general", items: ["audit log", "operator access"] }],
   GOD_TIER_ADMIN_ITEMS: ["operator access"],
+  canAccessAdminItem: (item: string, capability: { isAdmin: boolean; isPlatformAdmin: boolean }) =>
+    capability.isAdmin && (capability.isPlatformAdmin || item !== "operator access"),
 }));
 
 const originalScrollIntoView = Element.prototype.scrollIntoView;

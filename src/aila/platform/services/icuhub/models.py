@@ -89,10 +89,6 @@ class IcuHubConnectionMetadata(_Contract):
     manifest_version: str | None = None
     health_status: str | None = None
     last_health_at: datetime | None = None
-    enrollment_status: str | None = None
-    configured_secrets: list[str] = Field(default_factory=list)
-    created_at: datetime | None = None
-    updated_at: datetime | None = None
 
 
 class IcuHubGrantMetadata(_Contract):
@@ -103,7 +99,7 @@ class IcuHubGrantMetadata(_Contract):
     scopes: list[str]
     expires_at: datetime | None = None
     account_label: str | None = None
-    connection_ids: list[str] = Field(default_factory=list)
+    connections: list[IcuHubConnectionMetadata] = Field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)

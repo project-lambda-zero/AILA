@@ -13,22 +13,25 @@ import type { SearchResult } from "../../../api/admin";
 import type { ModulePageProps } from "../../contract";
 import GlobalSearchPage from "./GlobalSearchPage";
 
-const { ROWS } = vi.hoisted(() => ({
+const { ROWS, searchState } = vi.hoisted(() => ({
   ROWS: [
     { entity_type: "target", entity_id: "tgt-7", title: "target-007", snippet: "elf -- active", module_id: "malware", score: 1 },
     { entity_type: "investigation", entity_id: "inv-9", title: "case alpha", snippet: "cve -- running", module_id: "vr", score: 1 },
     { entity_type: "finding", entity_id: "fnd-3", title: "unsafe copy", snippet: "high", module_id: "vulnerability", score: 1 },
+    { entity_type: "system", entity_id: "17", title: "edge-17", snippet: "192.0.2.17", module_id: null, score: 1 },
+    { entity_type: "session", entity_id: "session-9", title: "operator session", snippet: "active", module_id: null, score: 1 },
     { entity_type: "target", entity_id: "tgt-8", title: "orphan target", snippet: "elf -- active", module_id: null, score: 1 },
     { entity_type: "user", entity_id: "user-1", title: "operator one", snippet: "operator", module_id: null, score: 1 },
     { entity_type: "campaign", entity_id: "campaign-1", title: "campaign one", snippet: "running", module_id: "pentest", score: 1 },
     { entity_type: "connector", entity_id: "connector-1", title: "connector one", snippet: "http", module_id: null, score: 1 },
     { entity_type: "connection", entity_id: "connection-1", title: "DLENS one", snippet: "connected", module_id: null, score: 1 },
   ] satisfies SearchResult[],
+  searchState: { current: { results: [] as SearchResult[], total: 0 } },
 }));
 
 vi.mock("../../../api/admin", () => ({
   useGlobalSearch: () => ({
-    data: { results: ROWS, total: ROWS.length },
+    data: searchState.current,
     isLoading: false,
     isFetching: false,
     error: null,
@@ -39,6 +42,7 @@ let container: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  searchState.current = { results: ROWS, total: ROWS.length };
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   container = document.createElement("div");
   document.body.append(container);
@@ -68,8 +72,8 @@ async function search(text: string): Promise<void> {
   });
 }
 
-function resultButton(title: string): HTMLButtonElement {
-  return screen.getByRole<HTMLButtonElement>("button", { name: new RegExp(title) });
+function resultLink(title: string): HTMLAnchorElement {
+  return screen.getByRole<HTMLAnchorElement>("link", { name: new RegExp(title) });
 }
 
 async function renderPage(
@@ -93,9 +97,9 @@ async function renderPage(
 }
 
 async function activate(title: string): Promise<void> {
-  const button = resultButton(title);
+  const link = resultLink(title);
   await act(async () => {
-    button.click();
+    link.click();
   });
 }
 
@@ -114,29 +118,31 @@ describe("GlobalSearchPage result routing", () => {
     expect(onOpenPage).toHaveBeenCalledWith("vr", "xray", "x-ray", "inv-9");
   });
 
-  it("still opens a module finding result in that module's findings page", async () => {
+  it("opens the exact module finding and exposes its entity deep link", async () => {
     const onOpenPage = vi.fn();
     await renderPage(onOpenPage);
+    const link = resultLink("unsafe copy");
+    expect(link.href).toContain("page=vulnerability%3Afindings");
+    expect(link.href).toContain("entity=fnd-3");
     await activate("unsafe copy");
-    const [moduleKey, section, label] = onOpenPage.mock.calls[0] ?? [];
-    expect([moduleKey, section, label]).toEqual(["vulnerability", "findings", "vulnerability findings"]);
+    expect(onOpenPage).toHaveBeenCalledWith("vulnerability", "findings", "vulnerability findings", "fnd-3");
   });
 
   it("exposes the result title, snippet, and module metadata in the result action", async () => {
     await renderPage(vi.fn());
-    const button = resultButton("target-007");
-    expect(button.disabled).toBe(false);
-    expect(button.textContent).toContain("target-007");
-    expect(button.textContent).toContain("elf -- active");
-    expect(button.textContent).toContain("malware");
+    const link = resultLink("target-007");
+    expect(link.getAttribute("href")).toContain("entity=tgt-7");
+    expect(link.textContent).toContain("target-007");
+    expect(link.textContent).toContain("elf -- active");
+    expect(link.textContent).toContain("malware");
   });
 
-  it("renders a module-typed result without module_id as disabled and opens nothing", async () => {
+  it("explains when a module-typed result has no detail route instead of exposing a dead action", async () => {
     const onOpenPage = vi.fn();
     await renderPage(onOpenPage);
-    const button = resultButton("orphan target");
-    expect(button.disabled).toBe(true);
-    await activate("orphan target");
+    expect(screen.queryByRole("link", { name: /orphan target/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /orphan target/ })).toBeNull();
+    expect(screen.getByText(/orphan target/).parentElement?.textContent).toContain("No detail view available");
     expect(onOpenPage).not.toHaveBeenCalled();
   });
 
@@ -157,8 +163,45 @@ describe("GlobalSearchPage result routing", () => {
     const onOpenSettings = vi.fn();
     await renderPage(onOpenPage, onOpenSettings);
 
-    await activate("DLENS one");
+    await act(async () => {
+      screen.getByRole<HTMLButtonElement>("button", { name: /DLENS one/ }).click();
+    });
     expect(onOpenSettings).toHaveBeenCalledWith("connectors");
     expect(onOpenPage).not.toHaveBeenCalled();
+  });
+
+  it("routes systems and sessions to their exact entity IDs", async () => {
+    const onOpenPage = vi.fn();
+    await renderPage(onOpenPage);
+    await activate("edge-17");
+    expect(onOpenPage).toHaveBeenLastCalledWith("admin", "systems", "systems", "17");
+    await activate("operator session");
+    expect(onOpenPage).toHaveBeenLastCalledWith("admin", "sessions", "sessions", "session-9");
+  });
+
+  it("retains native modified-click behavior on a real result anchor", async () => {
+    const onOpenPage = vi.fn();
+    await renderPage(onOpenPage);
+    const link = resultLink("target-007");
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true, button: 0 });
+    await act(async () => {
+      link.dispatchEvent(event);
+    });
+    expect(onOpenPage).not.toHaveBeenCalled();
+    expect(event.defaultPrevented).toBe(false);
+    expect(link.href).toContain("page=malware%3Atargets");
+  });
+
+  it("shows a truncation notice only when total exceeds the returned rows", async () => {
+    searchState.current = { results: ROWS.slice(0, 1), total: 101 };
+    await renderPage(vi.fn());
+    expect(screen.getByText("Showing 1 of 101 results; narrow the query for more precision.")).toBeTruthy();
+  });
+
+  it("omits the cap notice for a complete empty response", async () => {
+    searchState.current = { results: [], total: 0 };
+    await renderPage(vi.fn());
+    expect(screen.queryByText(/results; narrow the query/)).toBeNull();
+    expect(screen.queryByText(/First 100 results/)).toBeNull();
   });
 });

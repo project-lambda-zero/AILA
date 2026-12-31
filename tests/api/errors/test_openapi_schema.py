@@ -8,8 +8,11 @@ from httpx import AsyncClient
 @pytest.mark.asyncio
 async def test_openapi_schema_datenvelope_list_reportsummary_is_correct(
     async_client: AsyncClient,
+    admin_token: str,
 ):
-    resp = await async_client.get("/openapi.json")
+    resp = await async_client.get(
+        "/openapi.json", headers={"Authorization": f"Bearer {admin_token}"},
+    )
     assert resp.status_code == 200
     spec = resp.json()
 
@@ -50,8 +53,11 @@ async def test_openapi_schema_datenvelope_list_reportsummary_is_correct(
 @pytest.mark.asyncio
 async def test_openapi_schema_datenvelope_reportdetail_is_correct(
     async_client: AsyncClient,
+    admin_token: str,
 ):
-    resp = await async_client.get("/openapi.json")
+    resp = await async_client.get(
+        "/openapi.json", headers={"Authorization": f"Bearer {admin_token}"},
+    )
     spec = resp.json()
 
     path = "/vulnerability/reports/detail/{report_id}"

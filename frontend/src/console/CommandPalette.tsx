@@ -24,8 +24,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import "./CommandPalette.css";
-import { useIsGodTierAdmin } from "../api/admin";
-import { ADMIN_CATS, GOD_TIER_ADMIN_ITEMS, MODULES } from "./nav";
+import { useIsAdmin, useIsGodTierAdmin } from "../api/admin";
+import { ADMIN_CATS, MODULES, canAccessAdminItem } from "./nav";
 import { useInertDialogPortal } from "./useDialogFocus";
 
 interface CommandAction {
@@ -51,6 +51,7 @@ export default function CommandPalette({ onNavigate, openRequest = 0 }: { onNavi
   const [query, setQuery] = useState("");
   const [selectedKey, setSelectedKey] = useState("");
   const isGodTierAdmin = useIsGodTierAdmin();
+  const isAdmin = useIsAdmin();
   const inputRef = useRef<HTMLInputElement>(null);
   const invokerRef = useRef<HTMLElement>(null);
   const dialogRef = useInertDialogPortal<HTMLDivElement>(invokerRef);
@@ -86,14 +87,13 @@ export default function CommandPalette({ onNavigate, openRequest = 0 }: { onNavi
   }, []);
 
   const commands = useMemo<CommandAction[]>(() => {
-    const out: CommandAction[] = [
-      {
-        key: "search",
-        label: "open global search",
-        hint: "admin",
-        run: () => onNavigate("admin", "global-search", "global search"),
-      },
-    ];
+    const out: CommandAction[] = [];
+    if (isAdmin) out.push({
+      key: "search",
+      label: "open global search",
+      hint: "admin",
+      run: () => onNavigate("admin", "global-search", "global search"),
+    });
     for (const module of MODULES) {
       for (const page of module.pages) {
         if (page.href) continue;
@@ -102,12 +102,12 @@ export default function CommandPalette({ onNavigate, openRequest = 0 }: { onNavi
     }
     for (const g of ADMIN_CATS) {
       for (const item of g.items) {
-        if (!isGodTierAdmin && GOD_TIER_ADMIN_ITEMS.includes(item)) continue;
+        if (!canAccessAdminItem(item, { isAdmin, isPlatformAdmin: isGodTierAdmin })) continue;
         out.push({ key: `admin:${item}`, label: item, hint: `admin · ${g.cat}`, run: () => onNavigate("admin", item.replace(/\s+/g, "-"), item) });
       }
     }
     return out;
-  }, [onNavigate, isGodTierAdmin]);
+  }, [onNavigate, isGodTierAdmin, isAdmin]);
 
   const filtered = useMemo(() => {
     const normalized = query.trim().toLowerCase();

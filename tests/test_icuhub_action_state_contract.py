@@ -1,6 +1,7 @@
 """Canonical ICUHUB action-state contract at the agent boundary."""
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -226,3 +227,101 @@ async def test_list_action_statuses_preserves_failed_and_pending_records() -> No
     assert adapted.payload["status"] == "ready"
     assert adapted.payload["is_error"] is False
     assert adapted.payload["data"] == structured
+
+
+async def test_dlp_investigation_projects_resolved_range_coverage_and_next_page() -> None:
+    result = {
+        "kind": "icuhub.forcepoint.incident_investigation.v1",
+        "query_plan": {
+            "effective_start": "2026-12-30T00:00:00Z",
+            "effective_end": "2026-12-31T00:00:00Z",
+            "timezone": "America/New_York",
+            "manager_timezone": "America/New_York",
+            "query_hash": "query-hash",
+            "vendor_window": {
+                "from_date": "29/12/2026 18:59:59",
+                "to_date": "30/12/2026 19:00:00",
+            },
+        },
+        "coverage": {
+            "complete": False,
+            "reason": "query_cap_exhausted",
+            "vendor_calls": 32,
+            "vendor_returned": 50002,
+            "records": 50000,
+            "invalid_records": 2,
+            "unplaceable_records": 0,
+            "time_field": "incident_time",
+            "manager_timezone": "America/New_York",
+            "derived_by": "icuhub",
+        },
+        "snapshot_id": "snapshot-1",
+        "expires_at": "2026-12-30T13:00:00Z",
+        "incidents": [{"id": "1", "details": "full typed incident remains in data"}],
+        "page": {"offset": 0, "limit": 1, "total": 50000, "next_offset": 1},
+    }
+
+    adapted = adapt_icuhub({"status": "ready", "result": result}, _context("dlp.investigate"))
+
+    assert adapted.payload["data"] == result
+    assert "2026-12-30T00:00:00Z" in adapted.summary
+    assert "coverage.complete=False" in adapted.summary
+    assert "returned=1" in adapted.summary
+    assert "next_offset=1" in adapted.summary
+    observable = next(iter(adapted.observables_delta.values()))
+    projected = json.loads(observable.split("\n", 1)[1])
+    assert projected["returned_count"] == 1
+    assert projected["coverage"]["records"] == 50000
+    assert projected["coverage"]["invalid_records"] == 2
+    assert projected["expires_at"] == "2026-12-30T13:00:00Z"
+    assert projected["query_hash"] == "query-hash"
+    assert projected["page"] == {"offset": 0, "limit": 1, "total": 50000, "next_offset": 1}
+    assert "incidents" not in projected
+    assert "full typed incident remains in data" not in observable
+
+
+async def test_dlp_summary_and_page_remain_compact_valid_json() -> None:
+    summary_result = {
+        "kind": "icuhub.forcepoint.incident_summary.v1",
+        "query_plan": {
+            "effective_start": "2026-12-01T00:00:00Z",
+            "effective_end": "2026-12-02T00:00:00Z",
+            "timezone": "UTC",
+            "manager_timezone": "UTC",
+        },
+        "total": 2,
+        "generated_at": "2026-12-30T12:30:00Z",
+        "groups": {
+            "severity": {
+                "buckets": [{"label": "high", "count": 2}],
+                "other_count": 0,
+            },
+        },
+        "coverage": {"complete": True, "reason": None, "records": 2},
+        "snapshot_id": "snapshot-summary",
+        "expires_at": "2026-12-30T13:00:00Z",
+        "query_hash": "query-hash",
+    }
+    summary = adapt_icuhub({"status": "ready", "result": summary_result}, _context("dlp.summary"))
+    assert "total=2" in summary.summary
+    assert "snapshot-summary" in summary.payload["text"]
+    summary_projection = json.loads(summary.payload["text"].split("\n\n", 1)[1])
+    assert summary_projection["groups"] == {
+        "severity": {"buckets": [{"label": "high", "count": 2}], "other_count": 0}
+    }
+    assert summary_projection["generated_at"] == "2026-12-30T12:30:00Z"
+
+    page_result = {
+        "kind": "icuhub.forcepoint.incident_page.v1",
+        "snapshot_id": "snapshot-page",
+        "expires_at": "2026-12-30T13:00:00Z",
+        "coverage": {"complete": True, "reason": None, "records": 2},
+        "incidents": [{"id": "2"}],
+        "page": {"offset": 1, "limit": 1, "total": 2, "next_offset": None},
+    }
+    page = adapt_icuhub({"status": "ready", "result": page_result}, _context("dlp.page"))
+    page_projection = json.loads(page.payload["text"].split("\n\n", 1)[1])
+    assert page_projection["snapshot_id"] == "snapshot-page"
+    assert page_projection["page"]["next_offset"] is None
+    assert page_projection["page"]["total"] == 2
+    assert page_projection["coverage"]["complete"] is True

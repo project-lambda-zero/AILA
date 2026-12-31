@@ -11,6 +11,7 @@ from httpx import AsyncClient
 
 from aila.storage.database import async_session_scope
 from aila.storage.secrets import SecretStore
+from tests.api.test_tasks import team_scoped_operator_token  # noqa: F401
 
 
 async def _ssh_secret(system_name: str, suffix: str) -> str | None:
@@ -22,9 +23,9 @@ async def _ssh_secret(system_name: str, suffix: str) -> str | None:
 
 @pytest.mark.asyncio
 async def test_duplicate_create_does_not_overwrite_existing_password(
-    async_client: AsyncClient, operator_token: str
+    async_client: AsyncClient, team_scoped_operator_token: str
 ) -> None:
-    headers = {"Authorization": f"Bearer {operator_token}"}
+    headers = {"Authorization": f"Bearer {team_scoped_operator_token}"}
     created = await async_client.post(
         "/systems",
         json={"name": "sec-dup", "host": "10.0.1.1", "password": "first-pw"},
@@ -44,9 +45,9 @@ async def test_duplicate_create_does_not_overwrite_existing_password(
 
 @pytest.mark.asyncio
 async def test_csv_duplicate_row_does_not_overwrite_existing_password(
-    async_client: AsyncClient, operator_token: str
+    async_client: AsyncClient, team_scoped_operator_token: str
 ) -> None:
-    headers = {"Authorization": f"Bearer {operator_token}"}
+    headers = {"Authorization": f"Bearer {team_scoped_operator_token}"}
     created = await async_client.post(
         "/systems",
         json={"name": "csv-dup", "host": "10.0.2.1", "password": "orig-pw"},
@@ -71,9 +72,9 @@ async def test_csv_duplicate_row_does_not_overwrite_existing_password(
 
 @pytest.mark.asyncio
 async def test_duplicate_rename_update_leaves_both_secrets_unchanged(
-    async_client: AsyncClient, operator_token: str
+    async_client: AsyncClient, team_scoped_operator_token: str
 ) -> None:
-    headers = {"Authorization": f"Bearer {operator_token}"}
+    headers = {"Authorization": f"Bearer {team_scoped_operator_token}"}
     a = await async_client.post(
         "/systems",
         json={"name": "upd-a", "host": "10.0.3.1", "password": "pw-a"},

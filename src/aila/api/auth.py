@@ -445,6 +445,17 @@ async def revoke_access_token(token: str) -> bool:
             await client.set(f"{_REVOKED_JWT_PREFIX}{jti}", "1", ex=remaining_seconds)
     except (RedisError, OSError, RuntimeError, ValueError) as exc:
         raise _revocation_store_error() from exc
+
+    principal_id = payload.get("user_id") if payload.get("typ") == JWT_TYP_USER_ACCESS else payload.get("key_id")
+    if isinstance(principal_id, str) and principal_id:
+        from aila.api.events import notify_stream_revalidation
+
+        token_team_id = payload.get("team_id")
+        notify_stream_revalidation(
+            principal_id,
+            team_id=token_team_id if isinstance(token_team_id, str) else None,
+            reason="token_revoked",
+        )
     return True
 
 

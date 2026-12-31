@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, SecretStr
 
 import aila.api.routers.sessions as session_router
 import aila.platform.operations.runtime as runtime_adapter
+import aila.platform.operations.semantic as semantic_module
 from aila.api.auth import AuthContext, require_user_or_api_key
 from aila.modules.forensics.contracts.investigation import ForensicsPayload
 from aila.platform.contracts._common import utc_now
@@ -26,10 +27,12 @@ from aila.platform.operations.errors import (
     OperationCatalogDriftError,
     OperationCatalogError,
     OperationCatalogUnavailableError,
+    OperationSemanticUnavailableError,
 )
 from aila.platform.operations.models import (
     HttpOperationBinding,
     McpOperationBinding,
+    OperationConnection,
     OperationContext,
     OperationDescriptor,
     OperationResult,
@@ -452,6 +455,7 @@ def _context(
     credentials: bool = True,
     api_key: bool = False,
     icuhub_grant_id: str | None = None,
+    user_id: str = "user-1",
 ) -> OperationContext:
     if is_platform_admin is None:
         is_platform_admin = role == "admin" and team_id is None
@@ -461,7 +465,7 @@ def _context(
     if api_key:
         auth_headers["X-API-Key"] = "caller-api-key"
     return OperationContext(
-        user_id="user-1",
+        user_id=user_id,
         team_id=team_id,
         role=role,
         auth_type=auth_type,
@@ -546,8 +550,228 @@ async def test_search_page_offsets_sorted_matches_without_changing_total_or_face
     assert offset_page.total == first_page.total
     assert offset_page.module_counts == first_page.module_counts
     assert offset_page.origin_counts == first_page.origin_counts
+    assert offset_page.next_offset == (4 if first_page.total > 4 else None)
     with pytest.raises(ValueError, match="offset must be non-negative"):
         await service.search_page("synthetic", context=context, offset=-1)
+
+
+def _dlp_test_descriptor(
+    operation_id: str = "mcp:icuhub:dlp-prod.investigate_incidents",
+    *,
+    summary: str = "Investigate DLP incidents",
+) -> OperationDescriptor:
+    return with_fingerprint(OperationDescriptor(
+        operation_id=operation_id,
+        origin="mcp",
+        server_id="icuhub",
+        summary=summary,
+        description="Collect bounded incident records from the production connection",
+        examples=["Investigate blocked high-severity transfers"],
+        capability_tags=["dlp", "incident_investigation"],
+        connection=OperationConnection(
+            kind="forcepoint_dlp",
+            slug="dlp-prod",
+            display_name="Production DLP",
+            manifest_version="0.1.0",
+            health_status="healthy",
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "incidentTime": {
+                    "type": "string",
+                    "description": "Blocked sensitive transfers over removable media",
+                },
+                "severity": {"type": "string", "enum": ["HIGH", "LOW"]},
+            },
+            "examples": [{"incidentTime": "last_calendar_week", "severity": "HIGH"}],
+        },
+        risk="read",
+        binding=McpOperationBinding(
+            server_id="icuhub",
+            tool_name=operation_id.rsplit(":", maxsplit=1)[-1],
+        ),
+        provider_state={"search_keywords": ["data exfiltration"]},
+    ))
+
+
+@pytest.mark.asyncio
+async def test_lexical_discovery_indexes_schema_metadata_intent_and_partial_coverage(
+    operation_env: tuple[FastAPI, _Platform, dict[str, Any]],
+) -> None:
+    app, platform, _ = operation_env
+    service = OperationService(platform, app)
+    descriptor = _dlp_test_descriptor()
+    service._static[descriptor.operation_id] = descriptor
+    context = _context(app, role="admin", team_id=None)
+
+    partial = await service.search_page("DLP incidents today", context=context)
+    schema = await service.search_page("removable media HIGH", context=context)
+    example = await service.search_page("last calendar week", context=context)
+    exact = await service.search_page("dlp-prod.investigate_incidents", context=context)
+    empty = await service.search_page("", context=context, limit=1)
+
+    assert partial.items[0].operation_id == descriptor.operation_id
+    assert schema.items[0].operation_id == descriptor.operation_id
+    assert example.items[0].operation_id == descriptor.operation_id
+    assert exact.items[0].operation_id == descriptor.operation_id
+    assert exact.match_reasons[descriptor.operation_id][0] == "exact identifier"
+    assert empty.next_offset == 1
+    assert [item.operation_id for item in empty.items] == sorted(service._static)[:1]
+
+
+@pytest.mark.asyncio
+async def test_semantic_hybrid_fallback_and_lazy_provider_behavior(
+    operation_env: tuple[FastAPI, _Platform, dict[str, Any]],
+) -> None:
+    app, platform, _ = operation_env
+    calls: list[str] = []
+
+    class _Vectors:
+        model_name = "synthetic-vectors"
+
+        async def encode_async(self, text: str) -> list[float]:
+            calls.append(text)
+            if "information theft" in text or "data exfiltration" in text:
+                return [1.0, 0.0]
+            return [0.0, 1.0]
+
+    service = OperationService(platform, app, embedding_provider_factory=_Vectors)
+    descriptor = _dlp_test_descriptor()
+    service._static[descriptor.operation_id] = descriptor
+    context = _context(app, role="admin", team_id=None)
+
+    await service.search_page("DLP", context=context, mode="lexical")
+    await service.search_page("", context=context, mode="semantic")
+    assert calls == []
+
+    semantic = await service.search_page(
+        "information theft", context=context, origin="mcp", mode="semantic"
+    )
+    assert semantic.items[0].operation_id == descriptor.operation_id
+    assert semantic.semantic_status == "ready"
+    assert semantic.embedding_model == "synthetic-vectors"
+
+    async def _first_user_other_context() -> None:
+        before = len(calls)
+        await service.search_page(
+            "information theft",
+            context=_context(app, role="admin", team_id=None, user_id="other-user"),
+            origin="mcp",
+            mode="semantic",
+        )
+        assert len(calls) > before
+
+    await _first_user_other_context()
+
+    def _broken() -> Any:
+        raise RuntimeError("model unavailable")
+
+    degraded = OperationService(platform, app, embedding_provider_factory=_broken)
+    degraded._static[descriptor.operation_id] = descriptor
+    hybrid = await degraded.search_page("DLP", context=context, mode="hybrid")
+    assert hybrid.items[0].operation_id == descriptor.operation_id
+    assert hybrid.semantic_status == "unavailable"
+    assert hybrid.catalog_errors[-1].source == "semantic"
+    with pytest.raises(OperationSemanticUnavailableError):
+        await degraded.search_page("DLP", context=context, mode="semantic")
+
+    disabled = OperationService(platform, app, embedding_provider_factory=lambda: None)
+    disabled._static[descriptor.operation_id] = descriptor
+    disabled_hybrid = await disabled.search_page("DLP", context=context, mode="hybrid")
+    assert disabled_hybrid.semantic_status == "disabled"
+
+
+@pytest.mark.asyncio
+async def test_semantic_batches_many_documents_and_reuses_principal_cache(
+    operation_env: tuple[FastAPI, _Platform, dict[str, Any]],
+) -> None:
+    app, platform, _ = operation_env
+    single_calls: list[str] = []
+    batches: list[list[str]] = []
+
+    class _BatchVectors:
+        model_name = "synthetic-batch-vectors"
+
+        async def encode_async(self, text: str) -> list[float]:
+            single_calls.append(text)
+            return [1.0, 0.0]
+
+        async def encode_batch(self, texts: list[str]) -> list[list[float]]:
+            batches.append(list(texts))
+            return [[1.0, 0.0] for _text in texts]
+
+    service = OperationService(platform, app, embedding_provider_factory=_BatchVectors)
+    descriptors = [
+        _dlp_test_descriptor(f"mcp:icuhub:dlp-prod.operation_{index}")
+        for index in range(40)
+    ]
+    service._static = {descriptor.operation_id: descriptor for descriptor in descriptors}
+    context = _context(app, role="admin", team_id=None)
+
+    first = await service.search_page(
+        "information theft", context=context, origin="mcp", mode="semantic", limit=100
+    )
+    first_order = [item.operation_id for item in first.items]
+    assert len(single_calls) == 1  # only the query; all documents use batches
+    assert len(batches) == 3
+    assert [len(batch) for batch in batches] == [16, 16, 8]
+    assert len({text for batch in batches for text in batch}) == 40
+
+    second = await service.search_page(
+        "information theft", context=context, origin="mcp", mode="semantic", limit=100
+    )
+
+    assert [item.operation_id for item in second.items] == first_order
+    assert len(single_calls) == 2  # a fresh query, no document re-encoding
+    assert len(batches) == 3
+
+
+@pytest.mark.asyncio
+async def test_semantic_document_cap_and_default_minilm_selection(
+    operation_env: tuple[FastAPI, _Platform, dict[str, Any]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app, _platform, _ = operation_env
+    descriptor = _dlp_test_descriptor()
+    for index in range(20):
+        descriptor.input_schema["properties"][f"large_schema_field_{index}"] = {
+            "type": "string",
+            "description": f"schema-tail-{index} " + ("x" * 1000),
+        }
+
+    document = semantic_module.operation_document(descriptor)
+
+    assert len(document) == 4096
+    assert descriptor.operation_id in document
+    assert descriptor.summary in document
+    assert descriptor.description in document
+    assert "large_schema_field" in document
+
+    selected_models: list[str | None] = []
+
+    class _DefaultProbe:
+        model_name = "default-probe"
+
+        async def encode_async(self, _text: str) -> list[float]:
+            return [1.0, 0.0]
+
+    def _resolve(model_name: str | None = None) -> _DefaultProbe:
+        selected_models.append(model_name)
+        return _DefaultProbe()
+
+    monkeypatch.setattr(semantic_module, "resolve_provider", _resolve)
+    search = semantic_module.SemanticOperationSearch()
+    ranking = await search.rank(
+        "information theft",
+        [descriptor],
+        context=_context(app, role="admin", team_id=None),
+        module_id=None,
+    )
+
+    assert selected_models == ["all-MiniLM-L6-v2"]
+    assert ranking.model_name == "default-probe"
+    assert set(ranking.scores) == {descriptor.operation_id}
 
 
 @pytest.mark.asyncio
@@ -1788,6 +2012,9 @@ async def test_strict_catalog_drift_conflicts_while_search_stays_best_effort(
     result = await service.invoke(provider.descriptor.operation_id, {}, context=context)
 
     assert all(item.origin != "mcp" for item in page.items)
+    assert page.catalog_complete is False
+    assert page.catalog_errors[0].kind == "drift"
+    assert "schema hash changed" in page.catalog_errors[0].message
     assert result.status == "conflict"
     assert result.error and result.error.kind == "catalog_drift"
     assert provider.strict_calls == [False, True]

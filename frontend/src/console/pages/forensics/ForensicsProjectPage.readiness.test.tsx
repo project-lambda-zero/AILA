@@ -66,6 +66,7 @@ function backend(calls: Call[], task: { status: string; error: string | null }) 
     if (method === "POST" && path.endsWith("/readiness-check")) return jsonResponse({ data: { task_id: "task-1", status: "queued" } });
     if (path === "/tasks/task-1/result") return jsonResponse({ data: READINESS });
     if (path === "/tasks/task-1") return jsonResponse({ data: { task_id: "task-1", status: task.status, error: task.error }, error: null, meta: {} });
+    if (path.endsWith("/artifacts")) return jsonResponse({ data: { items: [], total: 0, page: 1, page_size: 10, pages: 0 } });
     return jsonResponse({ data: [] });
   });
 }
@@ -207,7 +208,7 @@ describe("ForensicsProjectPage readiness check", () => {
     renderPage();
 
     const error = await screen.findByRole("alert");
-    expect(error.textContent).toContain("could not load project: Request failed (HTTP 404).");
+    expect(error.textContent).toContain("could not load project: path.project_id: not found");
     expect(document.body.textContent).not.toContain('"detail"');
     expect(document.body.textContent).not.toContain('"project_id"');
     expect(fetchMock).toHaveBeenCalledTimes(1);

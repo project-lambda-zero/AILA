@@ -13,11 +13,14 @@ import {
 } from "react";
 import {
   AssistantRuntimeProvider,
+  ExportedMessageRepository,
+  type ExportedMessageRepository as ExportedMessageRepositoryType,
   useAuiState,
   useExternalMessageConverter,
   useExternalStoreRuntime,
   type AppendMessage,
   type AttachmentAdapter,
+  type ExternalStoreBranchChange,
   type ExternalStoreThreadData,
   type ExternalStoreThreadListAdapter,
   type MessageStatus,
@@ -68,14 +71,17 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useBranches, useMessages, usePostMessage } from "../../api/hooks";
+import { useBranches, useInvestigation, useMessages, usePostMessage } from "../../api/hooks";
 import { ApiError } from "../../api/client";
-import { useMalwareBranches, useMalwareMessages, usePostMalwareMessage } from "../../api/malwareHooks";
+import { useMalwareBranches, useMalwareInvestigation, useMalwareMessages, usePostMalwareMessage } from "../../api/malwareHooks";
 import { apiErrDetail } from "../../api/parse";
 import type { SessionOperationAction } from "../../api/operations";
 import {
   awaitReadySessionAttachment,
   cancelSessionTurn,
+  editSessionTurn,
+  regenerateSessionTurn,
+  selectSessionBranch,
   removeSessionAttachment,
   respondToSessionQuestion,
   stageSessionAttachment,
@@ -85,6 +91,7 @@ import {
   useSessions,
   useSubmitSessionMessage,
   useSessionMessageHistory,
+  useSessionTurnAlternatives,
   useSessionTurn,
   useSessionTurns,
   useUpdateSession,
@@ -94,6 +101,7 @@ import {
   type SessionMessage,
   type SessionQuestion,
   type SessionTurn,
+  type SessionTurnAlternativesResponse,
 } from "../../api/sessions";
 import { useSessionEvents } from "../../api/sessionEvents";
 import type { Message } from "../../api/types";
@@ -107,7 +115,7 @@ import { toast } from "../toast";
 import { useInertDialogPortal } from "../useDialogFocus";
 import type { Workstream, WorkstreamSpecialist } from "./model";
 import type { BoundInvestigation } from "../contract";
-import { isActiveSessionTurn, projectSessionConversation } from "./sessionTurnProjection";
+import { isActiveSessionTurn, projectSessionConversation, SessionConversationProjector } from "./sessionTurnProjection";
 import "../ChatConsole.css";
 import "./WorkstreamChat.css";
 
@@ -329,6 +337,7 @@ function WorkstreamMessageExtras(): JSX.Element | null {
 
 interface WorkstreamMessage {
   id: string;
+  turnId?: string | null;
   role: "user" | "assistant" | "system";
   content: ThreadMessageLike["content"];
   createdAt?: Date;
@@ -364,13 +373,25 @@ function specialistMessage(message: Message, title: string): WorkstreamMessage {
 }
 
 function convertWorkstreamMessage(message: WorkstreamMessage): ThreadMessageLike {
-  const hasText = typeof message.content === "string"
-    ? Boolean(message.content)
-    : message.content.some((part) => part.type === "text" && Boolean(part.text));
+  const fileParts = typeof message.content === "string" ? [] : message.content.filter((part) => part.type === "file");
+  const attachments = message.role === "user" ? fileParts.map((part) => ({
+    id: part.data,
+    name: part.filename ?? "Attachment",
+    type: "document" as const,
+    status: { type: "complete" as const },
+    content: [part],
+  })) : [];
+  const content = message.role === "user" && typeof message.content !== "string"
+    ? message.content.filter((part) => part.type !== "file")
+    : message.content;
+  const hasText = typeof content === "string"
+    ? Boolean(content)
+    : content.some((part) => part.type === "text" && Boolean(part.text));
   return {
     id: message.id,
     role: message.role,
-    content: message.content,
+    content,
+    ...(attachments.length > 0 ? { attachments } : {}),
     createdAt: message.createdAt,
     status: message.status ?? (message.pending ? { type: "running" } : undefined),
     metadata: {
@@ -525,6 +546,10 @@ function ChatNotice({
   );
 }
 
+function transportErrorDetail(error: unknown): string {
+  return apiErrDetail(error).replace(/\b(sig|signature|token|access_token)=[^&\s]+/gi, (_, key: string) => `${key}=[redacted]`);
+}
+
 function ChatHeader({
   title,
   actions,
@@ -672,6 +697,39 @@ interface DeleteTarget {
 
 type SessionThread = ExternalStoreThreadData<"regular"> & { lastMessageAt?: Date };
 
+function buildAlternativeRepository(
+  displayMessages: readonly WorkstreamMessage[],
+  currentTurn: SessionTurn | null,
+  alternatives: SessionTurnAlternativesResponse | undefined,
+): ExportedMessageRepositoryType | undefined {
+  if (!currentTurn || !alternatives || alternatives.items.length < 2) return undefined;
+  const base = displayMessages.filter((message) => message.turnId !== currentTurn.turn_id && !message.optimistic && !message.pending);
+  const branchable: Array<{ message: ThreadMessageLike; parentId: string | null }> = [];
+  let parentId: string | null = null;
+  for (const message of base) {
+    branchable.push({ message: convertWorkstreamMessage(message), parentId });
+    parentId = message.id;
+  }
+  const alternativeParentId = parentId;
+  let headId = parentId;
+  for (const alternative of [...alternatives.items].sort((a, b) => a.alternative_index - b.alternative_index)) {
+    const projected = projectSessionConversation({
+      messages: alternative.assistant_message
+        ? [alternative.user_message, alternative.assistant_message]
+        : [alternative.user_message],
+      latest: alternative.turn,
+      events: [],
+    }).messages;
+    const user = projected.find((message) => message.role === "user");
+    if (!user) continue;
+    branchable.push({ message: convertWorkstreamMessage(user), parentId: alternativeParentId });
+    const assistant = projected.find((message) => message.role === "assistant");
+    if (assistant) branchable.push({ message: convertWorkstreamMessage(assistant), parentId: user.id });
+    if (alternative.selected) headId = assistant?.id ?? user.id;
+  }
+  return ExportedMessageRepository.fromBranchableArray(branchable, { headId });
+}
+
 const EMPTY_SESSION_MESSAGES: SessionMessage[] = [];
 const EMPTY_SPECIALIST_MESSAGES: Message[] = [];
 const TERMINAL_TURN_STATUSES = new Set<SessionTurn["status"]>(["completed", "failed", "cancelled"]);
@@ -737,12 +795,22 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
   const messages = messagesQuery.data?.items ?? EMPTY_SESSION_MESSAGES;
   const [turnOverride, setTurnOverride] = useState<SessionTurn | null>(null);
   const [turnOverrideCursor, setTurnOverrideCursor] = useState(0);
+  const [branchMessagesOverride, setBranchMessagesOverride] = useState<WorkstreamMessage[] | null>(null);
+  const [alternativePending, setAlternativePending] = useState(false);
+  const [alternativeError, setAlternativeError] = useState<string | null>(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [answeredQuestions, setAnsweredQuestions] = useState<ReadonlyMap<string, SessionQuestion>>(() => new Map());
   const attachmentAdapter = useMemo(stagedSessionAttachmentAdapter, [workstream.id]);
+  const [transportIssue, setTransportIssue] = useState<string | null>(null);
+  const projectorKey = sessionId ?? `new:${workstream.id}`;
+  const projectorRef = useRef<{ key: string; value: SessionConversationProjector } | null>(null);
+  if (projectorRef.current?.key !== projectorKey) {
+    projectorRef.current = { key: projectorKey, value: new SessionConversationProjector() };
+  }
   const events = useSessionEvents({
     sessionId,
     onEvent: (event) => {
+      projectorRef.current!.value.accept(event);
       if (event.event_type === "turn.queued" || event.event_type === "turn.requeued" || event.event_type === "turn.completed") {
         void messagesQuery.refetch();
       }
@@ -754,12 +822,32 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
         void messagesQuery.refetch();
       }
     },
-    onResync: () => {
+    onInvalidEvent: (error) => setTransportIssue(error.message),
+    onReconnect: () => setTransportIssue("Live updates reconnected. Refreshing durable state…"),
+    onResync: (reason) => {
+      projectorRef.current!.value.reset();
+      setTransportIssue((current) => current ?? `Live event recovery${reason ? ` (${reason.replaceAll("_", " ")})` : ""}. Restoring a complete replay…`);
       void messagesQuery.refetch();
       void turnsQuery.refetch();
       void sessionsQuery.refetch();
+      void archivedSessionsQuery.refetch();
     },
   });
+  useEffect(() => {
+    if (!sessionId || events.state !== "open" || !transportIssue) return;
+    let current = true;
+    void Promise.all([
+      messagesQuery.refetch(),
+      turnsQuery.refetch(),
+      sessionsQuery.refetch(),
+      archivedSessionsQuery.refetch(),
+    ]).then(() => {
+      if (current) setTransportIssue(null);
+    });
+    return () => {
+      current = false;
+    };
+  }, [sessionId, events.state, transportIssue, messagesQuery.refetch, turnsQuery.refetch, sessionsQuery.refetch, archivedSessionsQuery.refetch]);
   const waitingTurnId = turnOverride?.session_id === sessionId && turnOverride.status === "waiting_for_user"
     ? turnOverride.turn_id
     : turnsQuery.data?.active?.status === "waiting_for_user" ? turnsQuery.data.active.turn_id : null;
@@ -1057,6 +1145,7 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
     setTurnOverride(null);
     setAnsweredQuestions(new Map());
     setCancelError(null);
+    setTransportIssue(null);
     syncedSessionRef.current = nextSessionId;
     onSessionChange(
       workstream.id,
@@ -1073,6 +1162,7 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
     setTurnOverride(null);
     setAnsweredQuestions(new Map());
     setCancelError(null);
+    setTransportIssue(null);
     syncedSessionRef.current = null;
     onSessionChange(workstream.id, null);
   };
@@ -1176,7 +1266,7 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
   const snapshotCursor = overrideIsCurrent
     ? turnOverrideCursor
     : turnDetailQuery.data?.cursor ?? turnsQuery.data?.cursor ?? 0;
-  const projection = useMemo(() => projectSessionConversation({
+  const projection = useMemo(() => projectorRef.current!.value.project({
     messages,
     events: events.events,
     active: activeTurn,
@@ -1184,8 +1274,18 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
     snapshotCursor,
     pendingQuestion: turnDetailQuery.data?.pending_question,
     answeredQuestions,
-  }), [messages, events.events, activeTurn, latestTurn, snapshotCursor, turnDetailQuery.data, answeredQuestions]);
+  }), [messages, events.events, activeTurn, latestTurn, snapshotCursor, turnDetailQuery.data, answeredQuestions, projectorKey]);
   const currentTurn = projection.turn;
+  const alternativesQuery = useSessionTurnAlternatives(
+    sessionId,
+    currentTurn?.turn_id ?? null,
+    currentTurn !== null && TERMINAL_TURN_STATUSES.has(currentTurn.status),
+  );
+  useEffect(() => {
+    setBranchMessagesOverride(null);
+    setAlternativeError(null);
+    setAlternativePending(false);
+  }, [sessionId]);
   const durableTerminalAttempt = useMemo<ObjectiveAttempt | null>(() => {
     if (!sessionId || !currentTurn || (currentTurn.status !== "failed" && currentTurn.status !== "cancelled")) return null;
     const user = messages.find((message) => message.role === "user" && (
@@ -1242,6 +1342,7 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
   }, [visibleAttempt, messages]);
   const durableMessages = useMemo<WorkstreamMessage[]>(() => projection.messages.map((message) => ({
     id: message.id,
+    turnId: message.turnId,
     role: message.role,
     content: message.content,
     createdAt: message.createdAt,
@@ -1251,9 +1352,88 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
     workingLabel: "AILA is working",
   })), [projection.messages]);
   const displayMessages = useMemo(() => [...durableMessages, ...localMessages], [durableMessages, localMessages]);
+  const runtimeMessages = branchMessagesOverride ?? displayMessages;
+  const alternativeRepository = useMemo(
+    () => buildAlternativeRepository(displayMessages, currentTurn, alternativesQuery.data),
+    [displayMessages, currentTurn, alternativesQuery.data],
+  );
+  const refreshBranchState = async (includeAlternatives = false): Promise<void> => {
+    const requests: Promise<unknown>[] = [
+      messagesQuery.refetch(),
+      turnsQuery.refetch(),
+      sessionsQuery.refetch(),
+    ];
+    if (includeAlternatives) requests.push(alternativesQuery.refetch());
+    await Promise.allSettled(requests);
+    setBranchMessagesOverride(null);
+  };
+  const onEdit = async (message: AppendMessage): Promise<void> => {
+    const source = runtimeMessages.find((candidate) => candidate.id === message.sourceId);
+    if (!sessionId || !source?.turnId || source.role !== "user") throw new Error("This prompt is no longer available in the selected conversation.");
+    if (serverRunning || alternativePending) throw new Error("Wait for the current turn to finish before editing a prompt.");
+    setAlternativePending(true);
+    setAlternativeError(null);
+    try {
+      const input = sessionComposerInput(message);
+      const inheritedAttachmentIds = messages.find((candidate) => candidate.message_id === source.id)?.attachments?.map((attachment) => attachment.attachment_id) ?? [];
+      const submission = await editSessionTurn(sessionId, source.turnId, {
+        content: input.content,
+        attachmentIds: [...new Set([...inheritedAttachmentIds, ...input.attachmentIds])],
+        idempotencyKey: crypto.randomUUID(),
+      });
+      setTurnOverrideCursor(submission.cursor);
+      setTurnOverride(submission.turn);
+      await refreshBranchState();
+    } catch (error) {
+      setBranchMessagesOverride(null);
+      setAlternativeError(apiErrDetail(error));
+      throw new Error(apiErrDetail(error));
+    } finally {
+      setAlternativePending(false);
+    }
+  };
+  const onReload = async (parentId: string | null): Promise<void> => {
+    if (!sessionId || !currentTurn || parentId !== currentTurn.user_message_id) {
+      throw new Error("Only the selected assistant response can be regenerated.");
+    }
+    if (serverRunning || alternativePending) throw new Error("Wait for the current turn to finish before regenerating.");
+    setAlternativePending(true);
+    setAlternativeError(null);
+    try {
+      const submission = await regenerateSessionTurn(sessionId, currentTurn.turn_id, crypto.randomUUID());
+      setTurnOverrideCursor(submission.cursor);
+      setTurnOverride(submission.turn);
+      await refreshBranchState();
+    } catch (error) {
+      setBranchMessagesOverride(null);
+      setAlternativeError(apiErrDetail(error));
+      throw new Error(apiErrDetail(error));
+    } finally {
+      setAlternativePending(false);
+    }
+  };
+  const onBranchChange = (event: ExternalStoreBranchChange): void => {
+    const alternative = alternativesQuery.data?.items.find((item) => (
+      item.user_message.message_id === event.headId || item.assistant_message?.message_id === event.headId
+    ));
+    if (!sessionId || !alternative || alternativePending) return;
+    setAlternativePending(true);
+    setAlternativeError(null);
+    void (async () => {
+      try {
+        await selectSessionBranch(sessionId, alternative.turn.turn_id);
+        await refreshBranchState(true);
+      } catch (error) {
+        setBranchMessagesOverride(null);
+        setAlternativeError(apiErrDetail(error));
+      } finally {
+        setAlternativePending(false);
+      }
+    })();
+  };
   const convertedMessages = useExternalMessageConverter({
     callback: convertWorkstreamMessage,
-    messages: displayMessages,
+    messages: runtimeMessages,
     isRunning: serverRunning || submitting,
     joinStrategy: "none",
   });
@@ -1261,13 +1441,18 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
     messages: convertedMessages,
     isRunning: serverRunning || submitting,
     activeRunId: currentTurn?.turn_id,
+    messageRepository: alternativeRepository,
     isLoading: Boolean(sessionId && messagesQuery.isLoading && !messagesQuery.data),
-    isSendDisabled: serverRunning || sending || createSession.isPending || initialHistoryLoading,
+    isSendDisabled: serverRunning || sending || alternativePending || createSession.isPending || initialHistoryLoading,
     hasEarlier: messagesQuery.hasNextPage,
     onLoadEarlier: async () => {
       await messagesQuery.fetchNextPage();
     },
     onNew,
+    onEdit,
+    onReload,
+    setMessages: (next) => setBranchMessagesOverride([...next]),
+    unstable_onBranchChange: onBranchChange,
     onCancel: async () => {
       const targetSessionId = sessionId ?? visibleAttempt?.sessionId ?? null;
       const turnId = currentTurn?.turn_id ?? visibleAttempt?.turnId ?? null;
@@ -1436,6 +1621,15 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
         <ThreadList
           onExport={(threadId, title) => void downloadThread(threadId, title)}
           onDeleteRequest={requestDelete}
+          hasMore={sessionsQuery.hasNextPage}
+          onLoadMore={() => void sessionsQuery.fetchNextPage()}
+          loadingMore={sessionsQuery.isFetchingNextPage}
+          total={sessionsQuery.data?.total}
+          loadedCount={threads.length}
+          archivedHasMore={archivedSessionsQuery.hasNextPage}
+          onLoadMoreArchived={() => void archivedSessionsQuery.fetchNextPage()}
+          loadingMoreArchived={archivedSessionsQuery.isFetchingNextPage}
+          archivedTotal={archivedSessionsQuery.data?.total}
         />
       </div>
     </>
@@ -1483,6 +1677,44 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
                 ) : null}
               />
               <div className="workstream-chat__notices">
+                {sessionId && events.state === "connecting" && !transportIssue ? (
+                  <ChatNotice><span>Connecting to live updates…</span></ChatNotice>
+                ) : null}
+                {sessionId && events.state === "reconnecting" && !transportIssue ? (
+                  <ChatNotice><span>Live updates interrupted. Reconnecting; received content may be stale.</span></ChatNotice>
+                ) : null}
+                {sessionId && events.state === "closed" ? (
+                  <ChatNotice error>
+                    <span>Live updates are closed{events.error ? `: ${transportErrorDetail(events.error)}` : "."} Partial content may be incomplete.</span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={async () => {
+                        setTransportIssue("Reconnecting to live updates. Refreshing durable state after the connection opens…");
+                        await Promise.allSettled([
+                          messagesQuery.refetch(),
+                          turnsQuery.refetch(),
+                          sessionsQuery.refetch(),
+                          archivedSessionsQuery.refetch(),
+                        ]);
+                        events.reconnect();
+                      }}
+                    >
+                      Retry live updates
+                    </Button>
+                  </ChatNotice>
+                ) : null}
+                {transportIssue && events.state !== "closed" ? (
+                  <ChatNotice error><span>{transportIssue} Received content remains available and may be stale until recovery finishes.</span></ChatNotice>
+                ) : null}
+                {alternativeError ? <ChatNotice error><span>Conversation alternative failed: {alternativeError}</span></ChatNotice> : null}
+                {alternativesQuery.isError ? (
+                  <ChatNotice error>
+                    <span>Alternatives unavailable: {apiErrDetail(alternativesQuery.error)}</span>
+                    <Button type="button" variant="outline" size="sm" onClick={() => void alternativesQuery.refetch()}>Retry alternatives</Button>
+                  </ChatNotice>
+                ) : null}
                 {messagesQuery.isLoading && !messagesQuery.data ? <ChatNotice>Loading messages…</ChatNotice> : null}
                 {messagesQuery.isError ? (
                   <ChatNotice error>
@@ -1549,6 +1781,7 @@ function ObjectiveChat(props: WorkstreamChatProps): JSX.Element {
                     transcriptLabel={`${workstream.title} transcript`}
                     workingLabel="AILA is working"
                     composerTestId="workstream-composer"
+                    allowAlternatives={sessionId !== null && !alternativePending}
                   />
                 </ReviewOperationContext.Provider>
               </div>
@@ -1659,12 +1892,14 @@ function SpecialistChat({
   onDraftChange,
   onOpenSpecialist,
   onShowChat,
+  onOpenXRay,
 }: {
   workstream: Workstream;
   specialist: WorkstreamSpecialist;
   onDraftChange: WorkstreamChatProps["onSpecialistDraftChange"];
   onOpenSpecialist: WorkstreamChatProps["onOpenSpecialist"];
   onShowChat: WorkstreamChatProps["onShowChat"];
+  onOpenXRay: WorkstreamChatProps["onOpenXRay"];
 }): JSX.Element {
   const draft = specialist.draft;
   const draftRef = useRef(draft);
@@ -1689,7 +1924,12 @@ function SpecialistChat({
   const vrBranches = useBranches(isVr ? investigationId : null);
   const malwareBranches = useMalwareBranches(isMalware ? investigationId : null);
   const branchesQuery = isMalware ? malwareBranches : vrBranches;
-  const branchKnown = branchesQuery.data?.some((branch) => branch.id === branchId) ?? false;
+  const vrInvestigation = useInvestigation(isVr ? investigationId : null);
+  const malwareInvestigation = useMalwareInvestigation(isMalware ? investigationId : null);
+  const investigationQuery = isMalware ? malwareInvestigation : vrInvestigation;
+  const investigation = investigationQuery.data;
+  const branch = branchesQuery.data?.find((candidate) => candidate.id === branchId);
+  const branchKnown = branch !== undefined;
   const transcriptId = branchKnown ? investigationId : null;
   const vrMessages = useMessages(isVr ? transcriptId : null);
   const malwareMessages = useMalwareMessages(isMalware ? transcriptId : null);
@@ -1755,6 +1995,20 @@ function SpecialistChat({
     && message.sender_kind === "operator"
     && turnProse(message) === attempt.content
   )) ? attempt : null;
+  const investigationStatus = investigation?.status ?? "unknown";
+  const terminalInvestigation = ["completed", "failed", "abandoned", "stalled"].includes(investigationStatus);
+  const lifecycleNotice = sending
+    ? "Submitting steering to the durable specialist transcript…"
+    : visibleAttempt
+      ? "Steering accepted. Waiting for the durable transcript to refresh; no cancellation is available in specialist chat."
+      : terminalInvestigation
+        ? `Investigation ${investigationStatus}. New steering is recorded, but no worker is running.`
+        : investigationStatus === "paused"
+          ? "Investigation paused. Steering remains queued until an operator resumes it in X-Ray."
+          : branch && branch.status !== "active"
+            ? `Specialist branch ${branch.status}. Steering is asynchronous; review execution controls in X-Ray.`
+            : `Investigation ${investigationStatus}. Steering is asynchronous; execution and cancellation are managed in X-Ray.`;
+  const lifecycleState = sending ? "submitting" : visibleAttempt ? "accepted" : investigationStatus;
   const durableMessages = useMemo(
     () => messages.map((message) => specialistMessage(message, specialist.title)),
     [messages, specialist.title],
@@ -1774,6 +2028,8 @@ function SpecialistChat({
   const convertedMessages = useExternalMessageConverter({
     callback: convertWorkstreamMessage,
     messages: displayMessages,
+    // VR/malware expose investigation-level controls in X-Ray, not a
+    // branch-turn cancellation endpoint. Do not simulate a Stop action here.
     isRunning: false,
     joinStrategy: "none",
   });
@@ -1785,6 +2041,7 @@ function SpecialistChat({
     onNew,
   });
   const specialistState = branchesQuery.isError
+    || investigationQuery.isError
     || (branchesQuery.data !== undefined && !branchKnown)
     || (branchKnown && messagesQuery.isError)
     ? "error"
@@ -1801,6 +2058,7 @@ function SpecialistChat({
         className="workstream-chat workstream-chat--specialist"
         data-testid="workstream-chat"
         data-state={specialistState}
+        data-turn-state={lifecycleState}
       >
         <div className="workstream-chat__main">
           <ChatHeader
@@ -1816,6 +2074,25 @@ function SpecialistChat({
           <div className="workstream-chat__notices">
             {sending ? (
               <ChatNotice><span role="status" aria-label={`${specialist.title} is working`}>Working…</span></ChatNotice>
+            ) : null}
+            {!sending && branchKnown ? (
+              <ChatNotice>
+                <span>{lifecycleNotice}</span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onOpenXRay({ id: investigationId, title: workstream.bound?.title ?? specialist.title })}
+                >
+                  Open X-Ray lifecycle controls
+                </Button>
+              </ChatNotice>
+            ) : null}
+            {investigationQuery.isError ? (
+              <ChatNotice error>
+                <span>Investigation lifecycle unavailable: {apiErrDetail(investigationQuery.error)}</span>
+                <Button type="button" variant="outline" size="sm" onClick={() => void investigationQuery.refetch()}>Retry lifecycle</Button>
+              </ChatNotice>
             ) : null}
             {branchesQuery.isLoading && !branchesQuery.data ? <ChatNotice>Validating branch…</ChatNotice> : null}
             {branchesQuery.isError ? (
@@ -1872,6 +2149,7 @@ export default function WorkstreamChat(props: WorkstreamChatProps): JSX.Element 
         onDraftChange={props.onSpecialistDraftChange}
         onOpenSpecialist={props.onOpenSpecialist}
         onShowChat={props.onShowChat}
+        onOpenXRay={props.onOpenXRay}
       />
     );
   }

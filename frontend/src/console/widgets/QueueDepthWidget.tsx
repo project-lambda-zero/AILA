@@ -5,7 +5,6 @@
  * present status in the canonical order below, colored by tone. */
 
 import type { JSX } from "react";
-import { useQuery } from "@tanstack/react-query";
 
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -14,7 +13,7 @@ import { Card } from "@/components/ui/card";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useIsGodTierAdmin } from "../../api/admin";
-import { apiFetch } from "../../api/client";
+import { useTaskQueueDepth } from "../../api/tasks";
 import type { WidgetProps } from "./types";
 
 const CANONICAL: readonly string[] = [
@@ -37,13 +36,7 @@ function toneFor(status: string): string {
 
 export default function QueueDepthWidget(_props: WidgetProps): JSX.Element {
   const isGodTierAdmin = useIsGodTierAdmin();
-  const q = useQuery({
-    queryKey: ["tasks", "queue-depth"],
-    queryFn: () => apiFetch<Record<string, number>>("/tasks/queue-depth"),
-    enabled: isGodTierAdmin,
-    retry: false,
-    staleTime: 15000,
-  });
+  const q = useTaskQueueDepth(isGodTierAdmin);
 
   if (!isGodTierAdmin) {
     return (
@@ -71,7 +64,7 @@ export default function QueueDepthWidget(_props: WidgetProps): JSX.Element {
       </Card>
     );
   }
-  if (q.isError) {
+  if (q.isError && !q.data) {
     return (
       <Card className="min-h-0 flex-1 gap-1.5 overflow-auto rounded-none p-2.5 font-mono ring-0">
         <div className="mb-1 text-xs uppercase tracking-[0.12em] text-muted-foreground">task queue by status</div>
@@ -108,6 +101,16 @@ export default function QueueDepthWidget(_props: WidgetProps): JSX.Element {
   return (
     <Card className="min-h-0 flex-1 gap-1.5 overflow-auto rounded-none p-2.5 font-mono ring-0">
       <div className="mb-1 text-xs uppercase tracking-[0.12em] text-muted-foreground">task queue by status</div>
+      {q.isError ? (
+        <Alert variant="destructive" className="border-destructive/30 bg-transparent px-2 py-1.5">
+          <AlertDescription className="text-xs">
+            Refresh failed. Showing counts from {new Date(q.dataUpdatedAt).toLocaleString()}.
+          </AlertDescription>
+          <AlertAction>
+            <Button type="button" variant="outline" size="sm" disabled={q.isFetching} onClick={() => void q.refetch()}>Retry</Button>
+          </AlertAction>
+        </Alert>
+      ) : null}
       {present.map((status) => (
         <div key={status} className="flex items-center justify-between gap-2 text-[13px] leading-snug">
           <Badge variant="outline" className={`font-mono text-[11px] font-normal uppercase ${toneFor(status)}`}>

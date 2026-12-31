@@ -77,13 +77,28 @@ export function BranchActions({
           <>
             <ActButton label="fork" tone={form === "fork" ? "accent" : "neutral"} disabled={op.isPending} onClick={() => setForm(form === "fork" ? null : "fork")} />
             <ActButton label="merge" tone={form === "merge" ? "accent" : "neutral"} disabled={op.isPending || mergeTargets.length === 0} title={mergeTargets.length === 0 ? "needs another active branch" : undefined} onClick={() => setForm(form === "merge" ? null : "merge")} />
-            <ConfirmButton label="promote" confirmLabel="confirm promote" tone="ok" disabled={op.isPending} pending={pendingOp === "promote"} onConfirm={() => simple("promote")} />
+            <ConfirmButton
+              label="promote"
+              confirmLabel="Promote branch"
+              tone="ok"
+              description={`Promote ${branchLabel(branch)} as the authoritative line? Active sibling branches will be abandoned and this branch's line will continue; this lifecycle change cannot be undone.`}
+              disabled={op.isPending}
+              pending={pendingOp === "promote"}
+              onConfirm={() => simple("promote")}
+            />
             <ActButton label="pause" disabled={op.isPending} pending={pendingOp === "pause"} onClick={() => simple("pause")} />
           </>
         ) : (
           <ActButton label="resume" tone="ok" disabled={op.isPending} pending={pendingOp === "resume"} onClick={() => simple("resume")} />
         )}
-        <ConfirmButton label="abandon" confirmLabel="confirm abandon" disabled={op.isPending} pending={pendingOp === "abandon"} onConfirm={() => simple("abandon")} />
+        <ConfirmButton
+          label="abandon"
+          confirmLabel="Abandon branch"
+          description={`Abandon ${branchLabel(branch)} and stop its future work? Other branches continue. Its recorded evidence is retained, but this branch cannot be resumed.`}
+          disabled={op.isPending}
+          pending={pendingOp === "abandon"}
+          onConfirm={() => simple("abandon")}
+        />
         <Field className="min-w-0 flex-[1_1_160px]">
           <Input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={1024} placeholder="reason (optional)" aria-label="operation reason" className="h-8 min-h-8 w-full font-mono text-xs" />
         </Field>
@@ -127,7 +142,8 @@ export function BranchActions({
           </Field>
           <ConfirmButton
             label="merge branches"
-            confirmLabel="confirm merge"
+            confirmLabel="Merge branches"
+            description={`Merge ${branchLabel(branch)} with ${other ? branchLabel(branchList.find((candidate) => candidate.id === other) ?? branch) : "the selected branch"} into a new branch? Both active source lines are replaced by the merged line; their recorded evidence is retained.`}
             disabled={!other}
             pending={pendingOp === "merge"}
             onConfirm={() => run({ op: "merge", branchId: branch.id, reason: reason.trim(), other_branch_id: other })}

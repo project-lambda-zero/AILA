@@ -423,7 +423,7 @@ export default function VRTargetDetail({ row, onOpenXray, onNewInvestigation }: 
       setNotice({ kind: "ok", text: v.okText });
       refresh();
     },
-    onError: (e) => setNotice({ kind: "err", text: e instanceof Error ? e.message : "request failed" }),
+    onError: (e) => setNotice({ kind: "err", text: apiErrDetail(e) || "request failed" }),
   });
 
   const del = useMutation({
@@ -432,7 +432,7 @@ export default function VRTargetDetail({ row, onOpenXray, onNewInvestigation }: 
       setDeleted(true);
       void qc.invalidateQueries({ queryKey: ["datapage"] });
     },
-    onError: (e) => setNotice({ kind: "err", text: e instanceof Error ? e.message : "delete failed" }),
+    onError: (e) => setNotice({ kind: "err", text: apiErrDetail(e) || "delete failed" }),
   });
 
   const patch = useMutation({
@@ -443,7 +443,7 @@ export default function VRTargetDetail({ row, onOpenXray, onNewInvestigation }: 
       setEditing(false);
       refresh();
     },
-    onError: (e) => setNotice({ kind: "err", text: e instanceof Error ? e.message : "update failed" }),
+    onError: (e) => setNotice({ kind: "err", text: apiErrDetail(e) || "update failed" }),
   });
 
   const busy = act.isPending || del.isPending || patch.isPending;

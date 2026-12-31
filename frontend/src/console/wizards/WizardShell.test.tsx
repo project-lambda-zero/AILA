@@ -43,29 +43,57 @@ describe("WizardShell", () => {
     expect(onNext).toHaveBeenCalledOnce();
   });
 
-  it("keeps validation issues visible and the advance control disabled", () => {
+  it("keeps validation issues actionable and focuses the first invalid field without advancing", () => {
     const onNext = vi.fn();
     render(
       <WizardShell
         steps={STEPS}
         current={0}
-        issues={[{ label: "source", reason: "required" }, { label: "workspace", reason: "pick one" }]}
+        issues={[{ label: "source", reason: "required", fieldId: "source-control" }, { label: "workspace", reason: "pick one" }]}
         onBack={noop}
         onNext={onNext}
         onFinish={noop}
       >
-        <span>source body</span>
+        <input id="source-control" aria-label="source control" />
       </WizardShell>,
     );
 
     const next = screen.getByRole("button", { name: "next" }) as HTMLButtonElement;
-    expect(next.disabled).toBe(true);
+    expect(next.disabled).toBe(false);
+    expect(next.getAttribute("aria-disabled")).toBe("true");
     const alert = screen.getByRole("alert");
     expect(alert.textContent).toContain("2 fields need attention");
     expect(alert.textContent).toContain("source — required");
     expect(alert.textContent).toContain("workspace — pick one");
     fireEvent.click(next);
     expect(onNext).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByLabelText("source control"));
+  });
+
+  it("confirms only dirty cancellation and keeps pristine dismissal immediate", () => {
+    const onCancel = vi.fn();
+    const { rerender } = render(
+      <WizardShell steps={STEPS} current={0} issues={[]} onBack={noop} onNext={noop} onFinish={noop} onCancel={onCancel}>
+        <span>source body</span>
+      </WizardShell>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "cancel" }));
+    expect(onCancel).toHaveBeenCalledOnce();
+
+    rerender(
+      <WizardShell steps={STEPS} current={0} issues={[]} onBack={noop} onNext={noop} onFinish={noop} onCancel={onCancel} dirty>
+        <input aria-label="edited source" defaultValue="private material" />
+      </WizardShell>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "cancel" }));
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(screen.getByRole("alertdialog", { name: "Discard unsaved changes?" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Continue editing" }));
+    expect((screen.getByLabelText("edited source") as HTMLInputElement).value).toBe("private material");
+    expect(onCancel).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+    expect(onCancel).toHaveBeenCalledTimes(2);
   });
 
   it("locks back, finish, and retry while submission is pending", () => {
@@ -120,6 +148,19 @@ describe("WizardShell", () => {
       </WizardShell>,
     );
     expect((screen.getByRole("button", { name: "cancel" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("moves focus to Retry when a terminal failure hides the primary action", async () => {
+    const onRetry = vi.fn();
+    render(
+      <WizardShell steps={STEPS} current={2} issues={[]} onBack={noop} onNext={noop} onFinish={noop} error="creation failed" onRetry={onRetry} showPrimary={false}>
+        <h2 tabIndex={-1}>Investigation not created</h2>
+      </WizardShell>,
+    );
+    const retry = screen.getByRole("button", { name: "retry" });
+    await waitFor(() => expect(document.activeElement).toBe(retry));
+    fireEvent.click(retry);
+    expect(onRetry).toHaveBeenCalledOnce();
   });
 
   it("opens field help as a named dialog and closes it with Escape", async () => {

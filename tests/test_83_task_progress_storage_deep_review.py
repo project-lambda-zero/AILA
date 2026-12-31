@@ -291,7 +291,9 @@ class TestProgressStreamStreamEvents:
         mock_client = MagicMock()
         mock_client.xread = AsyncMock(side_effect=[[], KeyboardInterrupt])
 
-        with patch("aila.platform.tasks.progress.get_redis", _mock_redis_cm(mock_client)):
+        with patch("aila.platform.tasks.progress.get_redis", _mock_redis_cm(mock_client)), patch(
+            "aila.platform.tasks.get_task_tuning", lambda _key, default: default,
+        ):
             from aila.platform.tasks.progress import ProgressStream
 
             ps = ProgressStream(maxlen=1000)

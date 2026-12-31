@@ -13,12 +13,14 @@ from __future__ import annotations
 import logging
 
 import pytest
+import pytest_asyncio
 from httpx import AsyncClient
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
+from aila.api.auth import issue_jwt_token
 from aila.platform.tasks.models import TaskRecord, TaskStatus
 from aila.storage.database import session_scope
-from aila.storage.db_models import WorkflowRunRecord, WorkflowStateCursor
+from aila.storage.db_models import TeamRecord, WorkflowRunRecord, WorkflowStateCursor
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -30,6 +32,7 @@ def _seed_task(
     group_id: str = "reader",
     user_id: str = "user-test-001",
     track: str = "vuln",
+    team_id: str | None = None,
 ) -> TaskRecord:
     """Seed a TaskRecord directly into the test DB. Returns the created record."""
     # Phase 179: legacy cursor column dropped from TaskRecord.
@@ -41,6 +44,7 @@ def _seed_task(
         status=status,
         user_id=user_id,
         group_id=group_id,
+        team_id=team_id,
     )
     with session_scope() as session:
         session.add(record)
@@ -68,6 +72,18 @@ def _seed_workflow_cursor(task_id: str) -> None:
             )
         )
         session.commit()
+
+
+@pytest_asyncio.fixture
+async def team_scoped_operator_token(operator_key_record) -> str:
+    team = TeamRecord(name="task-detail-operator-team")
+    operator_key_record.team_id = team.id
+    with session_scope() as session:
+        session.add(team)
+        session.merge(operator_key_record)
+        session.commit()
+    token, _ = issue_jwt_token(operator_key_record)
+    return token
 
 
 # ---------------------------------------------------------------------------
@@ -101,9 +117,9 @@ async def test_get_tasks_empty_returns_list(
 async def test_get_tasks_scoped_by_role(
     async_client: AsyncClient,
     admin_token: str,
-    reader_token: str,
+    team_scoped_reader_token: str,
     reader_key_record,
-    operator_token: str,
+    team_scoped_operator_token: str,
     test_db,
 ) -> None:
     """Reader sees tasks with group_id=reader; operator does NOT see them (MOD-13 / D-22).
@@ -111,7 +127,11 @@ async def test_get_tasks_scoped_by_role(
     Admin sees ALL tasks regardless of group_id.
     """
     # Seed a task belonging to the reader group
-    task = _seed_task(status=TaskStatus.QUEUED, group_id="reader")
+    task = _seed_task(
+        status=TaskStatus.QUEUED,
+        group_id="reader",
+        team_id=reader_key_record.team_id,
+    )
 
     # Admin sees it
     admin_resp = await async_client.get(
@@ -127,7 +147,7 @@ async def test_get_tasks_scoped_by_role(
     # Reader sees it (group_id matches reader.role="reader")
     reader_resp = await async_client.get(
         "/tasks",
-        headers={"Authorization": f"Bearer {reader_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
     )
     assert reader_resp.status_code == 200
     reader_data = reader_resp.json()
@@ -138,7 +158,7 @@ async def test_get_tasks_scoped_by_role(
     # Operator does NOT see reader's task (operator.role="operator" != "reader")
     operator_resp = await async_client.get(
         "/tasks",
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert operator_resp.status_code == 200
     operator_data = operator_resp.json()
@@ -235,7 +255,7 @@ async def test_get_task_by_id_not_found_returns_404(
 
 @pytest.mark.asyncio
 async def test_get_task_by_id_wrong_group_returns_404(
-    async_client: AsyncClient, operator_token: str, operator_key_record, test_db
+    async_client: AsyncClient, team_scoped_operator_token: str, test_db
 ) -> None:
     """Operator cannot see a task whose group_id=reader; returns 404."""
     # Seed a task for reader group
@@ -244,7 +264,7 @@ async def test_get_task_by_id_wrong_group_returns_404(
     # Operator tries to access it -- should be 404 (not visible to different group)
     response = await async_client.get(
         f"/tasks/{task.id}",
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert response.status_code == 404
 

@@ -80,6 +80,7 @@ describe("TableWithDetail stable selection", () => {
 
     const back = screen.getByRole("button", { name: "Back to list" });
     expect(back).toBeTruthy();
+    expect(back).toHaveFocus();
     const close = screen.getByRole("button", { name: "Close detail" });
     close.focus();
     fireEvent.click(close);

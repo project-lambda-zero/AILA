@@ -14,7 +14,7 @@ BASE_COMPOSE = UTILITIES / "docker-compose.full.yml"
 OVERLAY_COMPOSE = UTILITIES / "docker-compose.full.icuhub.yml"
 INIT_SCRIPT = UTILITIES / "icuhub-postgres-init" / "01-runtime-role.sh"
 ICUHUB_SERVICES = {"icuhub-postgres", "icuhub-migrate", "icuhub-api", "icuhub-worker"}
-PIN = "d4cf72c87e6894435a135b06c7bed22c2940d0f8"
+PIN = "a850ad9dbdac6931ab3faab5b3e523f568008ded"
 APP_PASSWORD = "${ICUHUB_APP_DB_PASSWORD:?set ICUHUB_APP_DB_PASSWORD to a URL-safe password}"
 MIGRATION_PASSWORD = (
     "${ICUHUB_MIGRATION_DB_PASSWORD:?set ICUHUB_MIGRATION_DB_PASSWORD to a URL-safe password}"
@@ -83,6 +83,12 @@ def test_runtime_workloads_use_the_pinned_image_and_build_context() -> None:
             "context": f"${{ICUHUB_BUILD_CONTEXT:-https://github.com/project-lambda-zero/icuhub.git#{PIN}}}",
             "dockerfile": "Dockerfile",
         }
+
+
+def test_installer_migration_runbook_uses_the_same_exact_revision() -> None:
+    script = (REPO_ROOT / "scripts" / "deploy_icuhub.sh").read_text(encoding="utf-8")
+    assert f'ICUHUB_REVISION="{PIN}"' in script
+    assert '"${ICUHUB_REVISION}), not a downgrade:"' in script
 
 
 def test_commands_and_restart_policy_match_workload_roles() -> None:

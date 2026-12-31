@@ -133,6 +133,8 @@ Personal ICUHUB links are available only to real authenticated users, not API-ke
 
 See [SECURITY_MODEL.md](../docs/SECURITY_MODEL.md), [DATA_PROTECTION.md](../docs/DATA_PROTECTION.md), and [ICUHUB onboarding](../docs/ICUHUB_SELF_SERVICE_ONBOARDING.md). Report AILA vulnerabilities through the private channel in [SECURITY.md](../SECURITY.md).
 
+The optional `external/icuhub` submodule provides a source checkout of standalone ICUHUB; AILA installation, tests, and runtime do not require that checkout. Run `git submodule update --init external/icuhub` only when local ICUHUB source is needed. Never import submodule source from `src/aila/`; use documented service or published-package contracts and keep integrated vendor calls in ICUHUB without direct-vendor fallback. See [RFC-296](../docs/rfc/RFC-296-icuhub-integration.md).
+
 ## Verification
 
 Run focused tests for changed behavior, then applicable gates:

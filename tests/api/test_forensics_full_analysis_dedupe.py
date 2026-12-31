@@ -124,7 +124,7 @@ async def _trigger(project_id: str, auth: AuthContext) -> dict[str, str]:
 @pytest.mark.parametrize("order", ["readiness_then_trigger", "trigger_then_readiness"])
 async def test_readiness_and_trigger_leave_one_active_full_analysis(order: str) -> None:
     project_id = await _seed_project()
-    auth = AuthContext(user_id="admin", role="admin", auth_type="user", team_id=None)
+    auth = AuthContext(user_id="admin", role="admin", auth_type="user", team_id=None, is_platform_admin=True)
 
     with patch("aila.api.deps.get_task_queue", return_value=_queue()):
         if order == "readiness_then_trigger":

@@ -307,12 +307,10 @@ class TestClassBinding:
     def test_binds_pattern_create_cls(self, cfg: _Config) -> None:
         assert cfg.extractor_cls._pattern_create_cls is cfg.pattern_create_cls
 
-    def test_prompt_path_resolves_to_module_local_file(self, cfg: _Config) -> None:
-        # The prompt template lives next to each module's thin subclass
-        # -- resolving with ``Path(__file__).parent / "prompts"`` at
-        # class-attribute time.
-        assert cfg.extractor_cls._prompt_path.exists()
-        assert cfg.extractor_cls._prompt_path.name == "pattern_extraction.md"
+    def test_prompt_template_is_bound(self, cfg: _Config) -> None:
+        # RFC-09 inline prompt migration: each thin subclass binds its
+        # canonical prompt text directly instead of a module-local file.
+        assert cfg.extractor_cls._prompt_template.strip()
 
 
 @pytest.mark.parametrize("cfg", ALL_CONFIGS, ids=[c.label for c in ALL_CONFIGS])

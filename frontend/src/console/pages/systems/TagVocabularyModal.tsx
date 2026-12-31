@@ -89,7 +89,7 @@ export default function TagVocabularyModal(props: Props): JSX.Element {
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) requestClose(); }} disablePointerDismissal={busy}>
-      <DialogContent className="systems-dialog systems-dialog--vocabulary max-h-[90vh] overflow-auto sm:max-w-3xl" showCloseButton={false} initialFocus={closeRef} aria-modal="true">
+      <DialogContent className="systems-dialog systems-dialog--vocabulary flex min-h-0 flex-col overflow-hidden max-h-[90vh] max-h-[90dvh] sm:max-w-3xl" showCloseButton={false} initialFocus={closeRef} aria-modal="true">
         <DialogHeader className="sr-only">
           <DialogTitle>tag vocabulary</DialogTitle>
           <DialogDescription>Manage the tag keys operators may assign to registered systems.</DialogDescription>
@@ -97,8 +97,9 @@ export default function TagVocabularyModal(props: Props): JSX.Element {
         <DialogClose ref={closeRef} disabled={busy} render={<Button variant="ghost" size="icon-sm" aria-label="close" className="systems-dialog__close" />}>
           <span aria-hidden="true">{"\u2715"}</span>
         </DialogClose>
-        <div className="systems-wizard">
+        <div className="systems-wizard flex min-h-0 flex-1 flex-col overflow-hidden">
           <WizardShell
+            className="min-w-0 flex-1"
             heading="tag vocabulary"
             steps={[{
               id: "vocab",

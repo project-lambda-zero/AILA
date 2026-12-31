@@ -22,11 +22,14 @@ from aila.modules.vulnerability.tools.cve_arrivals import (
     arrivals,
     departures,
 )
+from tests._db_bootstrap import _asyncpg_to_psycopg_url
 
 # Real PostgreSQL test database -- same rule as the rest of the test suite.
-_TEST_DB_URL: str = os.environ.get(
-    "AILA_TEST_DATABASE_URL",
-    "postgresql+psycopg://postgres:admin@localhost:5432/aila_test",
+_TEST_DB_URL: str = _asyncpg_to_psycopg_url(
+    os.environ.get(
+        "AILA_TEST_DATABASE_URL",
+        "postgresql+psycopg://postgres:admin@localhost:5432/aila_test",
+    )
 )
 
 
@@ -38,13 +41,15 @@ _TEST_DB_URL: str = os.environ.get(
 def engine():
     """Sync engine against the real test PostgreSQL database.
 
-    Creates only LatestFindingRecord so we don't need to import every model
-    module -- the table is dropped on teardown to leave the DB clean.
+    Creates LatestFindingRecord if needed and deletes only its test rows on
+    teardown; later tests in the same process still require the shared table.
     """
     eng = create_engine(_TEST_DB_URL)
     LatestFindingRecord.__table__.create(eng, checkfirst=True)
     yield eng
-    LatestFindingRecord.__table__.drop(eng)
+    with eng.begin() as conn:
+        conn.execute(LatestFindingRecord.__table__.delete())
+    eng.dispose()
 
 
 @pytest.fixture

@@ -105,7 +105,9 @@ describe("JournalReplayPage", () => {
     access.godTier = false;
     renderPage();
 
-    expect(screen.getByRole("alert").textContent).toContain("God-tier administrator access is required");
+    expect(screen.getByRole("alert").textContent).toContain("Platform administrator access is required");
+    expect(screen.getByText("platform administrators only")).toBeTruthy();
+    expect(screen.queryByText(/god-tier/i)).toBeNull();
     expect(screen.queryByRole("button", { name: "Review replay" })).toBeNull();
     expect(mutate).not.toHaveBeenCalled();
   });

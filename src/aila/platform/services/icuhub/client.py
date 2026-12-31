@@ -70,6 +70,34 @@ class _Reply:
     content: bytes
 
 
+class _GrantManifestPayload(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    version: str = Field(min_length=1, max_length=128)
+
+
+class _GrantHealthPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    last_health_at: datetime | None = None
+    status: str | None = Field(default=None, max_length=64)
+    capabilities: dict[str, Any] = Field(default_factory=dict)
+    vendor_version: str | None = Field(default=None, max_length=256)
+
+
+class _GrantConnectionPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connection_id: str = Field(min_length=1, max_length=128)
+    kind: str = Field(min_length=1, max_length=64)
+    slug: str = Field(min_length=1, max_length=64)
+    display_name: str = Field(min_length=1, max_length=200)
+    status: str = Field(min_length=1, max_length=64)
+    allowed_operations: list[str] | None = None
+    manifest: _GrantManifestPayload
+    health: _GrantHealthPayload | None = None
+
+
 class _TokenPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -405,30 +433,57 @@ class IcuHubClient:
         payload = self._json(reply)
         if not isinstance(payload, dict):
             raise IcuHubUnavailableError("ICUHUB returned invalid grant metadata")
-        connections = payload.get("connections", [])
-        if not isinstance(connections, list) or any(
-            not isinstance(item, dict) for item in connections
-        ):
-            raise IcuHubUnavailableError("ICUHUB returned invalid grant connections")
-        connection_ids = [item.get("connection_id") for item in connections]
-        if any(not isinstance(value, str) or not value for value in connection_ids):
-            raise IcuHubUnavailableError("ICUHUB returned invalid grant connections")
-        scope = payload.get("scope")
-        if not isinstance(scope, str):
-            raise IcuHubUnavailableError("ICUHUB returned invalid grant scopes")
         try:
-            return IcuHubGrantMetadata(
+            subject = payload["sub"]
+            if not isinstance(subject, str) or not subject:
+                raise ValueError("Invalid ICUHUB grant subject")
+            raw_connections = payload.get("connections", [])
+            if not isinstance(raw_connections, list):
+                raise ValueError("Invalid ICUHUB grant connections")
+            connections = [
+                self._grant_connection(item, owner_user_id=subject)
+                for item in raw_connections
+            ]
+            scope = payload["scope"]
+            if not isinstance(scope, str):
+                raise ValueError("Invalid ICUHUB grant scope")
+            metadata = IcuHubGrantMetadata(
                 grant_id=payload["grant_id"],
-                icuhub_subject=payload["sub"],
+                icuhub_subject=subject,
                 client_id=payload["client_id"],
                 status=payload["status"],
-                scopes=scope.split(),
+                scopes=self._normalize_scope(scope).split(),
                 expires_at=payload.get("expires_at"),
                 account_label=payload.get("account_label"),
-                connection_ids=connection_ids,
+                connections=connections,
             )
+            if metadata.grant_id != grant_id:
+                raise ValueError("ICUHUB grant response identity mismatch")
+            return metadata
         except (KeyError, TypeError, ValueError) as exc:
             raise IcuHubUnavailableError("ICUHUB returned invalid grant metadata") from exc
+
+    @staticmethod
+    def _grant_connection(
+        payload: object, *, owner_user_id: str
+    ) -> IcuHubConnectionMetadata:
+        try:
+            parsed = _GrantConnectionPayload.model_validate(payload)
+        except (TypeError, ValueError) as exc:
+            raise IcuHubUnavailableError("ICUHUB returned invalid grant connections") from exc
+        health = parsed.health
+        return IcuHubConnectionMetadata(
+            connection_id=parsed.connection_id,
+            kind=parsed.kind,
+            slug=parsed.slug,
+            display_name=parsed.display_name,
+            status=parsed.status,
+            allowed_operations=parsed.allowed_operations,
+            owner_user_id=owner_user_id,
+            manifest_version=parsed.manifest.version,
+            health_status=health.status if health is not None else None,
+            last_health_at=health.last_health_at if health is not None else None,
+        )
 
     async def revoke_grant(self, grant_id: str) -> None:
         settings = await load_deployment_settings(self._registry)
@@ -455,13 +510,6 @@ class IcuHubClient:
                 status=payload["status"],
                 allowed_operations=payload.get("allowed_operations"),
                 owner_user_id=payload.get("owner_user_id"),
-                manifest_version=payload.get("manifest_version"),
-                health_status=payload.get("health_status"),
-                last_health_at=payload.get("last_health_at"),
-                enrollment_status=payload.get("enrollment_status"),
-                configured_secrets=payload.get("configured_secrets", []),
-                created_at=payload.get("created_at"),
-                updated_at=payload.get("updated_at"),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise IcuHubUnavailableError("ICUHUB returned invalid connection metadata") from exc

@@ -15,7 +15,7 @@
  * `FormData` instance so the browser writes the multipart boundary itself.
  */
 
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { UseMutationResult, UseQueryResult } from "@tanstack/react-query";
 
 import { apiFetch, apiFetchEnvelope } from "./client";
@@ -165,6 +165,60 @@ export function useTargets(
     queryFn: async () => parseTargetRows(await apiFetch<unknown>(path)),
     staleTime: 15_000,
     enabled: opts?.enabled ?? true,
+  });
+}
+
+export interface TargetSearchPage {
+  items: TargetRow[];
+  total: number;
+}
+
+/** Server-backed target search used by intake. Each request is one bounded
+ * page; direct prefill resolution uses the GET-by-id endpoint below. */
+export function useTargetSearch(
+  module: "vr" | "malware",
+  opts: { workspaceId?: string | null; kind?: string | null; query?: string },
+) {
+  const workspaceId = opts.workspaceId ?? null;
+  const kind = opts.kind ?? null;
+  const query = opts.query?.trim() ?? "";
+  const pageSize = 50;
+  return useInfiniteQuery({
+    queryKey: ["intake", module, "target-search", workspaceId ?? "", kind ?? "", query],
+    initialPageParam: 0,
+    queryFn: async ({ pageParam, signal }): Promise<TargetSearchPage> => {
+      const params = new URLSearchParams({ offset: String(pageParam), limit: String(pageSize) });
+      if (workspaceId) params.set("workspace_id", workspaceId);
+      if (kind) params.set("kind", kind);
+      if (query) params.set("q", query);
+      const envelope = asRecord(await apiFetchEnvelope<unknown>(`/${module}/targets?${params}`, { signal }));
+      if (!envelope) throw invalidResponse("target list", "expected an envelope");
+      const items = parseTargetRows(envelope.data);
+      const meta = asRecord(envelope.meta);
+      const total = typeof meta?.total === "number" && Number.isFinite(meta.total) ? meta.total : items.length;
+      return { items, total };
+    },
+    getNextPageParam: (lastPage, pages) => {
+      const loaded = pages.reduce((count, page) => count + page.items.length, 0);
+      return loaded < lastPage.total && lastPage.items.length > 0 ? loaded : undefined;
+    },
+    staleTime: 15_000,
+    placeholderData: keepPreviousData,
+  });
+}
+
+/** Resolve a deep-linked/prefilled target even when it is outside every
+ * currently loaded search page. */
+export function useTarget(module: "vr" | "malware", targetId: string | null): UseQueryResult<TargetRow | null> {
+  return useQuery({
+    queryKey: ["intake", module, "target", targetId ?? ""],
+    queryFn: async () => {
+      const raw = await apiFetch<unknown>(`/${module}/targets/${encodeURIComponent(targetId ?? "")}`);
+      return parseTargetRows([raw])[0] ?? null;
+    },
+    enabled: targetId !== null && targetId !== "",
+    staleTime: 15_000,
+    retry: false,
   });
 }
 
@@ -658,6 +712,7 @@ export interface CreatedMalwareTarget {
   analysis_state?: string;
   uploaded_filename?: string | null;
   descriptor?: Record<string, unknown>;
+  enqueue_error?: string | null;
 }
 
 /** POST /malware/targets/upload -- single-shot create+upload for the binary

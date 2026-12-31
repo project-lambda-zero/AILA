@@ -128,7 +128,8 @@ describe("XRayPage investigation detail lifecycle", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Could not load investigation.");
-    expect(alert.textContent).toContain("synthetic detail failure");
+    expect(alert.textContent).toContain("The service could not complete the request (HTTP 500).");
+    expect(alert.textContent).not.toContain("synthetic detail failure");
     expect(alert.textContent).not.toContain('{"detail":');
     expect(statusBadge("error").getAttribute("data-status-tone")).toBe("inactive");
     expect(screen.queryByRole("status", { name: "run status running" })).toBeNull();
@@ -202,7 +203,8 @@ describe("XRayPage investigation detail lifecycle", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Could not load investigation data.");
-    expect(alert.textContent).toContain("messages: synthetic messages failure");
+    expect(alert.textContent).toContain("messages: The service could not complete the request (HTTP 500).");
+    expect(alert.textContent).not.toContain("synthetic messages failure");
     expect(alert.textContent).not.toContain('{"detail":');
     expect(screen.queryByText(/No turn-by-turn transcript/)).toBeNull();
 
@@ -223,6 +225,27 @@ describe("XRayPage investigation detail lifecycle", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect((screen.getByRole("button", { name: "reset" }) as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByRole("button", { name: "re-enqueue" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("requires a case/team-sensitive review before raw export", async () => {
+    stubApi(() => jsonResponse({ id: INVESTIGATION_ID, title: "Sensitive investigation", status: "completed", outcome_count: 0 }));
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    renderPage();
+    expect(await screen.findByText(/No turn-by-turn transcript was recorded/)).toBeTruthy();
+
+    const palette = openPalette();
+    fireEvent.click(within(palette).getByText("Export raw investigation data (JSON)"));
+    const confirmation = await screen.findByRole("alertdialog", { name: "Export raw investigation data?" });
+    expect(confirmation.textContent).toContain("Case VR-");
+    expect(confirmation.textContent).toContain("Sensitive investigation");
+    expect(confirmation.textContent).toContain("team");
+    expect(confirmation.textContent).toContain("No redaction is applied");
+    expect(confirmation.textContent).toContain("retention controls");
+    expect(click).not.toHaveBeenCalled();
+
+    fireEvent.click(within(confirmation).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog", { name: "Export raw investigation data?" })).toBeNull());
+    expect(click).not.toHaveBeenCalled();
   });
 
   it("keeps an unbound page unknown rather than running", () => {

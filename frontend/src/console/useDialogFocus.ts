@@ -29,24 +29,45 @@ function tabbablesWithin(dialog: HTMLElement): HTMLElement[] {
   );
 }
 
+interface InertEntry {
+  owners: Set<symbol>;
+  previouslyInert: boolean;
+}
+
+const inertEntries = new Map<HTMLElement, InertEntry>();
+
 /** Make every sibling outside the dialog's ancestor branch non-interactive. */
 export function inertOutside(dialog: HTMLElement): () => void {
-  const previous = new Map<HTMLElement, boolean>();
+  const owner = Symbol("inertOutside");
+  const affected: HTMLElement[] = [];
   let branch = dialog;
 
   while (branch.parentElement) {
     const parent = branch.parentElement;
     for (const sibling of Array.from(parent.children)) {
       if (sibling === branch || !(sibling instanceof HTMLElement)) continue;
-      previous.set(sibling, sibling.inert);
+      let entry = inertEntries.get(sibling);
+      if (!entry) {
+        entry = { owners: new Set(), previouslyInert: sibling.inert };
+        inertEntries.set(sibling, entry);
+      }
+      entry.owners.add(owner);
       sibling.inert = true;
+      affected.push(sibling);
     }
     if (parent === document.body) break;
     branch = parent;
   }
 
   return () => {
-    for (const [element, wasInert] of previous) element.inert = wasInert;
+    for (const element of affected) {
+      const entry = inertEntries.get(element);
+      if (!entry) continue;
+      entry.owners.delete(owner);
+      if (entry.owners.size > 0) continue;
+      element.inert = entry.previouslyInert;
+      inertEntries.delete(element);
+    }
   };
 }
 

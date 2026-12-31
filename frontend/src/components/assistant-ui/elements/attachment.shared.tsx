@@ -21,10 +21,13 @@ import {
   AttachmentPrimitive,
   ComposerPrimitive,
   MessagePrimitive,
+  useAuiState,
 } from "@assistant-ui/react";
 import { TooltipIconButton } from "@/components/assistant-ui/elements/tooltip-icon-button";
+import { SessionFileDownload } from "@/components/assistant-ui/elements/file";
 import { useAttachmentState } from "./attachment-state";
 import { cn } from "@/lib/utils";
+import { helperText } from "./surfaces";
 
 type Container = FC<{ children: ReactNode; className?: string }>;
 type RenderTrigger = (child: ReactElement) => ReactElement;
@@ -59,19 +62,21 @@ const AttachmentPreview: FC<AttachmentPreviewProps> = ({ src, name }) => {
   return (
     // A picture wrapper marks a deliberate native img for the Next.js lint, because
     // next/image needs per-host config for runtime URLs and only exists in Next.js.
-    <picture className="contents">
+    <span className="block aspect-[4/3] max-h-[80dvh] w-full">
       <img
         src={src}
         alt={`Preview of ${name}`}
+        width={1280}
+        height={960}
         className={cn(
-          "block h-auto max-h-[80vh] w-auto max-w-full rounded-sm object-contain transition-opacity duration-300 motion-reduce:transition-none",
+          "block h-full w-full rounded-sm object-contain transition-opacity duration-300 motion-reduce:transition-none",
           isLoaded
             ? "aui-attachment-preview-image-loaded opacity-100"
             : "aui-attachment-preview-image-loading opacity-0",
         )}
         onLoad={() => setIsLoaded(true)}
       />
-    </picture>
+    </span>
   );
 };
 
@@ -108,6 +113,9 @@ const AttachmentUI: FC<AttachmentProps> = ({ primitives }) => {
     retryError,
     retry,
   } = useAttachmentState();
+  const sentFile = useAuiState((state) => state.attachment.content?.find((part) => (
+    part.type === "file" && part.sourceType === "id" && typeof part.data === "string" && part.data.length > 0
+  )));
   const [announcement, setAnnouncement] = useState("");
   const previousUploadRef = useRef<{
     state: typeof uploadState;
@@ -245,6 +253,16 @@ const AttachmentUI: FC<AttachmentProps> = ({ primitives }) => {
           ) : (
             tile
           )}
+          {!isComposer && !isImage ? (
+            <div className="mt-1 flex max-w-56 items-center justify-end gap-1">
+              <p className="aui-attachment-name text-muted-foreground min-w-0 truncate text-xs">
+                {name}
+              </p>
+              {sentFile?.type === "file" && sentFile.sourceType === "id" ? (
+                <SessionFileDownload attachmentId={sentFile.data} filename={sentFile.filename ?? name} />
+              ) : null}
+            </div>
+          ) : null}
           {isComposer &&
             primitives.renderRemove(
               <TooltipIconButton
@@ -257,7 +275,7 @@ const AttachmentUI: FC<AttachmentProps> = ({ primitives }) => {
               </TooltipIconButton>,
             )}
           {isComposer && statusText ? (
-            <div className="aui-attachment-status mt-1.5 flex w-full flex-col gap-1 text-xs">
+            <div className={cn("aui-attachment-status mt-1.5 flex w-full flex-col gap-1", helperText)}>
               <p className="aui-attachment-name text-muted-foreground truncate">
                 {name}
               </p>

@@ -28,7 +28,11 @@ from aila.storage.db_models import (
     SessionTurnRecord,
 )
 
-from .attachments import bind_attachments
+from .attachments import (
+    AttachmentNotFoundError,
+    AttachmentStateError,
+    bind_attachments,
+)
 from .events import (
     SessionEventScopeError,
     append_session_record_event,
@@ -38,6 +42,8 @@ from .events import (
 __all__ = [
     "ACTIVE_TURN_STATUSES",
     "ActiveTurnConflictError",
+    "AlternativeSet",
+    "BranchSelection",
     "IdempotencyConflictError",
     "InvalidTurnStateError",
     "QuestionNotFoundError",
@@ -46,6 +52,7 @@ __all__ = [
     "SessionNotFoundError",
     "StaleTurnAttemptError",
     "TurnNotFoundError",
+    "TurnAlternative",
     "TurnSnapshot",
     "TurnSubmission",
     "active_turn",
@@ -58,11 +65,15 @@ __all__ = [
     "fail_turn",
     "get_turn",
     "latest_turn",
+    "list_alternatives",
     "request_cancellation",
+    "select_branch",
     "session_cleanup_metadata",
     "settle_question",
     "start_turn",
+    "submit_alternative",
     "submit_turn",
+    "turn_ancestry_ids",
 ]
 
 ACTIVE_TURN_STATUSES = frozenset({"queued", "running", "waiting_for_user", "cancelling"})
@@ -123,6 +134,8 @@ class TurnSnapshot:
     updated_at: datetime
     started_at: datetime | None
     completed_at: datetime | None
+    parent_turn_id: str | None = None
+    branch_kind: str = "submit"
 
     @classmethod
     def from_record(cls, record: SessionTurnRecord) -> TurnSnapshot:
@@ -150,6 +163,8 @@ class TurnSnapshot:
             updated_at=record.updated_at,
             started_at=record.started_at,
             completed_at=record.completed_at,
+            parent_turn_id=record.parent_turn_id,
+            branch_kind=record.branch_kind,
         )
 
 
@@ -162,6 +177,28 @@ class TurnSubmission:
     @property
     def enqueue_required(self) -> bool:
         return self.turn.task_id is None and self.turn.status in ACTIVE_TURN_STATUSES
+
+
+@dataclass(frozen=True, slots=True)
+class TurnAlternative:
+    turn: TurnSnapshot
+    user_message: SessionMessageRecord
+    assistant_message: SessionMessageRecord | None
+    selected: bool
+
+
+@dataclass(frozen=True, slots=True)
+class AlternativeSet:
+    source: TurnSnapshot
+    active_turn_id: str | None
+    selected_turn_id: str | None
+    items: tuple[TurnAlternative, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class BranchSelection:
+    turn: TurnSnapshot
+    changed: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,6 +224,27 @@ def _json_object(value: dict[str, Any], label: str) -> dict[str, Any]:
 def _request_hash(content: str, attachment_ids: list[str]) -> str:
     canonical = json.dumps(
         {"content": content, "attachment_ids": attachment_ids},
+        ensure_ascii=False,
+        allow_nan=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _alternative_request_hash(
+    branch_kind: str,
+    source_turn_id: str,
+    content: str,
+    attachment_ids: list[str],
+) -> str:
+    canonical = json.dumps(
+        {
+            "operation": f"turn.{branch_kind}",
+            "source_turn_id": source_turn_id,
+            "content": content,
+            "attachment_ids": attachment_ids,
+        },
         ensure_ascii=False,
         allow_nan=False,
         sort_keys=True,
@@ -273,7 +331,7 @@ async def submit_turn(
         raise ValueError("Turn identity and idempotency fields are required and bounded.")
     attachments = attachment_ids or []
     request_hash = _request_hash(content, attachments)
-    await _lock_session(db, session_id, user_id, team_id)
+    session_record = await _lock_session(db, session_id, user_id, team_id)
     existing = (
         await db.exec(
             select(SessionTurnRecord).where(
@@ -353,6 +411,8 @@ async def submit_turn(
             "icuhub_grant_id": icuhub_grant_id,
         },
         user_message_id=user_message.id,
+        parent_turn_id=session_record.active_turn_id,
+        branch_kind="submit",
         idempotency_key=idempotency_key,
         request_hash=request_hash,
         status="queued",
@@ -391,6 +451,8 @@ async def submit_turn(
             ]
             db.add(user_message)
         session = await _lock_session(db, session_id, user_id, team_id)
+        session.active_turn_id = turn.id
+        db.add(session)
         await append_session_record_event(
             db,
             session,
@@ -400,6 +462,8 @@ async def submit_turn(
                 "user_message_id": user_message.id,
                 "request_hash": request_hash,
                 "attachment_ids": [item.id for item in bound],
+                "parent_turn_id": turn.parent_turn_id,
+                "branch_kind": turn.branch_kind,
             },
         )
         await db.commit()
@@ -422,6 +486,414 @@ async def submit_turn(
             raise ActiveTurnConflictError("The session already has an active turn.") from exc
         raise
     return TurnSubmission(TurnSnapshot.from_record(turn), True, _task_kwargs(turn))
+
+
+def _attachment_ids_from_parts(parts: list[dict[str, Any]]) -> list[str]:
+    result: list[str] = []
+    for part in parts:
+        if part.get("type") != "attachment":
+            continue
+        attachment_id = part.get("attachment_id")
+        if not isinstance(attachment_id, str) or not attachment_id:
+            raise InvalidTurnStateError("The source message has a malformed attachment reference.")
+        if attachment_id not in result:
+            result.append(attachment_id)
+    return result
+
+
+async def submit_alternative(
+    db: AsyncSession,
+    *,
+    session_id: str,
+    source_turn_id: str,
+    user_id: str,
+    team_id: str | None,
+    role: str,
+    auth_type: str,
+    branch_kind: str,
+    idempotency_key: str,
+    content: str | None = None,
+    attachment_ids: list[str] | None = None,
+    home_team_id: str | None = None,
+    icuhub_grant_id: str | None = None,
+) -> TurnSubmission:
+    """Create an immutable edit/regeneration sibling and select its branch.
+
+    A repeated logical request returns or requeues the same alternative. Only a
+    fresh idempotency key creates another preserved response attempt.
+    """
+    if branch_kind not in {"edit", "regenerate"}:
+        raise ValueError("Alternative kind must be edit or regenerate.")
+    if not idempotency_key or len(idempotency_key) > 255 or not role or not auth_type:
+        raise ValueError("Turn identity and idempotency fields are required and bounded.")
+    session_record = await _lock_session(db, session_id, user_id, team_id)
+    source = await _lock_turn(db, source_turn_id, user_id, team_id)
+    if source.session_id != session_id:
+        raise TurnNotFoundError("Turn was not found in the caller's session scope.")
+    if source.status in ACTIVE_TURN_STATUSES:
+        raise ActiveTurnConflictError("An active turn cannot be edited or regenerated.")
+    source_message = await db.get(SessionMessageRecord, source.user_message_id)
+    if (
+        source_message is None
+        or source_message.session_id != session_id
+        or source_message.turn_id != source.id
+        or source_message.role != "user"
+    ):
+        raise TurnNotFoundError("The source turn's user message was not found.")
+    inherited_ids = _attachment_ids_from_parts(source_message.parts_json)
+    if branch_kind == "regenerate":
+        content = source_message.content
+        attachment_ids = inherited_ids
+    elif content is None:
+        raise ValueError("An edited alternative needs new prompt content.")
+    if attachment_ids is None:
+        attachment_ids = inherited_ids
+    if not content or len(content) > _MAX_CONTENT_CHARS:
+        raise ValueError("Session message content must contain 1..100000 characters.")
+    if len(attachment_ids) > 16 or len(set(attachment_ids)) != len(attachment_ids):
+        raise AttachmentStateError("A message can bind at most 16 distinct attachments.")
+    request_hash = _alternative_request_hash(
+        branch_kind, source_turn_id, content, attachment_ids
+    )
+    existing = (
+        await db.exec(
+            select(SessionTurnRecord).where(
+                SessionTurnRecord.session_id == session_id,
+                SessionTurnRecord.user_id == user_id,
+                SessionTurnRecord.idempotency_key == idempotency_key,
+            )
+        )
+    ).one_or_none()
+    if existing is not None:
+        if existing.request_hash != request_hash:
+            raise IdempotencyConflictError("Idempotency key was already used for a different alternative request.")
+        if existing.status not in {"failed", "cancelled"}:
+            return TurnSubmission(TurnSnapshot.from_record(existing), False, _task_kwargs(existing))
+        other_active = (
+            await db.exec(
+                select(SessionTurnRecord).where(
+                    SessionTurnRecord.session_id == session_id,
+                    SessionTurnRecord.id != existing.id,
+                    col(SessionTurnRecord.status).in_(ACTIVE_TURN_STATUSES),
+                ).with_for_update()
+            )
+        ).one_or_none()
+        if other_active is not None:
+            raise ActiveTurnConflictError("Another turn is active; the failed alternative cannot be retried yet.")
+        now = utc_now()
+        existing.status = "queued"
+        existing.attempt += 1
+        existing.task_id = None
+        existing.error = None
+        existing.provider_checkpoint = None
+        existing.tool_steps_used = 0
+        existing.assistant_message_id = None
+        existing.completed_at = None
+        existing.updated_at = now
+        db.add(existing)
+        session_record.active_turn_id = existing.id
+        db.add(session_record)
+        await append_session_record_event(
+            db,
+            session_record,
+            event_type="turn.requeued",
+            payload={
+                "turn_id": existing.id,
+                "attempt": existing.attempt,
+                "request_hash": request_hash,
+                "parent_turn_id": existing.parent_turn_id,
+                "branch_kind": existing.branch_kind,
+                "source_turn_id": source_turn_id,
+            },
+        )
+        await db.commit()
+        return TurnSubmission(TurnSnapshot.from_record(existing), False, _task_kwargs(existing))
+
+    active = (
+        await db.exec(
+            select(SessionTurnRecord)
+            .where(
+                SessionTurnRecord.session_id == session_id,
+                col(SessionTurnRecord.status).in_(ACTIVE_TURN_STATUSES),
+            )
+            .with_for_update()
+        )
+    ).one_or_none()
+    if active is not None:
+        raise ActiveTurnConflictError("The session already has an active turn.")
+
+    # Inherited references remain bound to their original message. New staged
+    # documents are bound to this alternative, so editing never detaches or
+    # mutates the source attempt's evidence.
+    inherited_set = set(inherited_ids)
+    new_attachment_ids = [item for item in attachment_ids if item not in inherited_set]
+    stored_attachments = list((
+        await db.exec(
+            select(SessionAttachmentRecord)
+            .where(
+                col(SessionAttachmentRecord.id).in_(attachment_ids),
+                SessionAttachmentRecord.user_id == user_id,
+            )
+            .where(_team_condition(SessionAttachmentRecord, team_id))
+            .with_for_update()
+        )
+    ).all()) if attachment_ids else []
+    if len(stored_attachments) != len(attachment_ids):
+        raise AttachmentNotFoundError("Attachment was not found in the caller's scope.")
+    attachment_by_id = {record.id: record for record in stored_attachments}
+    for attachment_id in attachment_ids:
+        record = attachment_by_id[attachment_id]
+        if record.status != "ready":
+            raise AttachmentStateError("Only successfully parsed attachments can be used.")
+        if attachment_id in inherited_set:
+            if record.session_id != session_id or record.message_id is None:
+                raise AttachmentStateError("An inherited attachment is not bound to this session.")
+        elif record.session_id not in {None, session_id}:
+            raise AttachmentStateError("The attachment belongs to another session.")
+
+    now = utc_now()
+    user_message = SessionMessageRecord(
+        session_id=session_id,
+        role="user",
+        content=content,
+        parts_json=[{"type": "text", "text": content}],
+        created_at=now,
+    )
+    turn = SessionTurnRecord(
+        session_id=session_id,
+        user_id=user_id,
+        team_id=team_id,
+        role=role,
+        auth_type=auth_type,
+        auth_snapshot={
+            "role": role,
+            "auth_type": auth_type,
+            "team_id": team_id,
+            "home_team_id": home_team_id,
+            "icuhub_grant_id": icuhub_grant_id,
+        },
+        user_message_id=user_message.id,
+        parent_turn_id=source.parent_turn_id,
+        branch_kind=branch_kind,
+        idempotency_key=idempotency_key,
+        request_hash=request_hash,
+        status="queued",
+        attempt=1,
+        created_at=now,
+        updated_at=now,
+    )
+    user_message.turn_id = turn.id
+    try:
+        db.add(turn)
+        await db.flush()
+        db.add(user_message)
+        await db.flush()
+        bound = await bind_attachments(
+            db,
+            attachment_ids=new_attachment_ids,
+            user_id=user_id,
+            team_id=team_id,
+            session_id=session_id,
+            turn_id=turn.id,
+            message_id=user_message.id,
+        )
+        attachment_by_id.update({record.id: record for record in bound})
+        user_message.parts_json = [
+            *user_message.parts_json,
+            *(
+                {
+                    "type": "attachment",
+                    "attachment_id": attachment_id,
+                    "filename": attachment_by_id[attachment_id].filename,
+                    "media_type": attachment_by_id[attachment_id].media_type,
+                    "sha256": attachment_by_id[attachment_id].sha256,
+                }
+                for attachment_id in attachment_ids
+            ),
+        ]
+        db.add(user_message)
+        session_record.active_turn_id = turn.id
+        db.add(session_record)
+        await append_session_record_event(
+            db,
+            session_record,
+            event_type="turn.queued",
+            payload={
+                "turn_id": turn.id,
+                "user_message_id": user_message.id,
+                "request_hash": request_hash,
+                "attachment_ids": attachment_ids,
+                "parent_turn_id": turn.parent_turn_id,
+                "branch_kind": branch_kind,
+                "source_turn_id": source_turn_id,
+            },
+        )
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        winner = (
+            await db.exec(
+                select(SessionTurnRecord).where(
+                    SessionTurnRecord.session_id == session_id,
+                    SessionTurnRecord.user_id == user_id,
+                    SessionTurnRecord.idempotency_key == idempotency_key,
+                )
+            )
+        ).one_or_none()
+        if winner is not None:
+            if winner.request_hash != request_hash:
+                raise IdempotencyConflictError("Idempotency key request hash mismatch.") from exc
+            return TurnSubmission(TurnSnapshot.from_record(winner), False, _task_kwargs(winner))
+        if "uq_str_active_session" in str(exc.orig).lower():
+            raise ActiveTurnConflictError("The session already has an active turn.") from exc
+        raise
+    return TurnSubmission(TurnSnapshot.from_record(turn), True, _task_kwargs(turn))
+
+
+async def turn_ancestry_ids(
+    db: AsyncSession,
+    *,
+    session_id: str,
+    turn_id: str,
+    user_id: str,
+    team_id: str | None,
+) -> list[str]:
+    """Return root-to-leaf turn ids after exact session/principal validation."""
+    await _lock_session(db, session_id, user_id, team_id)
+    rows = (
+        await db.exec(
+            select(SessionTurnRecord.id, SessionTurnRecord.parent_turn_id).where(
+                SessionTurnRecord.session_id == session_id,
+                SessionTurnRecord.user_id == user_id,
+            ).where(_team_condition(SessionTurnRecord, team_id))
+        )
+    ).all()
+    parents = {row[0]: row[1] for row in rows}
+    if turn_id not in parents:
+        raise TurnNotFoundError("Turn was not found in the caller's session scope.")
+    path: list[str] = []
+    seen: set[str] = set()
+    current: str | None = turn_id
+    while current is not None:
+        if current in seen or current not in parents:
+            raise InvalidTurnStateError("The selected turn lineage is invalid.")
+        seen.add(current)
+        path.append(current)
+        current = parents[current]
+    path.reverse()
+    return path
+
+
+async def list_alternatives(
+    db: AsyncSession,
+    *,
+    session_id: str,
+    source_turn_id: str,
+    user_id: str,
+    team_id: str | None,
+) -> AlternativeSet:
+    session_record = await _lock_session(db, session_id, user_id, team_id)
+    source = await _lock_turn(db, source_turn_id, user_id, team_id)
+    if source.session_id != session_id:
+        raise TurnNotFoundError("Turn was not found in the caller's session scope.")
+    parent_condition = (
+        col(SessionTurnRecord.parent_turn_id).is_(None)
+        if source.parent_turn_id is None
+        else SessionTurnRecord.parent_turn_id == source.parent_turn_id
+    )
+    siblings = list((
+        await db.exec(
+            select(SessionTurnRecord)
+            .where(
+                SessionTurnRecord.session_id == session_id,
+                SessionTurnRecord.user_id == user_id,
+            )
+            .where(_team_condition(SessionTurnRecord, team_id))
+            .where(parent_condition)
+            .order_by(col(SessionTurnRecord.created_at), col(SessionTurnRecord.id))
+        )
+    ).all())
+    active_path = set(await turn_ancestry_ids(
+        db,
+        session_id=session_id,
+        turn_id=session_record.active_turn_id or source_turn_id,
+        user_id=user_id,
+        team_id=team_id,
+    ))
+    message_ids = [turn.user_message_id for turn in siblings]
+    message_ids.extend(
+        turn.assistant_message_id for turn in siblings if turn.assistant_message_id is not None
+    )
+    messages = {}
+    if message_ids:
+        messages = {
+            message.id: message
+            for message in (await db.exec(
+                select(SessionMessageRecord).where(col(SessionMessageRecord.id).in_(message_ids))
+            )).all()
+        }
+    items: list[TurnAlternative] = []
+    selected_turn_id: str | None = None
+    for turn in siblings:
+        user_message = messages.get(turn.user_message_id)
+        if user_message is None:
+            raise InvalidTurnStateError("An alternative is missing its durable user message.")
+        selected = turn.id in active_path
+        if selected:
+            selected_turn_id = turn.id
+        items.append(TurnAlternative(
+            TurnSnapshot.from_record(turn),
+            user_message,
+            messages.get(turn.assistant_message_id) if turn.assistant_message_id else None,
+            selected,
+        ))
+    return AlternativeSet(
+        TurnSnapshot.from_record(source),
+        session_record.active_turn_id,
+        selected_turn_id,
+        tuple(items),
+    )
+
+
+async def select_branch(
+    db: AsyncSession,
+    *,
+    session_id: str,
+    turn_id: str,
+    user_id: str,
+    team_id: str | None,
+) -> BranchSelection:
+    session_record = await _lock_session(db, session_id, user_id, team_id)
+    turn = await _lock_turn(db, turn_id, user_id, team_id)
+    if turn.session_id != session_id:
+        raise TurnNotFoundError("Turn was not found in the caller's session scope.")
+    active = (
+        await db.exec(
+            select(SessionTurnRecord).where(
+                SessionTurnRecord.session_id == session_id,
+                col(SessionTurnRecord.status).in_(ACTIVE_TURN_STATUSES),
+            ).with_for_update()
+        )
+    ).one_or_none()
+    if active is not None:
+        raise ActiveTurnConflictError("The selected branch cannot change while a turn is active.")
+    if session_record.active_turn_id == turn.id:
+        return BranchSelection(TurnSnapshot.from_record(turn), False)
+    previous_turn_id = session_record.active_turn_id
+    session_record.active_turn_id = turn.id
+    db.add(session_record)
+    await append_session_record_event(
+        db,
+        session_record,
+        event_type="branch.selected",
+        payload={
+            "turn_id": turn.id,
+            "previous_turn_id": previous_turn_id,
+            "parent_turn_id": turn.parent_turn_id,
+        },
+    )
+    await db.commit()
+    return BranchSelection(TurnSnapshot.from_record(turn), True)
 
 
 async def get_turn(
@@ -459,7 +931,20 @@ async def latest_turn(
     user_id: str,
     team_id: str | None,
 ) -> TurnSnapshot | None:
-    await _lock_session(db, session_id, user_id, team_id)
+    session_record = await _lock_session(db, session_id, user_id, team_id)
+    if session_record.active_turn_id is not None:
+        selected = (
+            await db.exec(
+                select(SessionTurnRecord).where(
+                    SessionTurnRecord.id == session_record.active_turn_id,
+                    SessionTurnRecord.session_id == session_id,
+                    SessionTurnRecord.user_id == user_id,
+                ).where(_team_condition(SessionTurnRecord, team_id))
+            )
+        ).one_or_none()
+        if selected is None:
+            raise InvalidTurnStateError("The selected turn is outside the session scope.")
+        return TurnSnapshot.from_record(selected)
     record = (
         await db.exec(
             select(SessionTurnRecord)

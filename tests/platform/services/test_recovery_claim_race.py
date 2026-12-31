@@ -188,9 +188,12 @@ async def test_stall_recovery_and_stuck_healer_double_submit_blocked(
         branch_status_active: str | None = None,
         new_kind: str | None = None,
         new_strategy: str | None = None,
+        allowed_prior_statuses: tuple[str, ...] | None = None,
+        before_commit: Any = None,
     ) -> dict[str, Any]:
         del inv_model, fn_path_pattern, prepare_submit
         del branch_model, branch_status_active, new_kind, new_strategy
+        del allowed_prior_statuses, before_commit
         stuck_calls.append(investigation_id)
         return {
             "submitted": 1,
@@ -205,6 +208,36 @@ async def test_stall_recovery_and_stuck_healer_double_submit_blocked(
     # thin back-compat wrappers that delegate to the unified sweep, so
     # the monkeypatch target has moved with the callsite.
     monkeypatch.setattr(_rec_mod, "reenqueue_investigation", _capture_reenqueue)
+
+    # Force both eligibility SELECTs to finish before either recovery claim.
+    # Otherwise the STUCK winner may bump updated_at before STALL's SELECT,
+    # making this a sequential recovery instead of exercising the CAS race.
+    candidate_fetch = asyncio.Barrier(2)
+    fetch_stall = _rec_mod.PlatformRecoveryService.fetch_stall_candidates
+    fetch_stuck = _rec_mod.PlatformRecoveryService.fetch_stuck_candidates
+
+    async def _racing_stall_candidates(**kwargs: Any) -> list[dict[str, Any]]:
+        rows = await fetch_stall(**kwargs)
+        await candidate_fetch.wait()
+        return rows
+
+    async def _racing_stuck_candidates(
+        **kwargs: Any,
+    ) -> list[tuple[str, datetime]]:
+        rows = await fetch_stuck(**kwargs)
+        await candidate_fetch.wait()
+        return rows
+
+    monkeypatch.setattr(
+        _rec_mod.PlatformRecoveryService,
+        "fetch_stall_candidates",
+        _racing_stall_candidates,
+    )
+    monkeypatch.setattr(
+        _rec_mod.PlatformRecoveryService,
+        "fetch_stuck_candidates",
+        _racing_stuck_candidates,
+    )
 
     async def _noop_prepare_submit(_inv_id: str, _branch_id: str | None) -> PreparedSubmit:
         async def _send() -> None:

@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi import HTTPException
 
+from aila.api.auth import AuthContext
 from aila.api.routers import scans as scans_router
 from aila.api.routers import tasks as tasks_router
 
@@ -88,12 +89,15 @@ def _patched(kind: str, redis: _FakeRedisStream, session: MagicMock) -> Iterator
 
 
 async def _call(kind: str, request: _Request, last_id: str | None):
+    auth = AuthContext(
+        user_id="operator", role="operator", auth_type="user", team_id="team-a",
+    )
     if kind == "scan":
         return await scans_router.stream_scan_events(
-            run_id=_RUN_ID, request=request, last_id=last_id, auth=MagicMock(),
+            run_id=_RUN_ID, request=request, last_id=last_id, auth=auth,
         )
     return await tasks_router.stream_task_events(
-        task_id=_RUN_ID, request=request, last_id=last_id, auth=MagicMock(),
+        task_id=_RUN_ID, request=request, last_id=last_id, auth=auth,
     )
 
 

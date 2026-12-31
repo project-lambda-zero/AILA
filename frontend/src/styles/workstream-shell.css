@@ -294,6 +294,10 @@ body:has(.shell-root),
   border-radius: 0;
 }
 
+.shell-root .shell-scope__icon {
+  display: none;
+}
+
 .shell-root .shell-menu-button:hover,
 .shell-root .shell-search:hover,
 .shell-root .shell-topbar .workstream-tabs__new:hover {
@@ -303,7 +307,9 @@ body:has(.shell-root),
 
 .shell-root .shell-menu-button:focus-visible,
 .shell-root .shell-search:focus-visible,
+.shell-root .shell-topbar .workstream-tabs__new:focus,
 .shell-root .shell-topbar .workstream-tabs__new:focus-visible,
+.workstream-tab__select:focus,
 .workstream-tab__select:focus-visible,
 .workstream-tab__close:focus-visible {
   outline: 2px solid var(--primary);
@@ -461,12 +467,40 @@ body:has(.shell-root),
 }
 
 @media (max-width: 900px) {
-  .shell-root .shell-search {
-    right: 16px;
+  .shell-root .shell-global-bar {
+    position: static;
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: flex-end;
+    width: 88px;
+    min-width: 88px;
+    height: 54px;
   }
 
-  .shell-root .shell-topbar .workstream-tabs {
-    margin-right: 64px;
+  .shell-root .shell-global-bar .shell-scope,
+  .shell-root .shell-global-bar .shell-search {
+    position: static;
+    display: flex;
+    flex: 0 0 44px;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+    margin: 0;
+    padding: 0;
+  }
+
+  .shell-root .shell-scope__label,
+  .shell-root .shell-scope__role,
+  .shell-root .shell-search__label {
+    display: none;
+  }
+
+  .shell-root .shell-scope__icon {
+    display: block;
   }
 }
 

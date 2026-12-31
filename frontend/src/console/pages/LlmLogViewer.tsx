@@ -6,13 +6,15 @@
  * which resolves in three steps:
  *   1. Paired audit seal for the (run_id, model_id) pair -> `audit_seal`,
  *      returns the full prompt + response bodies.
- *   2. Row previews when the seal path is unavailable -> `preview`, both
- *      strings capped by the backend's _make_preview ceiling.
- *   3. No stored body of either shape -> `missing`.
+ *   2. Encrypted seal bodies that this viewer cannot decrypt -> `encrypted`;
+ *      only row previews, if any, are returned.
+ *   3. Row previews when neither readable nor encrypted seal content exists
+ *      -> `preview`, both strings capped by the backend's _make_preview ceiling.
+ *   4. No stored body of either shape -> `missing`.
  *
- * When source != "audit_seal" the backend also returns `config_flag`, the
- * ConfigRegistry key an operator flips to make future rows carry the full
- * body. The banner names that flag verbatim so the fix is a copy-paste.
+ * When source != "audit_seal" the viewer explains that only future calls are
+ * affected by retention changes and links to the data-protection guidance;
+ * enabling retention cannot recover a historical body.
  */
 import type { JSX, ReactNode } from "react";
 
@@ -20,6 +22,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -34,7 +37,7 @@ import { LlmChatTranscript } from "./LlmLogEntry";
 export interface LlmLogContent {
   prompt_content: string | null;
   response_content: string | null;
-  source: "audit_seal" | "preview" | "missing";
+  source: "audit_seal" | "encrypted" | "preview" | "missing";
   task_type: string;
   config_flag: string | null;
 }
@@ -76,25 +79,31 @@ function ViewerEmpty({ children }: { children: string }): JSX.Element {
   );
 }
 
-/** Banner shown when the returned bodies come from row previews or from
- * neither source. Names the exact ConfigRegistry flag operators flip to
- * make the seal store full bodies for this task_type next time. */
-function SourceBanner({ source, taskType, configFlag }: { source: LlmLogContent["source"]; taskType: string; configFlag: string | null }): JSX.Element | null {
+/** Neutral retention notice for preview/missing bodies. Configuration cannot
+ * recover historical content; expanding future retention requires reviewing
+ * its sensitive-data lifecycle first. */
+function SourceBanner({ source }: { source: LlmLogContent["source"] }): JSX.Element | null {
   if (source === "audit_seal") return null;
-  const flag = configFlag ?? `llm_seal_store_content_${taskType || "<task_type>"}`;
-  const message =
-    source === "missing"
-      ? `no stored body or preview exists for this call; enable \`${flag}=true\` in config so future calls of task_type "${taskType || "?"}" persist the full transcript`
-      : `stored full bodies are disabled for task_type "${taskType || "?"}"; enable \`${flag}=true\` in config to see the full transcript. showing the row preview instead.`;
   return (
-    <Alert
-      role="status"
-      className={source === "missing"
-        ? "border-border bg-muted/30 font-mono text-[13px] text-muted-foreground"
-        : "border-[var(--status-warn)] bg-card font-mono text-[13px] text-[var(--status-warn)]"}
-    >
-      <AlertDescription className={source === "missing" ? "font-mono text-[13px] text-muted-foreground" : "font-mono text-[13px] text-[var(--status-warn)]"}>
-        {message}
+    <Alert role="status" className="border-border bg-muted/30 text-[13px] text-muted-foreground">
+      <AlertDescription className="flex flex-col gap-2 font-mono text-[13px] text-muted-foreground">
+        <span>
+          {source === "missing"
+            ? "Full content is unavailable for this call; no body or preview was retained."
+            : source === "encrypted"
+              ? "Full prompt/response content is retained only in encrypted form and is unavailable to this viewer; AILA cannot decrypt it here. Any displayed text is only the truncated row preview."
+              : "Only the truncated row preview is available for this call; full content was not retained."}
+          {" "}Retention configuration affects future calls only and cannot reveal this call's body.
+        </span>
+        <span>
+          Full transcripts can contain sensitive prompts and responses. Before changing retention, review reader access, retention duration, backups and deletion, and the limits of encrypted or undecryptable content.
+        </span>
+        <a
+          href="?module=platform&page=platform:docs"
+          className="w-fit text-primary underline underline-offset-2"
+        >
+          Open platform documentation and review Data Protection before changing retention
+        </a>
       </AlertDescription>
     </Alert>
   );
@@ -137,8 +146,9 @@ export function LlmLogViewer({ row }: { row: Record<string, unknown> }): JSX.Ele
   } else if (q.isError) {
     paneBody = (
       <Alert variant="destructive" className="font-mono text-[13px]">
-        <AlertDescription className="break-words font-mono text-[13px] text-destructive">
-          could not load /admin/llm-log/{id}/content{q.error instanceof Error ? ` — ${q.error.message}` : ""}
+        <AlertDescription className="flex flex-col items-start gap-2 break-words font-mono text-[13px] text-destructive">
+          <span>Could not load stored content for this call. Retry, or inspect protected server logs if the failure persists.</span>
+          <Button type="button" variant="outline" size="sm" onClick={() => void q.refetch()}>Retry content request</Button>
         </AlertDescription>
       </Alert>
     );
@@ -149,7 +159,7 @@ export function LlmLogViewer({ row }: { row: Record<string, unknown> }): JSX.Ele
     } else {
       paneBody = (
         <div className="flex min-h-0 flex-col gap-2.5">
-          <SourceBanner source={data.source} taskType={data.task_type} configFlag={data.config_flag} />
+          <SourceBanner source={data.source} />
           <div className="flex min-h-0 flex-wrap items-stretch gap-2.5">
             <Card className="min-w-[280px] flex-[1_1_320px] gap-0 rounded-lg py-0">
               <h3 className="m-0 border-b border-border bg-muted/40 px-3 py-2 font-mono text-xs font-normal uppercase tracking-widest text-muted-foreground">prompt</h3>

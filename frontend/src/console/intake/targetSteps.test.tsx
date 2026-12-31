@@ -42,13 +42,16 @@ function renderPicker(matches: TargetRow[], overrides: Partial<TargetStepsProps>
       setInvKind={vi.fn()}
       auto={false}
       setAuto={vi.fn()}
-      budget={5}
+      budget="5"
       setBudget={vi.fn()}
+      budgetError={null}
       question=""
       setQuestion={vi.fn()}
       targetId={null}
       targetName=""
       targetLine=""
+      targetSearch=""
+      setTargetSearch={vi.fn()}
       workspaceFilter=""
       setWorkspaceFilter={vi.fn()}
       workspaceRows={[]}
@@ -125,5 +128,43 @@ describe("intake target step interactions", () => {
     expect(screen.getByRole("radio", { name: "full_analysis" }).getAttribute("aria-checked")).toBe("true");
     fireEvent.click(screen.getByRole("radio", { name: "triage" }));
     expect(setInvKind).toHaveBeenCalledWith("triage");
+  });
+
+  it("searches by name or ID and pages without discarding the selected row", () => {
+    const setTargetSearch = vi.fn();
+    const onLoadMore = vi.fn();
+    const selected = row({ id: "target-201", display_name: "outside-current-search" });
+    renderPicker([selected], {
+      targetId: selected.id,
+      targetSearch: "other",
+      setTargetSearch,
+      targetsState: { isLoading: false, isError: false, matches: [selected], hasNextPage: true, onLoadMore },
+    });
+    expect(screen.getByRole("button", { name: /outside-current-search/ }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search registered targets" }), { target: { value: "target-201" } });
+    expect(setTargetSearch).toHaveBeenCalledWith("target-201");
+    fireEvent.click(screen.getByRole("button", { name: "Load more targets" }));
+    expect(onLoadMore).toHaveBeenCalledOnce();
+  });
+
+  it("keeps blank and negative budgets visible, associated, and unchanged", () => {
+    const setBudget = vi.fn();
+    renderPicker([], { step: 2, budget: "-1", budgetError: "Enter a finite, non-negative amount in USD.", setBudget });
+    const input = screen.getByRole("spinbutton", { name: "budget usd" }) as HTMLInputElement;
+    expect(input.min).toBe("0");
+    expect(input.step).toBe("0.01");
+    expect(input.value).toBe("-1");
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(input.getAttribute("aria-describedby")).toContain("budget-usd-help");
+    expect(input.getAttribute("aria-describedby")).toContain("budget-usd-error");
+    fireEvent.change(input, { target: { value: "" } });
+    expect(setBudget).toHaveBeenCalledWith("");
+  });
+
+  it("moves focus to the named terminal stage and exposes one concise live status", () => {
+    renderPicker([], { step: 3, targetName: "selected-target", stage: 1 });
+    const heading = screen.getByRole("heading", { name: "Creating investigation · selected-target" });
+    expect(document.activeElement).toBe(heading);
+    expect(screen.getByRole("status").textContent).toContain("Current stage:");
   });
 });

@@ -41,6 +41,12 @@ export function RecordsView({
   hypSel: Hypothesis | null;
   setHypSel: (h: Hypothesis) => void;
 }): JSX.Element {
+  // Parents retain the selected id's original row for callback compatibility.
+  // Always render the newest query object so polling cannot split list/detail state.
+  const currentLedger = ledgerSel
+    ? narrativeLedger.find((row) => row.id === ledgerSel.id) ?? auditLedger.find((row) => row.id === ledgerSel.id) ?? null
+    : null;
+  const currentHyp = hypSel ? hypList.find((hyp) => hyp.id === hypSel.id) ?? null : null;
   return (
     <div className={grid2}>
       <Panel {...pv("ledger")} title="ledger" tag="L" signature="append-only" right={
@@ -75,7 +81,7 @@ export function RecordsView({
               <button
                 key={e.id}
                 type="button"
-                aria-pressed={ledgerSel?.id === e.id}
+                aria-pressed={currentLedger?.id === e.id}
                 onClick={() => setLedgerSel(e)}
                 className="xray-record-button"
                 style={css(`display:flex;align-items:center;gap:var(--space-2);${isAudit ? "opacity:0.55;" : ""}`)}
@@ -91,17 +97,17 @@ export function RecordsView({
         )}
       </Panel>
       <Panel {...pv("ldetail")} title="ledger entry" tag="E" signature="in plain terms">
-        {ledgerSel ? (
+        {currentLedger ? (
           <div style={kv}>
-            <span style={kLabel}>kind</span><span style={kVal}>{ledgerSel.kind}</span>
-            {ledgerSel.created_at ? (<><span style={kLabel}>when</span><span style={kVal}>{clockTime(ledgerSel.created_at) || ledgerSel.created_at}</span></>) : null}
-            {ledgerSel.intent ? (<><span style={kLabel}>intent</span><span style={kVal}>{ledgerSel.intent.replace(/_/g, " ")}</span></>) : null}
-            <span style={kLabel}>by</span><span style={css(`color:${personaTone((branchMap.get(ledgerSel.author_branch_id ?? "")?.persona_voice ?? "").toUpperCase())};font-weight:700;letter-spacing:0.06em;`)}>{(branchMap.get(ledgerSel.author_branch_id ?? "")?.persona_voice ?? "unknown").toUpperCase()}</span>
-            {ledgerSel.owner_branch_id ? (<><span style={kLabel}>owner</span><span style={kVal}>{(branchMap.get(ledgerSel.owner_branch_id)?.persona_voice ?? ledgerSel.owner_branch_id).toUpperCase()}</span></>) : null}
-            {ledgerSel.objective_key ? (<><span style={kLabel}>objective</span><span style={kVal}>{ledgerSel.objective_key}</span></>) : null}
-            {ledgerSel.target_capability ? (<><span style={kLabel}>capability</span><span style={kVal}>{ledgerSel.target_capability}</span></>) : null}
-            {ledgerSel.status ? (<><span style={kLabel}>status</span><span style={kVal}>{ledgerSel.status}</span></>) : null}
-            <span style={kLabel}>text</span><span style={kVal}>{ledgerText(ledgerSel.text)}</span>
+            <span style={kLabel}>kind</span><span style={kVal}>{currentLedger.kind}</span>
+            {currentLedger.created_at ? (<><span style={kLabel}>when</span><span style={kVal}>{clockTime(currentLedger.created_at) || currentLedger.created_at}</span></>) : null}
+            {currentLedger.intent ? (<><span style={kLabel}>intent</span><span style={kVal}>{currentLedger.intent.replace(/_/g, " ")}</span></>) : null}
+            <span style={kLabel}>by</span><span style={css(`color:${personaTone((branchMap.get(currentLedger.author_branch_id ?? "")?.persona_voice ?? "").toUpperCase())};font-weight:700;letter-spacing:0.06em;`)}>{(branchMap.get(currentLedger.author_branch_id ?? "")?.persona_voice ?? "unknown").toUpperCase()}</span>
+            {currentLedger.owner_branch_id ? (<><span style={kLabel}>owner</span><span style={kVal}>{(branchMap.get(currentLedger.owner_branch_id)?.persona_voice ?? currentLedger.owner_branch_id).toUpperCase()}</span></>) : null}
+            {currentLedger.objective_key ? (<><span style={kLabel}>objective</span><span style={kVal}>{currentLedger.objective_key}</span></>) : null}
+            {currentLedger.target_capability ? (<><span style={kLabel}>capability</span><span style={kVal}>{currentLedger.target_capability}</span></>) : null}
+            {currentLedger.status ? (<><span style={kLabel}>status</span><span style={kVal}>{currentLedger.status}</span></>) : null}
+            <span style={kLabel}>text</span><span style={kVal}>{ledgerText(currentLedger.text)}</span>
           </div>
         ) : (
           <Empty className="items-start justify-start gap-3 border-0 p-3 text-left">
@@ -115,8 +121,8 @@ export function RecordsView({
           </Empty>
         )}
       </Panel>
-      <HypothesisListPanel pane={pv("hypotheses")} hypList={hypList} liveHyps={liveHyps} selected={hypSel} onSelect={setHypSel} />
-      <HypothesisDetailPanel pane={pv("hdetail")} hyp={hypSel} branchMap={branchMap} />
+      <HypothesisListPanel pane={pv("hypotheses")} hypList={hypList} liveHyps={liveHyps} selected={currentHyp} onSelect={setHypSel} />
+      <HypothesisDetailPanel pane={pv("hdetail")} hyp={currentHyp} branchMap={branchMap} />
     </div>
   );
 }

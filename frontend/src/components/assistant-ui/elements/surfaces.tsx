@@ -44,7 +44,9 @@ export const collapsePanel =
 
 export const live = "text-blue-500 dark:text-blue-400";
 
-export const mono = "font-mono text-[11px] tracking-tight";
+export const helperText = "text-[0.75rem] leading-5 font-normal tracking-normal";
+
+export const mono = "font-mono text-[0.6875rem] leading-4 tracking-tight";
 
 export function ShimmerLabel({
   active = true,

@@ -19,6 +19,7 @@ from httpx import AsyncClient
 
 from aila.platform.tasks.models import TaskRecord, TaskStatus
 from aila.storage.database import session_scope
+from tests.api.test_tasks import team_scoped_operator_token  # noqa: F401
 
 pytestmark = pytest.mark.anyio
 
@@ -140,14 +141,14 @@ async def test_task_status_visible_via_api(
 
 async def test_post_analyze_returns_503_without_platform(
     async_client: AsyncClient,
-    operator_token: str,
+    team_scoped_operator_token: str,
 ) -> None:
     """POST /analyze with platform=None returns 503.
 
     Proves: route is wired, auth passes (operator role), and the platform
     dependency check correctly surfaces 503 instead of a 500 crash.
     """
-    headers = {"Authorization": f"Bearer {operator_token}"}
+    headers = {"Authorization": f"Bearer {team_scoped_operator_token}"}
     resp = await async_client.post(
         "/analyze",
         json={"query_text": "scan web01 for vulnerabilities", "targets": ["web01"]},

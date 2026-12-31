@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { render, screen } from "@testing-library/react";
 
-import { completeOidcSignIn, restoreSession, useAuth } from "./auth";
+import { completeOidcSignIn, restoreSession, startOidcSignIn, useAuth } from "./auth";
+import { ToastViewport, toast } from "../console/toast";
 import {
   ApiError,
   apiFetch,
@@ -59,7 +62,7 @@ function api(opts: { refreshOk: boolean; refreshGate?: Promise<void>; rejectProt
 
 afterEach(() => {
   clearTeamScope();
-  useAuth.setState({ token: null, user: null, status: "anon", error: null, busy: false });
+  useAuth.setState({ token: null, user: null, status: "anon", error: null, busy: false, reason: null, logoutStatus: null });
   syncTeamScopeIdentity(null);
 });
 
@@ -127,7 +130,7 @@ describe("session persistence", () => {
   beforeEach(() => {
     document.cookie = "aila_csrf=csrf-2; path=/";
     localStorage.clear();
-    useAuth.setState({ token: null, user: null, status: "anon", error: null, busy: false });
+    useAuth.setState({ token: null, user: null, status: "anon", error: null, busy: false, reason: null, logoutStatus: null });
   });
 
   afterEach(() => {
@@ -168,6 +171,7 @@ describe("session persistence", () => {
     useAuth.getState().logout();
 
     await vi.waitFor(() => expect(sent.some((s) => s.path === "/auth/logout")).toBe(true));
+    await vi.waitFor(() => expect(useAuth.getState().logoutStatus).toBe("confirmed"));
     expect(sent.find((s) => s.path === "/auth/logout")).toMatchObject({
       authorization: `Bearer ${OLD}`,
       credentials: "include",
@@ -183,6 +187,72 @@ describe("session persistence", () => {
 
     expect(useAuth.getState()).toMatchObject({ token: null, user: null, status: "anon", busy: false });
     expect(localStorage.length).toBe(0);
+  });
+
+  it("keeps failed server revocation visible, purges sensitive UI state, and blocks silent restore", async () => {
+    useAuth.setState({ token: OLD, user: { id: "u1", role: "operator" }, status: "authed" });
+    localStorage.setItem("aila.workstreams.v2:u1", JSON.stringify({ draft: "synthetic-private-canary" }));
+    toast.error("synthetic-error-canary");
+    render(createElement(ToastViewport));
+    expect(screen.getByText("synthetic-error-canary")).toBeTruthy();
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/logout") return json(503, { detail: "synthetic-server-canary" });
+      return json(200, { data: { access_token: NEW, token_type: "bearer" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    useAuth.getState().logout();
+    await vi.waitFor(() => expect(useAuth.getState().logoutStatus).toBe("unconfirmed"));
+
+    expect(useAuth.getState()).toMatchObject({ token: null, status: "anon", reason: "logout_unconfirmed" });
+    expect(useAuth.getState().error).toContain("server sign-out could not be confirmed");
+    expect(useAuth.getState().error).not.toContain("synthetic-server-canary");
+    expect(localStorage.getItem("aila.auth.logout-unconfirmed")).toBe("1");
+    expect(localStorage.getItem("aila.workstreams.v2:u1")).toBeNull();
+    expect(screen.queryByText("synthetic-error-canary")).toBeNull();
+    const callsBeforeRestore = fetchMock.mock.calls.length;
+    await expect(restoreSession()).resolves.toBeNull();
+    expect(fetchMock.mock.calls).toHaveLength(callsBeforeRestore);
+    expect(useAuth.getState()).toMatchObject({ token: null, status: "anon", reason: "logout_unconfirmed" });
+  });
+
+  it("keeps the old-cookie restoration guard after failed logout and failed password replacement", async () => {
+    useAuth.setState({ token: OLD, user: { id: "u1", role: "operator" }, status: "authed" });
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/logout" || path === "/auth/login") return json(503, { detail: "unavailable" });
+      return json(200, { data: { access_token: NEW, token_type: "bearer" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    useAuth.getState().logout();
+    await vi.waitFor(() => expect(useAuth.getState().logoutStatus).toBe("unconfirmed"));
+    await useAuth.getState().login("ana", "wrong-password");
+
+    expect(localStorage.getItem("aila.auth.logout-unconfirmed")).toBe("1");
+    expect(useAuth.getState()).toMatchObject({ status: "anon", token: null, reason: "logout_unconfirmed", logoutStatus: "unconfirmed" });
+    const callsBeforeReload = fetchMock.mock.calls.length;
+    await expect(restoreSession()).resolves.toBeNull();
+    expect(fetchMock.mock.calls).toHaveLength(callsBeforeReload);
+  });
+
+  it("clears the restoration guard only after successful password replacement", async () => {
+    useAuth.setState({ token: OLD, user: { id: "u1", role: "operator" }, status: "authed" });
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/logout") return json(503, { detail: "unavailable" });
+      if (path === "/auth/login") return json(200, { data: { access_token: NEW, token_type: "bearer" } });
+      return json(200, { data: {} });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    useAuth.getState().logout();
+    await vi.waitFor(() => expect(useAuth.getState().logoutStatus).toBe("unconfirmed"));
+    await useAuth.getState().login("ana", "correct-password");
+
+    expect(useAuth.getState()).toMatchObject({ status: "authed", token: NEW, reason: null, logoutStatus: null });
+    expect(localStorage.getItem("aila.auth.logout-unconfirmed")).toBeNull();
   });
 
   it("restores the session on load through the refresh cookie", async () => {
@@ -201,7 +271,8 @@ describe("OIDC sign-in", () => {
 
   beforeEach(() => {
     window.history.replaceState(null, "", "/auth/callback?code=c&state=s");
-    useAuth.setState({ token: null, user: null, status: "restoring", error: null, busy: true });
+    localStorage.clear();
+    useAuth.setState({ token: null, user: null, status: "restoring", error: null, busy: true, reason: null, logoutStatus: null });
   });
 
   afterEach(() => {
@@ -209,14 +280,42 @@ describe("OIDC sign-in", () => {
     vi.unstubAllGlobals();
   });
 
-  it("clears the address bar, exchanges the code, and signs in with the returned token", async () => {
-    const fetchMock = vi.fn(async (_input: string | URL) => json(200, { data: { access_token: TEAM_JWT, token_type: "bearer" } }));
+  async function failServerLogout(): Promise<void> {
+    useAuth.setState({ token: OLD, user: { id: "u1", role: "operator" }, status: "authed" });
+    useAuth.getState().logout();
+    await vi.waitFor(() => expect(useAuth.getState().logoutStatus).toBe("unconfirmed"));
+  }
+
+  it("keeps the old-cookie restoration guard after failed OIDC initiation", async () => {
+    const fetchMock = vi.fn(async () => json(503, { detail: "unavailable" }));
     vi.stubGlobal("fetch", fetchMock);
+    await failServerLogout();
+
+    await startOidcSignIn("provider-1");
+
+    expect(localStorage.getItem("aila.auth.logout-unconfirmed")).toBe("1");
+    expect(useAuth.getState()).toMatchObject({ status: "anon", token: null, reason: "logout_unconfirmed", logoutStatus: "unconfirmed" });
+    const callsBeforeReload = fetchMock.mock.calls.length;
+    await expect(restoreSession()).resolves.toBeNull();
+    expect(fetchMock.mock.calls).toHaveLength(callsBeforeReload);
+  });
+
+  it("clears the address bar, exchanges the code, and signs in with the returned token", async () => {
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const path = new URL(String(input)).pathname;
+      return path === "/auth/logout"
+        ? json(503, { detail: "unavailable" })
+        : json(200, { data: { access_token: TEAM_JWT, token_type: "bearer" } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await failServerLogout();
 
     await completeOidcSignIn("?code=the-code&state=the-state");
 
     expect(window.location.pathname + window.location.search).toBe("/");
-    const requested = new URL(String(fetchMock.mock.calls[0]?.[0]));
+    const callbackCall = fetchMock.mock.calls.find(([input]) => new URL(String(input)).pathname === "/auth/oidc/callback");
+    expect(callbackCall).toBeDefined();
+    const requested = new URL(String(callbackCall?.[0]));
     expect(requested.pathname).toBe("/auth/oidc/callback");
     expect(requested.searchParams.get("code")).toBe("the-code");
     expect(requested.searchParams.get("state")).toBe("the-state");
@@ -228,16 +327,41 @@ describe("OIDC sign-in", () => {
       busy: false,
       user: { id: "u9", role: "operator", team_id: "team-x" },
     });
+    expect(localStorage.getItem("aila.auth.logout-unconfirmed")).toBeNull();
   });
 
-  it("reports the identity provider's error without calling the backend", async () => {
+  it("maps the identity provider error locally without calling the backend", async () => {
     const fetchMock = vi.fn(async () => json(200, { data: {} }));
     vi.stubGlobal("fetch", fetchMock);
 
-    await completeOidcSignIn("?error=access_denied&error_description=User%20cancelled");
+    await completeOidcSignIn("?error=access_denied&error_description=User%20cancelled%20%E2%80%94%20internal%20details");
 
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(useAuth.getState()).toMatchObject({ status: "anon", token: null, error: "User cancelled", busy: false });
+    expect(useAuth.getState()).toMatchObject({
+      status: "anon",
+      token: null,
+      error: "Sign-in was cancelled at the identity provider. You can try again.",
+      busy: false,
+    });
+    expect(useAuth.getState().error).not.toContain("internal details");
+  });
+
+  it("keeps the old-cookie restoration guard after cancelled OIDC replacement", async () => {
+    const fetchMock = vi.fn(async (input: string | URL) => {
+      const path = new URL(String(input)).pathname;
+      return path === "/auth/logout" ? json(503, { detail: "unavailable" }) : json(200, { data: {} });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await failServerLogout();
+    fetchMock.mockClear();
+
+    await completeOidcSignIn("?error=access_denied&error_description=cancelled");
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(localStorage.getItem("aila.auth.logout-unconfirmed")).toBe("1");
+    expect(useAuth.getState()).toMatchObject({ status: "anon", token: null, reason: "logout_unconfirmed", logoutStatus: "unconfirmed" });
+    await expect(restoreSession()).resolves.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("shows the server's team refusal and stays signed out", async () => {
@@ -247,6 +371,20 @@ describe("OIDC sign-in", () => {
     await completeOidcSignIn("?code=c&state=s");
 
     expect(useAuth.getState()).toMatchObject({ status: "anon", token: null, user: null, error: detail, busy: false });
+  });
+
+  it("keeps the old-cookie restoration guard after failed OIDC exchange", async () => {
+    const fetchMock = vi.fn(async () => json(503, { detail: "unavailable" }));
+    vi.stubGlobal("fetch", fetchMock);
+    await failServerLogout();
+
+    await completeOidcSignIn("?code=c&state=s");
+
+    expect(localStorage.getItem("aila.auth.logout-unconfirmed")).toBe("1");
+    expect(useAuth.getState()).toMatchObject({ status: "anon", token: null, reason: "logout_unconfirmed", logoutStatus: "unconfirmed" });
+    const callsBeforeReload = fetchMock.mock.calls.length;
+    await expect(restoreSession()).resolves.toBeNull();
+    expect(fetchMock.mock.calls).toHaveLength(callsBeforeReload);
   });
 
   it("does not call the backend when the callback has no state", async () => {

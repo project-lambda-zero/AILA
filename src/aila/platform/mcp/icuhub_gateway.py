@@ -704,16 +704,72 @@ def _redact_result(value: Any) -> Any:
     return redact_icuhub_sensitive(value)
 
 
+_BOUNDED_RESULT_METADATA_KEYS = (
+    "kind",
+    "coverage",
+    "query_plan",
+    "query_hash",
+    "snapshot_id",
+    "expires_at",
+    "page",
+    "total",
+    "total_count",
+    "total_returned",
+    "artifacts",
+)
+_BOUNDED_METADATA_CHARS = 16 * 1024
+
+
+def _snapshot_continuation(value: Mapping[str, Any]) -> dict[str, Any] | None:
+    page = value.get("page")
+    snapshot_id = value.get("snapshot_id")
+    if (
+        not isinstance(page, Mapping)
+        or not isinstance(page.get("next_offset"), int)
+        or isinstance(page.get("next_offset"), bool)
+        or not isinstance(snapshot_id, str)
+        or not snapshot_id
+    ):
+        return None
+    continuation: dict[str, Any] = {
+        "operation": "read_incident_page",
+        "snapshot_id": snapshot_id,
+        "offset": page["next_offset"],
+        "limit": page.get("limit"),
+    }
+    if isinstance(value.get("query_hash"), str):
+        continuation["expected_query_hash"] = value["query_hash"]
+    return continuation
+
+
 def _bounded_result(value: Any) -> Any:
     safe = _redact_result(value)
     encoded = _canonical_json(safe)
     if len(encoded) <= _MAX_RESULT_CHARS:
         return safe
-    return {
+    digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    output: dict[str, Any] = {
+        "complete": False,
         "truncated": True,
-        "sha256": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
-        "preview": encoded[:_MAX_RESULT_CHARS - 256],
+        "sha256": digest,
+        "preview": encoded[:16 * 1024],
+        "preview_complete": False,
+        "continuation": None,
     }
+    omitted: list[str] = []
+    if isinstance(safe, Mapping):
+        for key in _BOUNDED_RESULT_METADATA_KEYS:
+            if key not in safe:
+                continue
+            metadata = safe[key]
+            if len(_canonical_json(metadata)) <= _BOUNDED_METADATA_CHARS:
+                output[key] = metadata
+            else:
+                omitted.append(key)
+        output["continuation"] = _snapshot_continuation(safe)
+    if omitted:
+        output["metadata_omitted"] = omitted
+    return output
 
 
 def _error_payload(message: str, *, kind: str = "upstream_error") -> dict[str, Any]:

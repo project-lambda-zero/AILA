@@ -44,7 +44,8 @@ describe("TaskTransitionsDetail", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(envelope({ detail: "Task history unavailable" }, 500)));
     renderDetail();
 
-    expect(await screen.findByText("Task history unavailable")).toBeTruthy();
+    expect(await screen.findByText("The service could not complete the request (HTTP 500).")).toBeTruthy();
+    expect(screen.queryByText("Task history unavailable")).toBeNull();
     expect(screen.getByText("could not load task transitions")).toBeTruthy();
   });
 });

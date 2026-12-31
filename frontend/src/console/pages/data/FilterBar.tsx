@@ -23,6 +23,8 @@ export interface FilterBarProps {
   setFilter: (name: string, value: string) => void;
   toggleFilter: (name: string, value: string) => void;
   setRangeFilter: (name: string, key: "lo" | "hi", value: string) => void;
+  clearFilters: () => void;
+  activeFilterCount: number;
   optionsFor: (f: PageFilter) => FilterOptions;
   toolbarExtra?: ReactNode;
   pageActions: PageAction[];
@@ -32,7 +34,7 @@ export interface FilterBarProps {
 
 export function FilterBar(props: FilterBarProps): JSX.Element {
   const {
-    filters, filterVals, setFilter, toggleFilter, setRangeFilter, optionsFor,
+    filters, filterVals, setFilter, toggleFilter, setRangeFilter, clearFilters, activeFilterCount, optionsFor,
     toolbarExtra, pageActions, onPageAction, actionPending,
   } = props;
   const idPrefix = useId();
@@ -166,6 +168,11 @@ export function FilterBar(props: FilterBarProps): JSX.Element {
     <div className="data-filter-bar">
       {filters.length > 0 ? <span className="data-filter-label">Filter</span> : null}
       {filters.map(renderFilter)}
+      {activeFilterCount > 0 ? (
+        <Button type="button" variant="ghost" size="sm" onClick={clearFilters} aria-label={`Clear all ${activeFilterCount} filters`}>
+          Clear all filters ({activeFilterCount})
+        </Button>
+      ) : null}
       <span aria-hidden="true" className="flex-1" />
       {toolbarExtra}
       {pageActions.length > 0 ? (

@@ -262,6 +262,11 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
   }, [kind, minSize.w, minSize.h]);
 
   useEffect(() => {
+    if (kind !== "floater" || !initialRect || isFullscreen) return;
+    setRect(clampRect(initialRect, minSize));
+  }, [kind, initialRect?.x, initialRect?.y, initialRect?.w, initialRect?.h, minSize.w, minSize.h, isFullscreen]);
+
+  useEffect(() => {
     if (kind !== "floater") return undefined;
     const onResize = () => setRect((current) => clampRect(current, minSize));
     window.addEventListener("resize", onResize);
@@ -348,7 +353,7 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
       <span className="sr-only" id={titleId}>{title}</span>
       {kind === "floater" && !isFullscreen ? (
         <span className="sr-only" id={instructionsId}>
-          Use the Move and Resize buttons with arrow keys to position or size this window. Hold Shift for one-pixel adjustments.
+          Use the Move and Resize buttons with arrow keys to position or size this window. Hold Shift for one-pixel adjustments. Shift+F toggles fullscreen when available; Shift+M minimizes the focused window.
         </span>
       ) : null}
       {body}
@@ -398,9 +403,10 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
               size="icon-sm"
               className="text-muted-foreground hover:text-foreground pointer-coarse:size-11"
               aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
+              aria-keyshortcuts="Shift+F"
               aria-pressed={isFullscreen}
               onClick={onToggleFullscreen}
-              title={isFullscreen ? "exit fullscreen" : "fullscreen"}
+              title={isFullscreen ? "exit fullscreen (Shift+F)" : "fullscreen (Shift+F)"}
             >
               {isFullscreen ? <Minimize2 /> : <Maximize2 />}
             </Button>
@@ -412,8 +418,9 @@ export default function ConsoleWindow(props: ConsoleWindowProps): JSX.Element | 
               size="icon-sm"
               className="text-muted-foreground hover:text-foreground pointer-coarse:size-11"
               aria-label="Minimize window"
+              aria-keyshortcuts="Shift+M"
               onClick={onMinimize}
-              title="minimize"
+              title="minimize (Shift+M)"
             >
               <Minus />
             </Button>

@@ -1,3 +1,4 @@
+import { useEffect, useMemo } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 
 import { ApiError, apiFetch, authorizedFetch } from "./client";
@@ -32,6 +33,8 @@ export interface SessionTurn {
   updated_at: string;
   started_at: string | null;
   completed_at: string | null;
+  parent_turn_id?: string | null;
+  branch_kind?: "submit" | "edit" | "regenerate";
 }
 
 export interface SessionTurnSubmission {
@@ -39,6 +42,32 @@ export interface SessionTurnSubmission {
   message: SessionMessage;
   cursor: number;
   created: boolean;
+  active_turn_id?: string;
+}
+
+export interface SessionTurnAlternative {
+  turn: SessionTurn;
+  user_message: SessionMessage;
+  assistant_message: SessionMessage | null;
+  alternative_index: number;
+  alternative_count: number;
+  selected: boolean;
+}
+
+export interface SessionTurnAlternativesResponse {
+  session_id: string;
+  source_turn_id: string;
+  parent_turn_id: string | null;
+  active_turn_id: string | null;
+  selected_turn_id: string | null;
+  items: SessionTurnAlternative[];
+}
+
+export interface SessionBranchSelection {
+  session_id: string;
+  active_turn_id: string;
+  cursor: number;
+  changed: boolean;
 }
 
 export interface SessionTurnDetail {
@@ -138,6 +167,7 @@ export interface SessionResponse {
   title: string;
   created_at: string;
   archived_at?: string | null;
+  active_turn_id?: string | null;
 }
 
 /** GET /sessions/{id}/messages -- backend returns PaginatedResponse[SessionMessageResponse].
@@ -152,19 +182,37 @@ export interface SessionMessagesResponse {
 
 const SESSION_PAGE_SIZE = 50;
 
+type SessionListPage = SessionListResponse & { page: number };
+type SessionListData = InfiniteData<SessionListPage, number>;
+
+function flattenSessionList(data: SessionListData): SessionListResponse {
+  const byId = new Map<string, SessionSummary>();
+  for (const page of data.pages) {
+    for (const session of page.items) byId.set(session.session_id, session);
+  }
+  return { total: data.pages.at(-1)?.total ?? 0, items: Array.from(byId.values()) };
+}
+
 export function useSessions(archived = false) {
-  return useQuery<SessionListResponse>({
+  return useInfiniteQuery({
     queryKey: ["sessions", archived ? "archived" : "active"],
-    queryFn: () => apiFetch<SessionListResponse>(
-      `/sessions?page=1&page_size=${SESSION_PAGE_SIZE}&archived=${archived}`,
+    queryFn: ({ pageParam }): Promise<SessionListPage> => apiFetch<SessionListResponse>(
+      `/sessions?page=${pageParam}&page_size=${SESSION_PAGE_SIZE}&archived=${archived}`,
+    ).then((response) => ({ ...response, page: pageParam })),
+    initialPageParam: 1,
+    getNextPageParam: (lastPage: SessionListPage, _pages: SessionListPage[], lastPageParam: number) => (
+      lastPage.items.length === SESSION_PAGE_SIZE && lastPageParam * SESSION_PAGE_SIZE < lastPage.total
+        ? lastPageParam + 1
+        : undefined
     ),
+    select: flattenSessionList,
     staleTime: 10_000,
-    refetchInterval: (query) => query.state.data?.items.some((session) => (
+    refetchInterval: (query) => query.state.data?.pages.some((page) => page.items.some((session) => (
       session.active_turn_status === "queued"
       || session.active_turn_status === "running"
       || session.active_turn_status === "waiting_for_user"
       || session.active_turn_status === "cancelling"
-    )) ? 2_000 : false,
+    ))) ? 2_000 : false,
   });
 }
 
@@ -280,6 +328,45 @@ export function useSessionMessageHistory(sessionId: string | null) {
   });
 }
 
+export interface PendingSessionOperation {
+  action: SessionOperationAction;
+  createdAt?: string;
+}
+
+const OPEN_OPERATION_STATUSES: Readonly<Record<string, true>> = {
+  pending: true,
+  pending_approval: true,
+  ready: true,
+  requires_ui: true,
+  running: true,
+};
+
+export function collectPendingSessionOperations(messages: readonly SessionMessage[]): PendingSessionOperation[] {
+  const pending: PendingSessionOperation[] = [];
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    for (const action of message.actions ?? []) {
+      if (OPEN_OPERATION_STATUSES[action.status]) pending.push({ action, createdAt: message.created_at });
+    }
+  }
+  return pending.reverse();
+}
+
+/** Complete server-owned open-operation history for backlog surfaces. Pages are
+ * traversed explicitly rather than presenting the latest message page as all work. */
+export function useSessionPendingOperations(sessionId: string | null) {
+  const history = useSessionMessageHistory(sessionId);
+  useEffect(() => {
+    if (!history.hasNextPage || history.isFetchingNextPage || history.isError) return;
+    void history.fetchNextPage();
+  }, [history.hasNextPage, history.isFetchingNextPage, history.isError, history.fetchNextPage]);
+  const pending = useMemo(
+    () => collectPendingSessionOperations(history.data?.items ?? []),
+    [history.data?.items],
+  );
+  return { ...history, data: pending, complete: !history.hasNextPage };
+}
+
 export function useCreateSession() {
   const qc = useQueryClient();
   return useMutation<SessionResponse, Error, { title?: string; idempotencyKey?: string; signal?: AbortSignal }>({
@@ -362,6 +449,22 @@ export interface SubmitSessionMessageInput {
   signal?: AbortSignal;
 }
 
+async function parseTurnSubmission(response: Response): Promise<SessionTurnSubmission> {
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new ApiError(response.status, detail || response.statusText);
+  }
+  if (response.status !== 202) {
+    throw new Error(`AILA returned ${response.status} instead of accepting a durable session turn.`);
+  }
+  const body = await response.json() as { data?: SessionTurnSubmission } | SessionTurnSubmission;
+  const submission = "data" in body ? body.data : body;
+  if (!submission || !("turn" in submission) || !submission.turn || !submission.message || !Number.isSafeInteger(submission.cursor) || typeof submission.created !== "boolean") {
+    throw new Error("AILA returned an invalid session turn submission.");
+  }
+  return submission;
+}
+
 /** Submit durable work. Completion is observed only through turn state/events. */
 export async function submitSessionMessage(
   sessionId: string,
@@ -378,19 +481,59 @@ export async function submitSessionMessage(
     cache: "no-store",
     signal: input.signal,
   });
-  if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    throw new ApiError(response.status, detail || response.statusText);
-  }
-  if (response.status !== 202) {
-    throw new Error(`AILA returned ${response.status} instead of accepting a durable session turn.`);
-  }
-  const body = await response.json() as { data?: SessionTurnSubmission } | SessionTurnSubmission;
-  const submission = "data" in body ? body.data : body;
-  if (!submission || !("turn" in submission) || !submission.turn || !submission.message || !Number.isSafeInteger(submission.cursor) || typeof submission.created !== "boolean") {
-    throw new Error("AILA returned an invalid session turn submission.");
-  }
-  return submission;
+  return parseTurnSubmission(response);
+}
+
+export interface EditSessionTurnInput {
+  content: string;
+  attachmentIds?: readonly string[] | null;
+  idempotencyKey: string;
+  signal?: AbortSignal;
+}
+
+export async function editSessionTurn(sessionId: string, turnId: string, input: EditSessionTurnInput): Promise<SessionTurnSubmission> {
+  const response = await authorizedFetch(`/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/edit`, {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json", "Idempotency-Key": input.idempotencyKey },
+    body: JSON.stringify({
+      content: input.content,
+      ...(input.attachmentIds === undefined ? {} : { attachment_ids: input.attachmentIds }),
+    }),
+    cache: "no-store",
+    signal: input.signal,
+  });
+  return parseTurnSubmission(response);
+}
+
+export async function regenerateSessionTurn(sessionId: string, turnId: string, idempotencyKey: string): Promise<SessionTurnSubmission> {
+  const response = await authorizedFetch(`/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/regenerate`, {
+    method: "POST",
+    headers: { Accept: "application/json", "Idempotency-Key": idempotencyKey },
+    cache: "no-store",
+  });
+  return parseTurnSubmission(response);
+}
+
+export function useSessionTurnAlternatives(sessionId: string | null, turnId: string | null, enabled = true) {
+  return useQuery<SessionTurnAlternativesResponse>({
+    queryKey: ["sessions", sessionId, "turn-alternatives", turnId],
+    queryFn: ({ signal }) => {
+      if (!sessionId || !turnId) throw new Error("A session turn is required to load alternatives.");
+      return apiFetch<SessionTurnAlternativesResponse>(
+        `/sessions/${encodeURIComponent(sessionId)}/turns/${encodeURIComponent(turnId)}/alternatives`,
+        { cache: "no-store", signal },
+      );
+    },
+    enabled: enabled && sessionId !== null && turnId !== null,
+    staleTime: 0,
+  });
+}
+
+export async function selectSessionBranch(sessionId: string, turnId: string): Promise<SessionBranchSelection> {
+  return apiFetch<SessionBranchSelection>(
+    `/sessions/${encodeURIComponent(sessionId)}/branches/${encodeURIComponent(turnId)}/select`,
+    { method: "POST" },
+  );
 }
 
 export function useSubmitSessionMessage(sessionId: string | null) {
@@ -448,6 +591,42 @@ export async function getSessionAttachment(attachmentId: string, signal?: AbortS
     `/sessions/attachments/${encodeURIComponent(attachmentId)}`,
     { cache: "no-store", signal },
   );
+}
+
+export interface SessionAttachmentDownload {
+  blob: Blob;
+  filename: string;
+  mediaType: string;
+}
+
+export async function downloadSessionAttachment(
+  attachmentId: string,
+  fallbackFilename = "attachment",
+  signal?: AbortSignal,
+): Promise<SessionAttachmentDownload> {
+  const response = await authorizedFetch(`/sessions/attachments/${encodeURIComponent(attachmentId)}/download`, {
+    cache: "no-store",
+    signal,
+  });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    throw new ApiError(response.status, detail || response.statusText || "Attachment download failed");
+  }
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const encodedName = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
+  let filename = fallbackFilename;
+  if (encodedName) {
+    try {
+      filename = decodeURIComponent(encodedName);
+    } catch {
+      // The fallback remains a safe local name when a server filename is malformed.
+    }
+  }
+  return {
+    blob: await response.blob(),
+    filename,
+    mediaType: response.headers.get("Content-Type") ?? "application/octet-stream",
+  };
 }
 
 export async function removeSessionAttachment(attachmentId: string): Promise<{ attachment_id: string; removed: boolean }> {

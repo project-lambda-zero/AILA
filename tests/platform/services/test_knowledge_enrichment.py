@@ -42,6 +42,15 @@ from aila.storage.db_models import KnowledgeEntryRecord
 pytestmark = pytest.mark.usefixtures("test_db")
 
 
+@pytest.fixture(autouse=True)
+def _stub_enrichment_prompt():
+    with patch(
+        "aila.platform.services.knowledge_enrichment._PROMPT_REGISTRY.load",
+        return_value="Situate the chunk in its document.",
+    ):
+        yield
+
+
 class _StubProvider:
     """Minimal EmbeddingProvider satisfying the runtime-checkable Protocol.
 
