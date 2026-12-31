@@ -45,7 +45,7 @@ export function OracleView({
       <Panel {...pv("dispatch")} title="dispatch hub" tag="D" signature="gate + hub state">
         <DispatchHubState dispatchState={dispatchState} nodeState={nodeState} />
       </Panel>
-      <Panel {...pv("mcp")} title="mcp calls" tag="M" signature="provider · persona" right={<span style={css("font-size:12px;color:var(--text-faint);")}>{mcpDisplay.length}</span>}>
+      <Panel {...pv("mcp")} title="mcp calls" tag="M" signature="provider · persona" right={<span className="type-compact" style={css("color:var(--text-faint);")}>{mcpDisplay.length}</span>}>
         {mcpDisplay.length === 0 ? (
           <Empty className="gap-0 border-0 p-4"><EmptyDescription>no mcp calls yet.</EmptyDescription></Empty>
         ) : (
@@ -59,11 +59,11 @@ export function OracleView({
                 className="xray-record-button"
                 style={css("display:flex;align-items:center;gap:var(--space-2);")}
               >
-                <Badge variant="outline" className="h-5 flex-none rounded-sm px-1 font-mono text-[10px] font-normal uppercase" style={{ color: stCol, borderColor: `color-mix(in srgb, ${stCol} 40%, transparent)` }}>{c.status}</Badge>
-                <span style={css("flex:1;min-width:0;font-size:13px;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{c.label}</span>
-                {c.latency !== null ? <span className="xray-numeric" style={css("flex:0 0 auto;font-size:12px;color:var(--text-faint);")}>{c.latency}ms</span> : null}
-                {c.server ? <span style={css("flex:0 0 auto;font-size:12px;letter-spacing:0.04em;color:var(--text-faint);")}>{c.server}</span> : null}
-                {c.persona ? <span style={css(`flex:0 0 auto;font-size:12px;color:${personaTone(c.persona)};`)}>{c.persona}</span> : null}
+                <Badge variant="outline" className="type-label h-5 flex-none rounded-sm px-1 font-mono font-normal uppercase" style={{ color: stCol, borderColor: `color-mix(in srgb, ${stCol} 40%, transparent)` }}>{c.status}</Badge>
+                <span className="type-body" style={css("flex:1;min-width:0;color:var(--text-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;")}>{c.label}</span>
+                {c.latency !== null ? <span className="xray-numeric type-metric" style={css("flex:0 0 auto;color:var(--text-faint);")}>{c.latency}ms</span> : null}
+                {c.server ? <span className="type-compact" style={css("flex:0 0 auto;letter-spacing:0.04em;color:var(--text-faint);")}>{c.server}</span> : null}
+                {c.persona ? <span className="type-compact" style={css(`flex:0 0 auto;color:${personaTone(c.persona)};`)}>{c.persona}</span> : null}
               </button>
             );
           })

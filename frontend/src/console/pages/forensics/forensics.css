@@ -15,6 +15,13 @@
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
+  container-type: inline-size;
+  container-name: forensics-project;
+}
+
+.forensics-table-detail {
+  container-type: inline-size;
+  container-name: forensics-detail;
 }
 
 .forensics-project-header,
@@ -319,6 +326,27 @@
 
 .forensics-table-truncation [data-slot="alert-description"] {
   overflow-wrap: anywhere;
+}
+
+.forensics-full-records {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.forensics-full-record {
+  min-width: 0;
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+}
+
+.forensics-full-record > summary {
+  min-height: 32px;
+  cursor: pointer;
+  color: var(--accent);
 }
 
 .forensics-readiness-table,
@@ -829,7 +857,7 @@
   font-size: 13px;
 }
 
-@media (max-width: 1100px) {
+@container (max-width: 1100px) {
   .forensics-project-header {
     align-items: flex-start;
   }
@@ -839,7 +867,7 @@
   }
 }
 
-@media (max-width: 900px) {
+@container (max-width: 900px) {
   .forensics-project-main {
     padding: var(--space-2);
   }
@@ -880,7 +908,7 @@
   }
 }
 
-@media (max-width: 640px) {
+@container (max-width: 640px) {
   .forensics-project-header,
   .forensics-project-toolbar,
   .forensics-project-tabs {

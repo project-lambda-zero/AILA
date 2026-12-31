@@ -186,6 +186,11 @@ async def _produce(
                 _put_cursor_expired(queue)
                 return
             for envelope in envelopes:
+                if envelope.sequence != cursor + 1:
+                    # A pruned interior row must never look like a successful replay.
+                    # Flush already queued frames, then make the client restart explicitly.
+                    _put_cursor_expired(queue)
+                    return
                 try:
                     queue.put_nowait(_Frame(format_event_frame(envelope), terminal=False))
                 except asyncio.QueueFull:

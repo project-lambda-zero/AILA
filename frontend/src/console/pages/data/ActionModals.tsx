@@ -105,7 +105,7 @@ export function ActionModals(props: ActionModalsProps): JSX.Element {
           if (!open && !actionPending) onCancel();
         }}
       >
-        <DialogContent ref={actionDialogRef} showCloseButton={false} aria-modal="true" className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
+        <DialogContent ref={actionDialogRef} showCloseButton={false} aria-modal="true" aria-busy={actionPending} className="max-h-[calc(100vh-1rem)] max-h-[calc(100dvh-1rem)] overflow-y-auto sm:max-w-lg">
           {actionForm ? (
             <form
               className="grid gap-4"
@@ -162,7 +162,7 @@ export function ActionModals(props: ActionModalsProps): JSX.Element {
               })}
               {actionErr ? <Alert variant="destructive"><AlertDescription>{actionErr}</AlertDescription></Alert> : null}
               <DialogFooter>
-                <Button type="button" variant="outline" onClick={onCancel}>cancel</Button>
+                <Button type="button" variant="outline" onClick={onCancel} disabled={actionPending} title={actionPending ? "The request is still running and cannot be cancelled here." : undefined}>cancel</Button>
                 <Button type="submit" disabled={actionPending}>{actionForm.action.label}</Button>
               </DialogFooter>
             </form>
@@ -180,7 +180,7 @@ export function ActionModals(props: ActionModalsProps): JSX.Element {
           showCloseButton={false}
           aria-modal="true"
           initialFocus={revealCloseRef}
-          className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"
+          className="max-h-[calc(100vh-1rem)] max-h-[calc(100dvh-1rem)] overflow-y-auto sm:max-w-2xl"
         >
           {reveal ? (
             <>

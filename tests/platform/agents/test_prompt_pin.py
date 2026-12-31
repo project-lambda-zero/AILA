@@ -196,7 +196,7 @@ async def test_store_error_falls_back_to_file_registry(monkeypatch) -> None:
     assert isinstance(loaded, LoadedPrompt)
     assert loaded.version is None
     # File body ships the canonical audit prompt phrase.
-    assert "audit-only investigation" in loaded.body
+    assert "Vulnerability research & exploit synthesis investigation" in loaded.body
 
     # No pin was written because nothing was resolved from the store.
     pins = await _read_pins(inv_id)

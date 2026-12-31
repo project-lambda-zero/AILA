@@ -14,13 +14,16 @@ import io
 import os
 import secrets
 import socket
+import subprocess
 import sys
 import uuid
 import zipfile
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from html.parser import HTMLParser
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -65,6 +68,7 @@ migrated_database = _ICUHUB_DB_FIXTURES.migrated_database
 clean_database = _ICUHUB_DB_FIXTURES.clean_database
 
 import httpx  # noqa: E402
+import icuhub.api.browser as browser_module  # noqa: E402
 import icuhub.api.consumer_auth as consumer_auth_module  # noqa: E402
 import icuhub.core.services as services_module  # noqa: E402
 import uvicorn  # noqa: E402
@@ -72,10 +76,16 @@ from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import rsa  # noqa: E402
 from icuhub.api.app import create_app  # noqa: E402
 from icuhub.api.auth import current_caller  # noqa: E402
-from icuhub.api.consumer import _optional_direct_caller  # noqa: E402
+from icuhub.api.consumer import _connection, _optional_direct_caller  # noqa: E402
 from icuhub.api.consumer_auth import get_consumer_oauth_service  # noqa: E402
+from icuhub.api.rest.connections import (  # noqa: E402
+    ConnectionCreate,
+    ConnectionTestOut,
+)
+from icuhub.api.rest.connections import (  # noqa: E402
+    router as connection_router,
+)
 from icuhub.api.rest.deps import _services  # noqa: E402
-from icuhub.connectors import CONNECTORS  # noqa: E402
 from icuhub.connectors.bitbucket_cloud import BitbucketCloud  # noqa: E402
 from icuhub.connectors.gitlab import GitLab  # noqa: E402
 from icuhub.core.auth_types import Caller  # noqa: E402
@@ -85,6 +95,7 @@ from icuhub.core.consumer_tokens import ConsumerOAuthConfig, pkce_challenge  # n
 from icuhub.kit.manifest import build_manifest  # noqa: E402
 from icuhub.kit.testing import RouteTransport  # noqa: E402
 from icuhub.settings import Settings, get_settings  # noqa: E402
+from icuhub.storage.consumer import ConsumerConnectionMetadata  # noqa: E402
 from icuhub.storage.db import session_scope  # noqa: E402
 from icuhub.storage.models import EndUser  # noqa: E402
 from icuhub.storage.system import bootstrap_end_user  # noqa: E402
@@ -99,6 +110,7 @@ from aila.platform.services.icuhub.context import (  # noqa: E402
     bind_icuhub_principal,
 )
 from aila.platform.services.icuhub.errors import IcuHubRequestError  # noqa: E402
+from icuhub.connectors import CONNECTORS  # noqa: E402
 
 _CLIENT_ID = "aila-cross-repository-acceptance"
 _CLIENT_SECRET = "aila-secret-" + secrets.token_urlsafe(32)
@@ -209,6 +221,99 @@ async def _create_connection(
 
 def _generated_operation(kind: type[Any], name: str) -> Mapping[str, Any]:
     return next(operation for operation in build_manifest(kind)["operations"] if operation["name"] == name)
+
+
+def test_pinned_consumer_contract_covers_aila_onboarding_and_connection_test(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fail if the Compose pin and the real consumer-facing contracts diverge."""
+    revision = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=_SOURCE_ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    compose = (
+        Path(__file__).resolve().parents[2]
+        / "infra/utilities/docker-compose.full.icuhub.yml"
+    ).read_text(encoding="utf-8")
+    assert len(revision) == 40 and set(revision) <= set("0123456789abcdef")
+    assert f"icuhub:{revision}" in compose
+    assert f"icuhub.git#{revision}" in compose
+
+    monkeypatch.setattr(
+        browser_module,
+        "get_settings",
+        lambda: SimpleNamespace(
+            local_auth_enabled=True,
+            signup_enabled=True,
+            recovery_enabled=True,
+            smtp_delivery_configured=False,
+            oidc_browser_client_id=None,
+            oidc_browser_redirect_uri=None,
+        ),
+    )
+    capabilities = browser_module.local_auth_capabilities(uuid.uuid4())
+    assert capabilities == {
+        "local_auth": True,
+        "signup": True,
+        "recovery": True,
+        "email_delivery": False,
+        "enterprise_sso_url": None,
+    }
+
+    request = ConnectionCreate.model_validate({
+        "kind": "gitlab",
+        "slug": "test-and-save",
+        "display_name": "Test and save",
+        "config": {"base_url": "https://gitlab.example.test"},
+        "secrets": {"access_token": "test-only-secret"},
+        "egress_class": "vendor_tenant",
+        "allowed_operations": ["get_project"],
+    })
+    assert request.allowed_operations == ["get_project"]
+    assert set(ConnectionTestOut.model_fields) == {"status", "saved", "connection", "health"}
+    assert any(
+        route.path == "/v1/connections/test" and "POST" in route.methods
+        for route in connection_router.routes
+    )
+    migrations = _SOURCE_ROOT / "src/icuhub/storage/migrations/versions"
+    assert 'revision: str = "0017_empty_full_grants"' in (
+        migrations / "0017_empty_full_grants.py"
+    ).read_text(encoding="utf-8")
+    assert 'down_revision: str | None = "0017_empty_full_grants"' in (
+        migrations / "0018_local_browser_session_csrf_contract.py"
+    ).read_text(encoding="utf-8")
+    migration_0019 = (migrations / "0019_operation_snapshots.py").read_text(encoding="utf-8")
+    assert 'revision: str = "0019_operation_snapshots"' in migration_0019
+    assert 'down_revision: str | None = "0018_local_browser_session_csrf_contract"' in migration_0019
+
+
+def test_real_grant_connection_shape_survives_aila_metadata_parsing() -> None:
+    observed_at = datetime(2026, 12, 30, 12, 0, tzinfo=UTC)
+    payload = _connection(ConsumerConnectionMetadata(
+        id=uuid.uuid4(),
+        kind=GitLab.kind,
+        slug="production",
+        display_name="Production GitLab",
+        status="degraded",
+        allowed_operations=("get_project",),
+        last_health_at=observed_at,
+        health={
+            "status": "degraded",
+            "capabilities": {"project": {"reason": "rate limited"}},
+            "vendor_version": "18.0",
+        },
+    ))
+
+    parsed = IcuHubClient._grant_connection(payload, owner_user_id="icuhub-user")
+
+    assert parsed.manifest_version == GitLab.version
+    assert parsed.health_status == "degraded"
+    assert parsed.last_health_at == observed_at
+    assert parsed.owner_user_id == "icuhub-user"
+    assert parsed.allowed_operations == ["get_project"]
 
 
 @pytest.mark.asyncio
@@ -411,8 +516,8 @@ async def test_real_public_consumer_gateway_and_archives_for_bitbucket_and_gitla
 
             grant = await client.get_grant(link.grant_id)
             assert grant.client_id == _CLIENT_ID
-            assert set(grant.connection_ids) == set(link.connection_ids)
-            discovered = await client.list_connections(principal)
+            assert {item.connection_id for item in grant.connections} == set(link.connection_ids)
+            discovered = grant.connections
             assert {item.kind for item in discovered} == {BitbucketCloud.kind, GitLab.kind}
             assert {item.connection_id for item in discovered} == set(link.connection_ids)
 

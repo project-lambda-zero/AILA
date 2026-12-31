@@ -63,6 +63,9 @@ describe("AdminPlatformCorpusPage module table", () => {
     expect(region.tabIndex).toBe(0);
     expect(screen.getByRole("table", { name: "Corpus module breakdown" })).toBeTruthy();
     expect(screen.getAllByText("malware")).toHaveLength(2);
+    expect(screen.getByText("Direct Preference Optimization (DPO) rows")).toBeTruthy();
+    expect(screen.getByText("Supervised fine-tuning (SFT) rows")).toBeTruthy();
+    expect(screen.getByText(/DPO stores ordered response pairs/)).toBeTruthy();
     expect(screen.getByRole("columnheader", { name: "Rows" })).toBeTruthy();
     expect(screen.getByRole("cell", { name: "8" })).toBeTruthy();
   });

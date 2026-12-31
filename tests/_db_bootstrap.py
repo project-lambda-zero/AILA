@@ -31,10 +31,10 @@ performed independently against the same ``aila_test`` database.
 """
 from __future__ import annotations
 
-import importlib
 import os
 import threading
 from pathlib import Path
+from unittest.mock import patch
 
 from alembic import command
 from alembic.config import Config as AlembicConfig
@@ -42,10 +42,11 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, text
 from sqlmodel import SQLModel
 
+from scripts.db_init import import_model_modules
+
 __all__ = [
     "bootstrap_test_database",
     "alembic_head_revision",
-    "model_module_names",
     "reset_bootstrap_cache",
 ]
 
@@ -56,59 +57,12 @@ _ALEMBIC_SCRIPTS: Path = _REPO_ROOT / "src" / "aila" / "alembic"
 _BOOTSTRAP_LOCK: threading.Lock = threading.Lock()
 _BOOTSTRAPPED_URLS: set[str] = set()
 
-# Every module that declares a ``table=True`` SQLModel. Loaded before
-# ``create_all`` so ``SQLModel.metadata`` is complete.
-#
-# The four ``aila.modules.*.db_models`` packages plus ``aila.storage.db_models``
-# are the historical bootstrap set. The ``aila.platform.*`` entries below own
-# tables that used to be pulled in only by lazy per-test imports; listing them
-# here makes the test bootstrap byte-identical to the schema a fresh
-# ``make db-init`` produces once those modules are actually loaded.
-_MODEL_MODULES: tuple[str, ...] = (
-    "aila.modules.forensics.db_models",
-    "aila.modules.malware.db_models",
-    "aila.modules.pentest.db_models",
-    "aila.modules.vr.db_models",
-    "aila.modules.vulnerability.db_models",
-    "aila.platform.automation.models",
-    "aila.platform.eval.calibration",
-    "aila.platform.eval.calibrator",
-    "aila.platform.eval.models",
-    "aila.platform.eval.retrieval_models",
-    "aila.platform.eval.transcript",
-    "aila.platform.lifecycle.assignments",
-    "aila.platform.lifecycle.models",
-    "aila.platform.lifecycle.shadow",
-    "aila.platform.llm.cost_record",
-    "aila.platform.llm.idempotency_cache",
-    "aila.platform.mcp.instance_catalog",
-    "aila.platform.prompts.version_models",
-    "aila.platform.services.knowledge_graph",
-    "aila.platform.services.ledger",
-    "aila.platform.services.specialist_registry",
-    "aila.platform.tasks.models",
-    "aila.storage.db_models",
-    "aila.storage.event_models",
-    "aila.storage.evidence_models",
-)
-
-
-def model_module_names() -> tuple[str, ...]:
-    """Return the ordered tuple of model modules loaded by bootstrap."""
-    return _MODEL_MODULES
-
 
 def _asyncpg_to_psycopg_url(async_url: str) -> str:
     """Convert an asyncpg URL to a sync psycopg3 URL for Alembic/DDL."""
     return async_url.replace("+asyncpg", "+psycopg").replace(
         "postgresql://", "postgresql+psycopg://"
     )
-
-
-def _import_all_model_modules() -> None:
-    """Import every module in ``_MODEL_MODULES`` for its table-registration side effect."""
-    for module_name in _MODEL_MODULES:
-        importlib.import_module(module_name)
 
 
 def _reset_public_schema(sync_url: str) -> None:
@@ -168,7 +122,11 @@ def _stamp_head(async_url: str) -> None:
     prior_url = os.environ.get("AILA_DATABASE_URL")
     os.environ["AILA_DATABASE_URL"] = async_url
     try:
-        command.stamp(cfg, "head")
+        # env.py loads the project .env with override=True. Suppress that
+        # during test setup so it cannot redirect the stamp to a development
+        # database with a different migration history.
+        with patch("aila._dotenv.load_project_env", return_value=None):
+            command.stamp(cfg, "head")
     finally:
         if prior_url is None:
             os.environ.pop("AILA_DATABASE_URL", None)
@@ -209,7 +167,7 @@ def bootstrap_test_database(async_url: str) -> None:
         if async_url in _BOOTSTRAPPED_URLS:
             return
         sync_url = _asyncpg_to_psycopg_url(async_url)
-        _import_all_model_modules()
+        import_model_modules()
         _reset_public_schema(sync_url)
         _create_all(sync_url)
         _stamp_head(async_url)

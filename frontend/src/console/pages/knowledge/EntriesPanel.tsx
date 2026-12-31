@@ -3,7 +3,7 @@
  * and the in-panel entry detail. */
 
 import { X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent, JSX, KeyboardEvent } from "react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -57,6 +57,9 @@ export function EntriesPanel(): JSX.Element {
   const [offset, setOffset] = useState(0);
   const [pageSize, setPageSize] = useState(25);
   const [sel, setSel] = useState<KnowledgeEntry | null>(null);
+  const rowRefs = useRef(new Map<string, HTMLTableRowElement>());
+  const entriesRegionRef = useRef<HTMLDivElement>(null);
+  const restoreFocusIdRef = useRef<string | null>(null);
 
   const q = useKnowledgeEntries({
     namespace: applied.namespace || undefined,
@@ -65,6 +68,18 @@ export function EntriesPanel(): JSX.Element {
     limit: pageSize,
     offset,
   });
+
+  useEffect(() => {
+    if (sel !== null || restoreFocusIdRef.current === null) return;
+    const selectedId = restoreFocusIdRef.current;
+    const target =
+      rowRefs.current.get(selectedId) ??
+      rowRefs.current.values().next().value ??
+      entriesRegionRef.current;
+    if (!target) return;
+    restoreFocusIdRef.current = null;
+    target.focus({ preventScroll: true });
+  }, [q.data, sel]);
 
   const applyFilters = (e: FormEvent<HTMLFormElement>): void => {
     e.preventDefault();
@@ -160,7 +175,13 @@ export function EntriesPanel(): JSX.Element {
           <Button type="button" variant="outline" onClick={clearFilters}>reset</Button>
         </form>
 
-        <div className="min-h-0 flex-1 overflow-auto rounded-md border border-border">
+        <div
+          ref={entriesRegionRef}
+          role="region"
+          aria-label="Knowledge entries"
+          tabIndex={0}
+          className="min-h-0 flex-1 overflow-auto rounded-md border border-border"
+        >
           {q.isPending && !q.data ? (
             <div className="flex h-full items-center justify-center gap-2 p-5 text-muted-foreground" role="status">
               <Spinner aria-hidden="true" /> <span>Loading entries…</span>
@@ -178,7 +199,7 @@ export function EntriesPanel(): JSX.Element {
           ) : items.length === 0 ? (
             <Empty><EmptyHeader><EmptyTitle>No entries match these filters.</EmptyTitle></EmptyHeader></Empty>
           ) : (
-            <div role="region" aria-label="Knowledge entries" tabIndex={0} className="max-w-full min-w-0 overflow-x-auto">
+            <div className="max-w-full min-w-0 overflow-x-auto">
               <Table aria-label="Knowledge entries">
                 <TableHeader>
                   <TableRow>
@@ -196,6 +217,10 @@ export function EntriesPanel(): JSX.Element {
                     return (
                       <TableRow
                         key={row.id}
+                        ref={(node) => {
+                          if (node) rowRefs.current.set(row.id, node);
+                          else rowRefs.current.delete(row.id);
+                        }}
                         data-state={active ? "selected" : undefined}
                         aria-selected={active}
                         tabIndex={0}
@@ -269,7 +294,15 @@ export function EntriesPanel(): JSX.Element {
           </div>
         ) : null}
 
-        {sel ? <EntryDetail entry={sel} onClose={() => setSel(null)} /> : null}
+        {sel ? (
+          <EntryDetail
+            entry={sel}
+            onClose={() => {
+              restoreFocusIdRef.current = sel.id;
+              setSel(null);
+            }}
+          />
+        ) : null}
       </div>
     </section>
   );

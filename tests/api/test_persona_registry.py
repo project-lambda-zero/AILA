@@ -142,9 +142,18 @@ def test_persona_router_returning_none_lists_persona_less() -> None:
     assert hello.personas == []
 
 
-def test_none_platform_returns_empty_list() -> None:
-    """Endpoint MUST not crash when app.state.platform is not wired."""
-    assert build_persona_registry(None) == []
+def test_none_platform_returns_only_builtin_platform_entry() -> None:
+    """The built-in dante route remains configurable without module wiring."""
+    entries = build_persona_registry(None)
+
+    assert len(entries) == 1
+    platform = entries[0]
+    assert platform.module_id == "platform"
+    assert platform.module_label == "Platform"
+    assert [
+        (persona.voice, persona.role, persona.task_type_options)
+        for persona in platform.personas
+    ] == [("dante", None, ["routing"])]
 
 
 def test_full_registry_shape_matches_contract() -> None:
@@ -159,7 +168,7 @@ def test_full_registry_shape_matches_contract() -> None:
     )
     entries = build_persona_registry(platform)
 
-    assert [e.module_id for e in entries] == ["vr", "malware", "forensics"]
+    assert [e.module_id for e in entries] == ["platform", "vr", "malware", "forensics"]
     for entry in entries:
         # Round-trip validates the response shape the endpoint returns.
         dumped = entry.model_dump()

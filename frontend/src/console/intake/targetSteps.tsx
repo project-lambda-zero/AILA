@@ -2,6 +2,7 @@
  * registered-target picker with workspace filter, review form, and the
  * launch-stage animation list. */
 
+import { useEffect, useRef } from "react";
 import type { JSX } from "react";
 import { Check, Plus } from "lucide-react";
 
@@ -10,7 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Field, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
+import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -30,19 +31,27 @@ export interface TargetStepsProps {
   setInvKind: (k: string) => void;
   auto: boolean;
   setAuto: (fn: (a: boolean) => boolean) => void;
-  budget: number;
-  setBudget: (n: number) => void;
+  budget: string;
+  setBudget: (value: string) => void;
+  budgetError: string | null;
   question: string;
   setQuestion: (q: string) => void;
   targetId: string | null;
   targetName: string;
   targetLine: string;
+  targetSearch: string;
+  setTargetSearch: (query: string) => void;
   workspaceFilter: string;
   setWorkspaceFilter: (id: string) => void;
   workspaceRows: Array<{ id: string; name: string }>;
   targetsState: {
     isLoading: boolean;
     isError: boolean;
+    isFetching?: boolean;
+    hasNextPage?: boolean;
+    isFetchingNextPage?: boolean;
+    onLoadMore?: () => void;
+    onRetry?: () => void;
     matches: TargetRow[];
   };
   onPickKind: (k: string) => void;
@@ -54,15 +63,19 @@ export interface TargetStepsProps {
 
 export function TargetSteps(props: TargetStepsProps): JSX.Element {
   const {
-    cfg, step, kd, hasInv, invKind, setInvKind, auto, setAuto, budget, setBudget,
-    question, setQuestion, targetId, targetName, targetLine,
+    cfg, step, kd, hasInv, invKind, setInvKind, auto, setAuto, budget, setBudget, budgetError,
+    question, setQuestion, targetId, targetName, targetLine, targetSearch, setTargetSearch,
     workspaceFilter, setWorkspaceFilter, workspaceRows, targetsState,
     onPickKind, onPickTarget, onRequestUpload, launchError, stage,
   } = props;
+  const terminalHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  useEffect(() => {
+    if (step >= 3) terminalHeadingRef.current?.focus();
+  }, [step]);
 
   if (step === 0) {
     return (
-      <div className="flex flex-col gap-3">
+      <div id="intake-kind-group" tabIndex={-1} className="flex flex-col gap-3">
         {cfg.groups.map((group) => {
           const items = cfg.kinds.filter((kindDef) => kindDef.g === group[0]);
           return (
@@ -74,7 +87,7 @@ export function TargetSteps(props: TargetStepsProps): JSX.Element {
                     <Button
                       type="button"
                       variant="outline"
-                      className="h-auto min-h-12 justify-start whitespace-normal px-3 py-2 text-left font-mono text-[13px]"
+                      className="h-auto min-h-12 justify-start whitespace-normal px-3 py-2 text-left font-mono text-sm"
                       onClick={(): void => onPickKind(kindDef.k)}
                     >
                       {kindDef.l}
@@ -92,6 +105,19 @@ export function TargetSteps(props: TargetStepsProps): JSX.Element {
   if (step === 1 && kd !== null) {
     return (
       <div className="flex flex-col gap-3">
+        <Field>
+          <FieldLabel htmlFor="target-search">Search registered targets</FieldLabel>
+          <Input
+            id="target-search"
+            type="search"
+            autoComplete="off"
+            value={targetSearch}
+            onChange={(event) => setTargetSearch(event.target.value)}
+            placeholder="Name or exact target ID"
+            aria-describedby="target-search-help"
+          />
+          <FieldDescription id="target-search-help">Search runs on the server across all targets of the selected kind. Your current selection stays visible when it is outside the results.</FieldDescription>
+        </Field>
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs text-muted-foreground">
             <span className="text-primary">kind ·</span> {kd.l}
@@ -102,7 +128,7 @@ export function TargetSteps(props: TargetStepsProps): JSX.Element {
               value={workspaceFilter || "__all_workspaces__"}
               onValueChange={(value) => setWorkspaceFilter(value === null || value === "__all_workspaces__" ? "" : value)}
             >
-              <SelectTrigger aria-label="filter by workspace" title="filter by workspace" className="font-mono text-[13px]">
+              <SelectTrigger aria-label="filter by workspace" title="filter by workspace" className="font-mono text-sm">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -117,7 +143,7 @@ export function TargetSteps(props: TargetStepsProps): JSX.Element {
             <Button
               type="button"
               variant="outline"
-              className="min-h-8 font-mono text-[13px] uppercase"
+              className="min-h-8 font-mono text-sm uppercase"
               onClick={onRequestUpload}
               title="close and open the upload window"
             >
@@ -127,21 +153,22 @@ export function TargetSteps(props: TargetStepsProps): JSX.Element {
           )}
         </div>
         {targetsState.isLoading ? (
-          <div className="flex items-center justify-center gap-2 p-6 text-[13px] text-muted-foreground">
+          <div className="flex items-center justify-center gap-2 p-6 text-sm text-muted-foreground">
             <Spinner aria-label="loading targets" />
             <span>loading targets…</span>
           </div>
         ) : targetsState.isError ? (
           <Alert variant="destructive">
-            <AlertDescription>failed to load targets</AlertDescription>
+            <AlertDescription className="flex flex-wrap items-center gap-2"><span className="flex-1">Failed to load targets. Your search and selection are preserved.</span>{targetsState.onRetry ? <Button type="button" variant="outline" size="sm" onClick={targetsState.onRetry}>Retry</Button> : null}</AlertDescription>
           </Alert>
         ) : targetsState.matches.length === 0 ? (
-          <Card size="sm" className="p-6 text-center text-[13px] leading-relaxed text-muted-foreground">
+          <Card size="sm" className="p-6 text-center text-sm leading-relaxed text-muted-foreground">
             no {kd.l} targets yet.
             {onRequestUpload ? " use “upload new target” above to create one." : ""}
           </Card>
         ) : (
-          <div className="flex max-h-[340px] flex-col gap-1 overflow-auto">
+          <>
+          <div className="flex max-h-[340px] flex-col gap-1 overflow-auto" aria-busy={targetsState.isFetching}>
             {targetsState.matches.map((target) => {
               const selected = target.id === targetId;
               return (
@@ -149,11 +176,11 @@ export function TargetSteps(props: TargetStepsProps): JSX.Element {
                   <Button
                     type="button"
                     variant={selected ? "secondary" : "ghost"}
-                    className="h-auto min-h-12 w-full justify-start gap-2 whitespace-normal px-3 py-2 text-left font-mono text-[13px]"
+                    className="h-auto min-h-12 w-full justify-start gap-2 whitespace-normal px-3 py-2 text-left font-mono text-sm"
                     aria-pressed={selected}
                     onClick={(): void => onPickTarget(target)}
                   >
-                    <span className={`size-1.5 shrink-0 rounded-sm ${selected ? "bg-primary" : "bg-muted-foreground"}`} aria-hidden="true" />
+                    <span data-selection-indicator className="flex size-5 shrink-0 items-center justify-center rounded-full border border-current" aria-hidden="true">{selected ? <Check className="size-4" /> : null}</span>
                     <span className="flex min-w-0 flex-1 flex-col gap-1">
                       <span className="truncate text-foreground">{target.display_name}</span>
                       <span className="text-xs tracking-wide text-muted-foreground">
@@ -163,7 +190,7 @@ export function TargetSteps(props: TargetStepsProps): JSX.Element {
                       {target.analysis_state?.toLowerCase() === "failed" && target.analysis_state_message?.trim() ? (
                         <span
                           data-testid="intake-target-failure-reason"
-                          className="max-h-[66px] overflow-auto whitespace-pre-wrap break-words text-[13px] leading-snug text-destructive"
+                          className="max-h-[66px] overflow-auto whitespace-pre-wrap break-words text-sm leading-snug text-destructive"
                         >
                           {target.analysis_state_message}
                         </span>
@@ -175,6 +202,12 @@ export function TargetSteps(props: TargetStepsProps): JSX.Element {
               );
             })}
           </div>
+          {targetsState.hasNextPage ? (
+            <Button type="button" variant="outline" size="sm" onClick={targetsState.onLoadMore} disabled={targetsState.isFetchingNextPage}>
+              {targetsState.isFetchingNextPage ? "Loading more targets…" : "Load more targets"}
+            </Button>
+          ) : null}
+          </>
         )}
       </div>
     );
@@ -185,7 +218,7 @@ export function TargetSteps(props: TargetStepsProps): JSX.Element {
       <FieldGroup>
         <Card size="sm" className="gap-1 p-3">
           <div className="text-xs uppercase tracking-[0.12em] text-muted-foreground">target</div>
-          <div className="text-[13px] text-foreground">
+          <div className="text-sm text-foreground">
             {kd?.l ?? "—"} <span className="text-muted-foreground">·</span> {targetLine}
           </div>
         </Card>
@@ -193,11 +226,12 @@ export function TargetSteps(props: TargetStepsProps): JSX.Element {
           <FieldLabel htmlFor="initial-question">initial question</FieldLabel>
           <Textarea
             id="initial-question"
+            required
             value={question}
             onChange={(event): void => setQuestion(event.target.value)}
             placeholder="what should AILA find? e.g. memory-safety bugs reachable pre-auth"
             rows={2}
-            className="resize-none text-[13px]"
+            className="resize-none text-sm"
           />
         </Field>
         {hasInv && (
@@ -228,7 +262,7 @@ export function TargetSteps(props: TargetStepsProps): JSX.Element {
               checked={auto}
               onCheckedChange={(checked) => setAuto(() => checked)}
             />
-            <FieldLabel htmlFor="auto-pilot" className="font-mono text-[13px] font-normal uppercase">auto-pilot</FieldLabel>
+            <FieldLabel htmlFor="auto-pilot" className="font-mono text-sm font-normal uppercase">auto-pilot</FieldLabel>
             <Badge variant={auto ? "default" : "secondary"}>{auto ? "on" : "off"}</Badge>
             <FieldHelp text="auto-pilot lets AILA plan and run turns without asking for confirmation each step. turn off to step through every turn manually." />
           </Field>
@@ -236,16 +270,22 @@ export function TargetSteps(props: TargetStepsProps): JSX.Element {
             <FieldLabel htmlFor="budget-usd" className="font-mono text-xs font-normal uppercase text-muted-foreground">budget usd</FieldLabel>
             <Input
               id="budget-usd"
+              name="cost_budget_usd"
               aria-label="budget usd"
               type="number"
-              value={String(budget)}
-              onChange={(event): void => {
-                const value = Number(event.target.value);
-                setBudget(Number.isFinite(value) ? value : 0);
-              }}
-              className="w-24 font-mono text-[13px]"
+              min={0}
+              step={0.01}
+              required
+              autoComplete="off"
+              value={budget}
+              aria-invalid={budgetError ? true : undefined}
+              aria-describedby={`budget-usd-help${budgetError ? " budget-usd-error" : ""}`}
+              onChange={(event): void => setBudget(event.target.value)}
+              className="w-28 font-mono text-sm"
             />
-            <FieldHelp text="hard ceiling for LLM spend on this investigation in USD. defaults to 50; edit before launching to override." />
+            <FieldHelp text="Hard ceiling for LLM spend on this investigation in USD. Use 0 to set a zero-dollar ceiling; blank is not a valid launch value." />
+            <FieldDescription id="budget-usd-help">Non-negative USD amount; fractions are allowed. Zero sets a zero-dollar spending ceiling.</FieldDescription>
+            {budgetError ? <FieldDescription id="budget-usd-error" className="text-destructive">{budgetError}</FieldDescription> : null}
           </Field>
         </div>
       </FieldGroup>
@@ -254,9 +294,16 @@ export function TargetSteps(props: TargetStepsProps): JSX.Element {
 
   return (
     <div className="flex flex-col gap-2">
-      <div className="text-[13px] tracking-wide text-muted-foreground">
-        {`creating investigation · ${targetName || kd?.l || ""}`}
-      </div>
+      <h3 ref={terminalHeadingRef} tabIndex={-1} className="m-0 text-sm font-medium tracking-wide text-muted-foreground">
+        {`Creating investigation · ${targetName || kd?.l || ""}`}
+      </h3>
+      <p className="m-0 text-sm text-muted-foreground" role="status" aria-live="polite" aria-atomic="true">
+        {launchError
+          ? "Investigation creation failed. Retry is focused; your target, question, and budget are preserved."
+          : stage >= cfg.stages.length
+            ? "Preparation stages complete. Waiting for the server response."
+            : `Current stage: ${cfg.stages[Math.max(0, Math.min(stage, cfg.stages.length - 1))]?.[0].replace(/_/g, " ") ?? "starting"}.`}
+      </p>
       {launchError ? (
         <Alert variant="destructive">
           <AlertDescription className="whitespace-pre-wrap break-words">{launchError}</AlertDescription>
@@ -272,10 +319,10 @@ export function TargetSteps(props: TargetStepsProps): JSX.Element {
               {done ? <Check className="size-4 text-primary" /> : running ? <Spinner /> : <span className="size-3 rounded-full border border-border" />}
             </span>
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className={done || running ? "text-[13px] text-foreground" : "text-[13px] text-muted-foreground"}>
+              <span className={done || running ? "text-sm text-foreground" : "text-sm text-muted-foreground"}>
                 {stageDef[0].replace(/_/g, " ")}
               </span>
-              <span className="text-[13px] text-muted-foreground">{stageDef[1]}</span>
+              <span className="text-sm text-muted-foreground">{stageDef[1]}</span>
             </span>
             <Badge variant={done ? "secondary" : running ? "default" : "outline"}>{status}</Badge>
           </Card>

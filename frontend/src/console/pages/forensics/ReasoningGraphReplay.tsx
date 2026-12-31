@@ -64,8 +64,10 @@ export function ReasoningGraphReplay({ projectId, investigationId }: { projectId
   const foundIdx = snapshots.findIndex((s) => s.step_number === selStep);
   const idx = foundIdx === -1 ? snapshots.length - 1 : foundIdx;
   const cur = snapshots[idx];
-  const toStep = diffTo ?? cur.step_number;
-  const fromStep = diffFrom ?? snapshots[Math.max(0, idx - 1)].step_number;
+  const currentStepNumbers = new Set(snapshots.map((snapshot) => snapshot.step_number));
+  const toStep = diffTo !== null && currentStepNumbers.has(diffTo) ? diffTo : cur.step_number;
+  const adjacentStep = snapshots[Math.max(0, idx - 1)].step_number;
+  const fromStep = diffFrom !== null && currentStepNumbers.has(diffFrom) ? diffFrom : adjacentStep;
   const stepOptions = snapshots.map((s) => ({ value: String(s.step_number), label: `step ${s.step_number}` }));
 
   return (

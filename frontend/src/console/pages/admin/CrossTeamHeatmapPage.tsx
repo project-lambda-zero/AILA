@@ -23,7 +23,7 @@ export default function CrossTeamHeatmapPage(props: ModulePageProps): JSX.Elemen
   if (!godTier) {
     return (
       <AdminWindow page={props}>
-        <div className="text-sm text-muted-foreground">Cross-team heatmap is restricted to god-tier admins (admin with no team).</div>
+        <div className="text-sm text-muted-foreground">Cross-team heatmap is available only to platform administrators without a team scope. Contact a platform administrator if you need access.</div>
       </AdminWindow>
     );
   }
@@ -50,11 +50,13 @@ export default function CrossTeamHeatmapPage(props: ModulePageProps): JSX.Elemen
                   return (
                     <span
                       key={field}
-                      title={`${r.team_name} · ${field}: ${r[field]}`}
-                      className="border border-border px-2 py-1 text-right font-mono text-sm text-foreground"
-                      style={{ background: `color-mix(in srgb,var(--accent) ${(share * 85).toFixed(0)}%,transparent)` }}
+                      title={`${r.team_name} · ${field}: ${r[field]} · ${Math.round(share * 100)}% of column maximum`}
+                      className="border border-border bg-card px-2 py-1 text-right font-mono text-sm text-foreground"
                     >
-                      {r[field]}
+                      <span>{r[field]}</span>
+                      <span className="mt-1 block h-1.5 overflow-hidden rounded-sm bg-muted" aria-hidden="true">
+                        <span className="block h-full bg-accent" style={{ width: `${(share * 85).toFixed(0)}%` }} />
+                      </span>
                     </span>
                   );
                 })}
@@ -62,7 +64,7 @@ export default function CrossTeamHeatmapPage(props: ModulePageProps): JSX.Elemen
             ))}
           </div>
         ) : null}
-        <span className="text-sm text-muted-foreground">Cell intensity is each team's share of the column maximum.</span>
+        <span className="text-sm text-muted-foreground">The bar beneath each value shows that team's share of the column maximum (up to 85% of the track); values stay on the standard card surface.</span>
       </Section>
     </AdminWindow>
   );

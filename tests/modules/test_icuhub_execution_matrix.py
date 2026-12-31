@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
@@ -151,11 +152,14 @@ async def _invoke_module(
             AssertionError("Pentest ICUHUB must not enter the ordinary bridge")
         ),
     )
+    campaign = SimpleNamespace(
+        id=allowance.campaign_id,
+        team_id=allowance.team_id,
+    )
     return await pentest_knowledge.run_mcp_call(
-        server_id=allowance.server_id,
-        tool_name=allowance.tool_name,
-        arguments_json=allowance.arguments_json,
-        idempotency_namespace=allowance.id,
+        cast(Any, None),
+        campaign=cast(Any, campaign),
+        allowance=allowance,
         user_id=user_id,
         team_id=team_id,
     )
@@ -206,11 +210,15 @@ async def test_selected_god_tier_exact_principal_reaches_real_module_gateway(
     resolver = AsyncMock(return_value=principal)
     client = _Client(module_id)
     catalog_principals: list[IcuHubExecutionPrincipal] = []
+    catalog_refreshes: list[bool] = []
 
     async def catalog_for(
         call_principal: IcuHubExecutionPrincipal,
+        *,
+        refresh: bool = False,
     ) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
         catalog_principals.append(call_principal)
+        catalog_refreshes.append(refresh)
         return [_SPEC], ("test", module_id)
 
     monkeypatch.setattr(gateway_module, "resolve_icuhub_principal", resolver)
@@ -231,6 +239,8 @@ async def test_selected_god_tier_exact_principal_reaches_real_module_gateway(
         "god-user", team_id="team-selected", grant_id="grant-selected"
     )
     assert catalog_principals == [principal]
+    if module_id == "pentest":
+        assert catalog_refreshes == [True]
     client_factory.assert_awaited_once_with(principal)
     assert len(client.calls) == 1
     assert client.calls[0]["tool_name"] == _TOOL_NAME

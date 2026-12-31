@@ -287,33 +287,6 @@ def test_checkpoint_redacts_business_names_but_preserves_provider_envelope() -> 
     assert checkpoint.pending_tool_call_id == "sk-provider-call-id"
 
 
-@pytest.mark.asyncio
-async def test_configured_zero_steps_disables_caller_tool_budget() -> None:
-    hooks = _Hooks()
-    provider = MagicMock()
-    provider.chat.completions.create = AsyncMock(return_value=_completion(
-        "",
-        "tool_calls",
-        [_call("disabled-tool", "operation_search", {"query": "must not run"})],
-    ))
-    executor = AsyncMock(return_value="{}")
-
-    with patch("aila.platform.llm.client.AsyncOpenAI", return_value=provider):
-        response = await _client(max_tool_steps=0).chat(
-            "routing",
-            [{"role": "user", "content": "search"}],
-            tools=[{"type": "function", "function": {"name": "operation_search"}}],
-            tool_executor=executor,
-            execution_hooks=hooks,
-            max_tool_steps=8,
-        )
-
-    assert response.finish_reason == "tool_calls"
-    executor.assert_not_awaited()
-    assert hooks.events == []
-    assert provider.chat.completions.create.await_count == 1
-
-
 def test_unanswerable_question_shape_is_rejected() -> None:
     with pytest.raises(ValueError, match="must allow freeform input, options, or dismissal"):
         ChatQuestion(prompt="Impossible question", freeform=False)

@@ -11,6 +11,7 @@ from httpx import ASGITransport, AsyncClient
 from aila.api.auth import AuthContext, require_role, require_user_or_api_key
 from aila.api.constants import ROLE_ADMIN
 from aila.api.routers.operations import router
+from aila.platform.operations.errors import OperationSemanticUnavailableError
 from aila.platform.operations.models import OperationContext
 from aila.platform.operations.service import OperationService
 from aila.platform.runtime.tools import ToolRegistry
@@ -77,6 +78,11 @@ async def test_catalog_routes_use_the_authenticated_caller_context(
         assert len(payload["items"]) == 1
         assert payload["module_counts"] == {"platform": 1}
         assert payload["origin_counts"] == {"http": 1}
+        assert payload["search_mode"] == "lexical"
+        assert payload["semantic_status"] == "not_requested"
+        assert payload["catalog_complete"] is True
+        assert payload["catalog_errors"] == []
+        assert payload["next_offset"] is None
         operation_id = payload["items"][0]["operation_id"]
         described = await client.get(f"/operations/{operation_id}")
         assert described.status_code == 200
@@ -96,11 +102,23 @@ async def test_catalog_routes_use_the_authenticated_caller_context(
         assert offset_payload["origin_counts"] == admin_page.json()["data"]["origin_counts"]
         invalid_offset = await client.get("/operations", params={"offset": -1})
         assert invalid_offset.status_code == 422
+        invalid_mode = await client.get("/operations", params={"mode": "fuzzy"})
+        assert invalid_mode.status_code == 422
         admin_operation = next(
             item for item in admin_items if item["binding"].get("path") == "/admin/only"
         )
         app.state.role = "reader"
         forbidden = await client.get(f"/operations/{admin_operation['operation_id']}")
+
+        async def semantic_unavailable(*_args, **_kwargs):
+            raise OperationSemanticUnavailableError("embedding provider unavailable")
+
+        monkeypatch.setattr(service, "search_page", semantic_unavailable)
+        unavailable = await client.get(
+            "/operations", params={"query": "incident", "mode": "semantic"}
+        )
+        assert unavailable.status_code == 503
+        assert unavailable.json()["detail"] == "semantic_unavailable"
 
     assert forbidden.status_code == 403
     assert service.coverage_report.complete

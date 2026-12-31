@@ -34,7 +34,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Empty, EmptyDescription } from "@/components/ui/empty";
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -108,7 +108,7 @@ function parseIntField(text: string, label: string, min: number, max: number): n
   const trimmed = text.trim();
   if (!trimmed) return undefined;
   const n = Number(trimmed);
-  if (!Number.isInteger(n) || n < min || n > max) return `${label} must be an integer ${min}..${max}`;
+  if (!Number.isInteger(n) || n < min || n > max) return `${label} must be a whole number from ${min} to ${max}.`;
   return n;
 }
 
@@ -140,7 +140,7 @@ function AcceptProposalForm({
     if (engineId.trim()) body.engine_id = engineId.trim();
     if (strategyId.trim()) body.strategy_id = strategyId.trim();
     if (reason.trim()) body.decision_reason = reason.trim();
-    const dur = parseIntField(duration, "duration hours", 1, 720);
+    const dur = parseIntField(duration, "Duration (hours)", 1, 720);
     const sys = parseIntField(systemId, "analysis system id", 1, Number.MAX_SAFE_INTEGER);
     const ec = parseJsonObject(engineConfig, "engine config");
     const sc = parseJsonObject(strategyConfig, "strategy config");
@@ -186,8 +186,9 @@ function AcceptProposalForm({
           <Input id={`accept-strategy-${row.id}`} value={strategyId} maxLength={32} placeholder={row.suggested_strategy_id ?? ""} onChange={(event) => setStrategyId(event.target.value)} />
         </Field>
         <Field>
-          <FieldLabel htmlFor={`accept-duration-${row.id}`}>duration hours (1-720)</FieldLabel>
-          <Input id={`accept-duration-${row.id}`} type="number" min={1} max={720} value={duration} placeholder={row.suggested_duration_hours !== null ? String(row.suggested_duration_hours) : ""} onChange={(event) => setDuration(event.target.value)} />
+          <FieldLabel htmlFor={`accept-duration-${row.id}`}>Duration (hours)</FieldLabel>
+          <Input id={`accept-duration-${row.id}`} type="number" min={1} max={720} value={duration} placeholder={row.suggested_duration_hours !== null ? String(row.suggested_duration_hours) : ""} aria-describedby={`accept-duration-help-${row.id}`} onChange={(event) => setDuration(event.target.value)} />
+          <FieldDescription id={`accept-duration-help-${row.id}`}>Enter a whole number from 1 to 720 hours.</FieldDescription>
         </Field>
         <Field>
           <FieldLabel htmlFor={`accept-system-${row.id}`}>analysis system id</FieldLabel>
@@ -222,7 +223,7 @@ function AcceptProposalForm({
       {accept.isError ? <Alert variant="destructive"><AlertDescription>Could not accept the proposal: {errorText(accept.error)}. Your entries are preserved; try again.</AlertDescription></Alert> : null}
       <div className="flex justify-end gap-2">
         <Button type="button" variant="outline" onClick={onClose} disabled={accept.isPending}>cancel</Button>
-        <Button type="button" onClick={submit} disabled={accept.isPending}>{accept.isPending ? "preparing…" : "accept"}</Button>
+        <Button type="button" onClick={submit} disabled={accept.isPending}>{accept.isPending ? "Preparing…" : "Accept proposal"}</Button>
       </div>
     </FieldGroup>
   );
@@ -261,7 +262,7 @@ function RejectProposalForm({
       {reject.isError ? <Alert variant="destructive"><AlertDescription>Could not reject the proposal: {errorText(reject.error)}. Your reason is preserved; try again.</AlertDescription></Alert> : null}
       <div className="flex justify-end gap-2">
         <Button type="button" variant="outline" onClick={onClose} disabled={reject.isPending}>cancel</Button>
-        <Button type="button" variant="destructive" onClick={submit} disabled={reject.isPending || !trimmed}>{reject.isPending ? "rejecting…" : "reject"}</Button>
+        <Button type="button" variant="destructive" onClick={submit} disabled={reject.isPending || !trimmed}>{reject.isPending ? "Rejecting…" : "Reject proposal"}</Button>
       </div>
     </FieldGroup>
   );
@@ -296,8 +297,8 @@ function ProposalCard({ row, targetId }: { row: FuzzProposalRow; targetId: strin
       {row.accepted_campaign_id ? <div className={META_LINE_CSS}>{metaChip("campaign", row.accepted_campaign_id)}</div> : null}
       {pending && decision === null ? (
         <div className="flex gap-2">
-          <Button type="button" size="sm" onClick={() => setDecision("accept")}>accept…</Button>
-          <Button type="button" size="sm" variant="destructive" onClick={() => setDecision("reject")}>reject…</Button>
+          <Button type="button" size="sm" onClick={() => setDecision("accept")}>Review proposal acceptance</Button>
+          <Button type="button" size="sm" variant="destructive" onClick={() => setDecision("reject")}>Review proposal rejection</Button>
         </div>
       ) : null}
       {pending && decision === "accept" ? (

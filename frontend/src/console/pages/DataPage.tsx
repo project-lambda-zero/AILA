@@ -4,7 +4,7 @@
  * the per-row floater viewer. Configs are declared in configs.ts as focused
  * parts (see data/types.ts). */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { JSX, ReactNode } from "react";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -41,14 +41,15 @@ import { inertOutside } from "../useDialogFocus";
 import { ActionModals } from "./data/ActionModals";
 import type { ActionFormState, RevealState } from "./data/ActionModals";
 import { BulkBar } from "./data/BulkBar";
+import type { BulkRowResult } from "./data/BulkBar";
 import { DataPagination } from "./data/DataPagination";
 import { DetailPanel } from "./data/DetailPanel";
 import { FilterBar } from "./data/FilterBar";
 import { RowTable } from "./data/RowTable";
 import { RowViewerWindow } from "./data/RowViewerWindow";
-import { fillTemplate, visibleFields, visibleRowActions } from "./data/rows";
+import { fillTemplate, recordName, visibleFields, visibleRowActions } from "./data/rows";
 import type { ActionBody, DataRow, PageAction, PageConfig } from "./data/types";
-import { PAGE_SIZE, useDataRows } from "./data/useDataRows";
+import { useDataRows } from "./data/useDataRows";
 import FieldForm from "./FieldForm";
 import type { FormSpec } from "./FieldForm";
 import { CREATE_FORMS, EDIT_FORMS } from "./formSpecs";
@@ -98,7 +99,9 @@ interface ConfirmationState {
   description: string;
   confirmLabel: string;
   destructive: boolean;
-  run: () => void;
+  run?: () => void;
+  refresh?: () => Promise<string | null>;
+  refreshError?: string | null;
 }
 
 export default function DataPage(props: DataPageProps): JSX.Element {
@@ -109,11 +112,12 @@ export default function DataPage(props: DataPageProps): JSX.Element {
   const editSpec: FormSpec | undefined = (EDIT_FORMS as Record<string, FormSpec>)[configKey];
   const idField = config.idField ?? "id";
   const isGodTier = useAuth((s) => s.user?.role === "admin" && !s.user?.team_id);
-  const data = useDataRows(config);
+  const data = useDataRows(config, configKey);
   const {
     endpoint, activeScope, scopeParents, setScope, isLoading, isFetching, isPlaceholderData,
-    isError, error, rows, total, columns, numericFields, page, pageCount, setPage,
-    filterVals, setFilter, toggleFilter, setRangeFilter, optionsFor,
+    isError, error, rows, total, columns, numericFields, page, pageSize, pageCount, setPage, setPageSize,
+    filterVals, setFilter, toggleFilter, setRangeFilter, clearFilters, activeFilterCount,
+    sort, cycleSort, sortScope, scanTruncated, optionsFor,
   } = data;
   const filters = config.filters ?? [];
   const pagination = Boolean(config.pagination);
@@ -160,14 +164,19 @@ export default function DataPage(props: DataPageProps): JSX.Element {
     retry: false,
   });
   const deepLinkRow = asRecord(deepLinkQ.data);
+  const deepLinkListRow = deepLinkId !== ""
+    ? data.allRows.find((row) => stableRowId(row, idField) === deepLinkId) ?? null
+    : null;
   useEffect(() => {
-    if (deepLinkRow && deepLinkId !== "") setSelectedId(deepLinkId);
-  }, [deepLinkRow, deepLinkId]);
+    if (deepLinkId !== "" && (deepLinkRow || (!rowEndpoint && deepLinkListRow))) setSelectedId(deepLinkId);
+  }, [deepLinkRow, deepLinkListRow, deepLinkId, rowEndpoint]);
 
   const selectedListRow = selectedId
     ? rows.find((row) => stableRowId(row, idField) === selectedId) ?? null
     : null;
-  const selectedDeepLinkRow = selectedId && selectedId === deepLinkId ? deepLinkRow : null;
+  const selectedDeepLinkRow = selectedId && selectedId === deepLinkId
+    ? deepLinkRow ?? (!rowEndpoint ? deepLinkListRow : null)
+    : null;
   // Always render the newest object for this stable ID. The fetched deep-link
   // row remains available when its record is outside the current list page.
   const sel = selectedListRow ?? selectedDeepLinkRow;
@@ -213,6 +222,9 @@ export default function DataPage(props: DataPageProps): JSX.Element {
 
   // ---- delete only (create/update belong in real typed wizards) --------
   const [confirmation, setConfirmation] = useState<ConfirmationState | null>(null);
+  const [confirmationPending, setConfirmationPending] = useState(false);
+  const [confirmationError, setConfirmationError] = useState<string | null>(null);
+  const confirmationRefreshRunning = useRef(false);
   const confirmationDialogRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!confirmation || !confirmationDialogRef.current) return;
@@ -231,10 +243,20 @@ export default function DataPage(props: DataPageProps): JSX.Element {
     const name = existingRecordName(row);
     const label = name ? (id ? `${name} (${id})` : name) : (id ?? "this record");
     const path = fillTemplate(config.delete, activeScope, id ?? "");
+    const consequence = config.deleteConsequence;
+    if (!consequence) {
+      setConfirmation({
+        title: `Deletion outcome not declared for ${label}`,
+        description: `Record ID: ${id ?? "Not recorded"}. The owning workflow has not declared whether this DELETE permanently deletes or archives the record, its dependent effects, or its recovery path. No request can be sent from this generic dialog. Use the resource's owning workflow so you can make an informed decision.`,
+        confirmLabel: "Unavailable",
+        destructive: true,
+      });
+      return;
+    }
     setConfirmation({
-      title: `Delete ${label}?`,
-      description: `Record ID: ${id ?? "Not recorded"}. The configured DELETE operation may permanently remove or archive this record and affect dependent data. On success, this detail closes and the list refreshes. This console provides no undo action.`,
-      confirmLabel: "delete",
+      title: `${consequence.actionLabel} ${label}?`,
+      description: `Record ID: ${id ?? "Not recorded"}. ${consequence.consequence} ${consequence.recovery}`,
+      confirmLabel: consequence.actionLabel,
       destructive: true,
       run: () => {
         action.reset();
@@ -300,7 +322,35 @@ export default function DataPage(props: DataPageProps): JSX.Element {
     );
   };
 
+  const openRefreshedConfirmation = async (a: PageAction, row: DataRow | null): Promise<void> => {
+    if (!a.refreshConfirmation || confirmationRefreshRunning.current) return;
+    confirmationRefreshRunning.current = true;
+    setConfirmationPending(true);
+    setConfirmationError(null);
+    try {
+      const fresh = await a.refreshConfirmation();
+      if (fresh === null) {
+        setConfirmationError(`Could not refresh the scope for ${a.label}. Retry before confirming; no request was sent.`);
+        return;
+      }
+      setConfirmation({
+        title: a.label,
+        description: fresh,
+        confirmLabel: a.label,
+        destructive: Boolean(a.destructive),
+        refresh: a.refreshConfirmation,
+        run: () => fireAction(a, row),
+      });
+    } catch (refreshError) {
+      setConfirmationError(`Could not refresh the scope for ${a.label}: ${errorText(refreshError)}. Retry before confirming; no request was sent.`);
+    } finally {
+      confirmationRefreshRunning.current = false;
+      setConfirmationPending(false);
+    }
+  };
+
   const doAction = (a: PageAction, row: DataRow | null): void => {
+    setConfirmationError(null);
     if (a.download) {
       const url = fillTemplate(a.endpoint, activeScope, String(row?.[idField] ?? ""));
       window.open(`${API_BASE}${url.startsWith("/") ? url : `/${url}`}`, "_blank", "noopener");
@@ -320,6 +370,10 @@ export default function DataPage(props: DataPageProps): JSX.Element {
       return;
     }
     if (a.confirm) {
+      if (a.refreshConfirmation) {
+        void openRefreshedConfirmation(a, row);
+        return;
+      }
       setConfirmation({
         title: a.label,
         description: a.confirm,
@@ -364,85 +418,117 @@ export default function DataPage(props: DataPageProps): JSX.Element {
   };
 
   // ---- bulk selection ----------------------------------------------------
-  // Selection is ID-based so refreshes and page changes never bind an action
-  // to an obsolete row object. Only loaded rows passing the action's own
-  // visibleRowActions gate are eligible for submission.
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  // Retain immutable row snapshots with stable IDs. Selections made on other
+  // pages are executed from these snapshots instead of becoming false skips.
+  const [selection, setSelection] = useState<ReadonlyMap<string, DataRow>>(new Map());
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
+  const selected = useMemo(() => new Set(selection.keys()), [selection]);
   const [bulkResults, setBulkResults] = useState<string | null>(null);
+  const [bulkOutcomes, setBulkOutcomes] = useState<BulkRowResult[]>([]);
+  const [lastBulk, setLastBulk] = useState<{ action: PageAction; failedIds: string[] } | null>(null);
   const [bulkPending, setBulkPending] = useState(false);
   const bulkRunning = useRef(false);
+  const clearBulkFeedback = (): void => {
+    setBulkResults(null);
+    setBulkOutcomes([]);
+    setLastBulk(null);
+  };
   const toggleRow = (row: DataRow): void => {
     const id = stableRowId(row, idField);
     if (!id) return;
-    setBulkResults(null);
-    setSelected((cur) => {
-      const next = new Set(cur);
+    clearBulkFeedback();
+    setSelection((current) => {
+      const next = new Map(current);
       if (next.has(id)) next.delete(id);
-      else next.add(id);
+      else next.set(id, row);
       return next;
     });
   };
   const toggleAll = (): void => {
-    setBulkResults(null);
-    setSelected((cur) => {
-      const pageIds = rows
-        .map((row) => stableRowId(row, idField))
-        .filter((id): id is string => id !== null);
-      const allPageRowsSelected = pageIds.length > 0 && pageIds.every((id) => cur.has(id));
-      const next = new Set(cur);
-      // This control is explicitly page-scoped. Merge or remove only these
-      // stable IDs; selections made on other pages remain intact.
-      for (const id of pageIds) {
+    clearBulkFeedback();
+    setSelection((current) => {
+      const pageRows = rows.flatMap((row) => {
+        const id = stableRowId(row, idField);
+        return id ? [[id, row] as const] : [];
+      });
+      const allPageRowsSelected = pageRows.length > 0 && pageRows.every(([id]) => current.has(id));
+      const next = new Map(current);
+      for (const [id, row] of pageRows) {
         if (allPageRowsSelected) next.delete(id);
-        else next.add(id);
+        else next.set(id, row);
       }
       return next;
     });
   };
-  const bulkPlan = (a: PageAction): {
+  // A polling refresh supplies a newer snapshot for eligibility and labels;
+  // selection on any other page remains intact.
+  useEffect(() => {
+    setSelection((current) => {
+      let changed = false;
+      const next = new Map(current);
+      for (const row of rows) {
+        const id = stableRowId(row, idField);
+        if (id && next.has(id) && next.get(id) !== row) {
+          next.set(id, row);
+          changed = true;
+        }
+      }
+      return changed ? next : current;
+    });
+  }, [rows, idField]);
+
+  const bulkPlan = (a: PageAction, ids = Array.from(selection.keys())): {
     eligible: string[];
-    ineligible: string[];
-    skipped: string[];
+    skipped: BulkRowResult[];
   } => {
     const eligible: string[] = [];
-    const ineligible: string[] = [];
-    const skipped: string[] = [];
-    for (const id of selected) {
-      const row = rows.find((candidate) => stableRowId(candidate, idField) === id);
+    const skipped: BulkRowResult[] = [];
+    for (const id of ids) {
+      const row = selectionRef.current.get(id);
+      const label = row ? recordName(row, columns, idField) : id;
       if (!row) {
-        skipped.push(id);
+        skipped.push({ id, label, outcome: "skipped", reason: "The record is no longer available." });
       } else if (visibleRowActions([a], row).length === 1) {
         eligible.push(id);
       } else {
-        ineligible.push(id);
+        skipped.push({ id, label, outcome: "ineligible", reason: `The record's current state does not allow ${a.label}.` });
       }
     }
-    return { eligible, ineligible, skipped };
+    return { eligible, skipped };
   };
-  const bulkPreviews: string[] = [];
-  if (selected.size > 0) {
-    for (const a of bulkActions) {
-      const plan = bulkPlan(a);
-      bulkPreviews.push(
-        `${a.label}: ${plan.eligible.length} eligible, ${plan.ineligible.length} ineligible, ${plan.skipped.length} skipped`,
-      );
-    }
-  }
+  const bulkPreviews = selected.size > 0
+    ? bulkActions.map((action) => {
+        const plan = bulkPlan(action);
+        return `${action.label}: ${plan.eligible.length} eligible, ${plan.skipped.length} skipped across all selected pages`;
+      })
+    : [];
   const bulkPreview = bulkPreviews.length > 0 ? bulkPreviews.join(" · ") : null;
 
-  const executeBulk = async (a: PageAction, eligible: string[], skippedIds: string[]): Promise<void> => {
+  const executeBulk = async (a: PageAction, eligible: string[], initialOutcomes: BulkRowResult[]): Promise<void> => {
+    if (bulkRunning.current) return;
     bulkRunning.current = true;
     setBulkPending(true);
     setBulkResults(null);
+    const outcomes = [...initialOutcomes];
     const succeededIds: string[] = [];
     const failedIds: string[] = [];
     try {
       for (const id of eligible) {
+        const row = selectionRef.current.get(id);
+        const label = row ? recordName(row, columns, idField) : id;
         try {
-          await action.mutateAsync({ path: a.endpoint.replace("{id}", encodeURIComponent(id)), method: a.method, body: a.body, includeIcuHubGrant: a.includeIcuHubGrant });
+          await action.mutateAsync({
+            path: fillTemplate(a.endpoint, activeScope, id),
+            method: a.method,
+            body: a.body,
+            includeIcuHubGrant: a.includeIcuHubGrant,
+          });
           succeededIds.push(id);
-        } catch {
+          outcomes.push({ id, label, outcome: "succeeded" });
+        } catch (rowError) {
           failedIds.push(id);
+          outcomes.push({ id, label, outcome: "failed", reason: errorText(rowError) });
         }
       }
     } finally {
@@ -451,39 +537,75 @@ export default function DataPage(props: DataPageProps): JSX.Element {
       action.reset();
     }
 
-    // Successful IDs leave the selection. Failed, ineligible, and currently
-    // unavailable IDs remain selected so the operator can correct and retry.
-    setSelected((cur) => {
-      const next = new Set(cur);
+    setSelection((current) => {
+      const next = new Map(current);
       for (const id of succeededIds) next.delete(id);
-      for (const id of [...failedIds, ...skippedIds]) next.add(id);
       return next;
     });
-    setBulkResults(`${succeededIds.length} succeeded, ${failedIds.length} failed, ${skippedIds.length} skipped`);
+    setBulkOutcomes(outcomes);
+    setLastBulk(failedIds.length > 0 ? { action: a, failedIds } : null);
+    const skippedCount = initialOutcomes.length;
+    setBulkResults(`${succeededIds.length} succeeded, ${failedIds.length} failed, ${skippedCount} skipped`);
   };
 
-  const doBulk = (a: PageAction): void => {
-    if (selected.size === 0 || bulkRunning.current) return;
+  const doBulk = (a: PageAction, onlyIds?: string[]): void => {
+    if (selection.size === 0 || bulkRunning.current || (onlyIds && onlyIds.length === 0)) return;
     del.reset();
     action.reset();
-    const plan = bulkPlan(a);
-    const skippedIds = [...plan.ineligible, ...plan.skipped];
+    const plan = bulkPlan(a, onlyIds);
     if (plan.eligible.length === 0) {
-      setBulkResults(`0 succeeded, 0 failed, ${skippedIds.length} skipped`);
+      setBulkOutcomes(plan.skipped);
+      setBulkResults(`0 succeeded, 0 failed, ${plan.skipped.length} skipped`);
       return;
     }
     if (a.confirm) {
-      const message = `${a.confirm} (${plan.eligible.length} eligible, ${plan.ineligible.length} ineligible, ${plan.skipped.length} skipped)`;
+      const message = `${a.confirm} ${plan.eligible.length} eligible records across all selected pages will each be processed exactly once. ${plan.skipped.length} selected records are ineligible and will not be submitted.`;
       setConfirmation({
         title: a.label,
         description: message,
         confirmLabel: a.label,
         destructive: Boolean(a.destructive),
-        run: () => executeBulk(a, plan.eligible, skippedIds),
+        run: () => executeBulk(a, plan.eligible, plan.skipped),
       });
       return;
     }
-    void executeBulk(a, plan.eligible, skippedIds);
+    void executeBulk(a, plan.eligible, plan.skipped);
+  };
+
+  const confirmCurrentAction = async (): Promise<void> => {
+    const pending = confirmation;
+    if (!pending?.run || confirmationRefreshRunning.current) return;
+    if (!pending.refresh) {
+      setConfirmation(null);
+      pending.run();
+      return;
+    }
+    confirmationRefreshRunning.current = true;
+    setConfirmationPending(true);
+    try {
+      const fresh = await pending.refresh();
+      if (fresh === null) {
+        setConfirmation((current) => current === pending
+          ? { ...current, refreshError: "The current scope could not be verified. No request was sent. Retry or cancel." }
+          : current);
+        return;
+      }
+      if (fresh !== pending.description) {
+        setConfirmation((current) => current === pending
+          ? { ...current, description: fresh, refreshError: "The scope changed. Review the updated count and confirm again; no request was sent." }
+          : current);
+        return;
+      }
+      setConfirmation(null);
+      pending.run();
+    } catch (refreshError) {
+      setConfirmation((current) => current === pending
+        ? { ...current, refreshError: `Scope refresh failed: ${errorText(refreshError)}. No request was sent.` }
+        : current);
+    } finally {
+      confirmationRefreshRunning.current = false;
+      setConfirmationPending(false);
+    }
   };
 
   // Keep retained rows visible during page/filter requests. The status and
@@ -541,6 +663,11 @@ export default function DataPage(props: DataPageProps): JSX.Element {
         bulkEnabled={bulkActions.length > 0}
         groupBy={config.groupBy}
         onRowActivate={onRowActivate}
+        sort={sort}
+        onSort={cycleSort}
+        sortScope={sortScope}
+        sortableFields={config.serverSort ? new Set(columns.filter((column) =>
+          config.serverSort?.fields.includes(column.serverSortField ?? column.field)).map((column) => column.field)) : undefined}
       />
     </>
   );
@@ -604,32 +731,49 @@ export default function DataPage(props: DataPageProps): JSX.Element {
           setFilter={setFilter}
           toggleFilter={toggleFilter}
           setRangeFilter={setRangeFilter}
+          clearFilters={clearFilters}
+          activeFilterCount={activeFilterCount}
           optionsFor={optionsFor}
           toolbarExtra={toolbarExtra}
           pageActions={config.pageActions ?? []}
           onPageAction={(a) => doAction(a, null)}
-          actionPending={action.isPending || bulkPending}
+          actionPending={action.isPending || bulkPending || confirmationPending}
         />
         <BulkBar
           selectedCount={selected.size}
+          currentPageSelectedCount={rows.filter((row) => {
+            const id = stableRowId(row, idField);
+            return id !== null && selected.has(id);
+          }).length}
           bulkActions={bulkActions}
           actionPending={action.isPending || bulkPending}
           onBulk={doBulk}
           onClear={() => {
-            setSelected(new Set());
-            setBulkResults(null);
+            setSelection(new Map());
+            clearBulkFeedback();
           }}
           results={bulkResults ?? bulkPreview}
+          outcomes={bulkOutcomes}
+          onRetryFailed={() => {
+            if (lastBulk) doBulk(lastBulk.action, lastBulk.failedIds);
+          }}
         />
+        {scanTruncated ? (
+          <Alert>
+            <AlertTitle>Collection scan is bounded</AlertTitle>
+            <AlertDescription>Only the first 1,000 rows were downloaded for client-only filters and sorting. Refine the view or use a server-supported filter to narrow the collection; no claim is made about rows beyond this bound.</AlertDescription>
+          </Alert>
+        ) : null}
         <div className="data-table-scroll" aria-busy={retainingRows}>{listInner}</div>
         {pagination ? (
           <DataPagination
             label={`${config.title} pagination`}
             page={page}
             pageCount={pageCount}
-            pageSize={PAGE_SIZE}
+            pageSize={pageSize}
             total={total}
             setPage={setPage}
+            setPageSize={setPageSize}
           />
         ) : null}
       </section>
@@ -648,6 +792,7 @@ export default function DataPage(props: DataPageProps): JSX.Element {
           onOpenViewer={openViewer}
           onOpenPage={onOpenPage}
           onClose={closeDetail}
+          containerRef={pageRef}
         />
       ) : null}
     </div>
@@ -686,6 +831,12 @@ export default function DataPage(props: DataPageProps): JSX.Element {
       footerExtras={statusStrip}
     >
       <main ref={pageRef} className="data-page">
+        {confirmationError ? (
+          <Alert variant="destructive">
+            <AlertTitle>Action scope needs refresh</AlertTitle>
+            <AlertDescription>{confirmationError}</AlertDescription>
+          </Alert>
+        ) : null}
         {mutationError ? (
           <Alert className="data-mutation-error" variant="destructive" aria-atomic="true">
             <AlertTitle>{mutationErrorLabel}</AlertTitle>
@@ -711,7 +862,7 @@ export default function DataPage(props: DataPageProps): JSX.Element {
             ) ?? []);
             return controls.find((element) => element.tabIndex >= 0 && element.closest("[hidden], [aria-hidden='true']") === null) ?? null;
           }}
-          className="max-h-[90vh] overflow-y-auto sm:max-w-2xl"
+          className="max-h-[calc(100vh-1rem)] max-h-[calc(100dvh-1rem)] overflow-y-auto sm:max-w-2xl"
         >
           {activeSpec ? (
             <FieldForm
@@ -744,26 +895,31 @@ export default function DataPage(props: DataPageProps): JSX.Element {
       <AlertDialog
         open={confirmation !== null}
         onOpenChange={(open) => {
-          if (!open) setConfirmation(null);
+          if (!open && !confirmationPending) setConfirmation(null);
         }}
       >
-        <AlertDialogContent ref={confirmationDialogRef} aria-modal="true">
+        <AlertDialogContent ref={confirmationDialogRef} aria-modal="true" aria-busy={confirmationPending}>
           <AlertDialogHeader>
             <AlertDialogTitle>{confirmation?.title}</AlertDialogTitle>
-            <AlertDialogDescription>{confirmation?.description}</AlertDialogDescription>
+            <AlertDialogDescription>
+              {confirmation?.description}
+              {confirmation?.refreshError ? <span className="mt-2 block text-destructive">{confirmation.refreshError}</span> : null}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>cancel</AlertDialogCancel>
-            <AlertDialogAction
-              variant={confirmation?.destructive ? "destructive" : "default"}
-              onClick={() => {
-                const pending = confirmation;
-                setConfirmation(null);
-                pending?.run();
-              }}
-            >
-              {confirmation?.confirmLabel}
-            </AlertDialogAction>
+            <AlertDialogCancel disabled={confirmationPending}>cancel</AlertDialogCancel>
+            {confirmation?.run ? (
+              <AlertDialogAction
+                variant={confirmation.destructive ? "destructive" : "default"}
+                disabled={confirmationPending}
+                onClick={(event) => {
+                  event.preventDefault();
+                  void confirmCurrentAction();
+                }}
+              >
+                {confirmationPending ? "Refreshing scope…" : confirmation.confirmLabel}
+              </AlertDialogAction>
+            ) : null}
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

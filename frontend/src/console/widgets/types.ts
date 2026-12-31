@@ -56,6 +56,8 @@ export interface WidgetProps {
   boundId: string | null;
   onOpenPage: (module: string, section: string, label: string, investigationId?: string | null) => void;
   onUnbind?: () => void;
+  /** Minimize the widget and return focus to the visible workstream composer. */
+  onReviewInChat?: () => void;
 }
 
 /** Catalog metadata + renderer for one widget kind. `canFullscreen` is false

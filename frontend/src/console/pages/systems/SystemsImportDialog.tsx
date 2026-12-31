@@ -20,6 +20,38 @@ interface SystemsImportDialogProps {
   onClose: () => void;
 }
 
+interface FailedRowDraft {
+  rowIndex: number;
+  reason: string;
+  fields: SystemCreateRequest;
+  secrets: { privateKey: string; password: string; passphrase: string };
+}
+
+function nonsecretRow(row: SystemCreateRequest | undefined, fallbackName: string): SystemCreateRequest {
+  const fields = { ...(row ?? { name: fallbackName, host: "" }) };
+  delete fields.private_key;
+  delete fields.password;
+  delete fields.private_key_passphrase;
+  return fields;
+}
+
+function csvCell(value: string | number | undefined): string {
+  const text = String(value ?? "");
+  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+}
+
+function downloadFailedRows(rows: FailedRowDraft[]): void {
+  const header = ["name", "host", "username", "port", "distro", "description", "role"];
+  const lines = rows.map(({ fields }) => [fields.name, fields.host, fields.username, fields.port, fields.distro, fields.description, fields.role].map(csvCell).join(","));
+  const blob = new Blob([[header.join(","), ...lines].join("\r\n")], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = "systems-import-failed.csv";
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
 export default function SystemsImportDialog(props: SystemsImportDialogProps): JSX.Element {
   const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -28,10 +60,12 @@ export default function SystemsImportDialog(props: SystemsImportDialogProps): JS
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<SystemCSVImportResponse | null>(null);
+  const [failedRows, setFailedRows] = useState<FailedRowDraft[]>([]);
 
   const clearOutcome = (): void => {
     setError(null);
     setResult(null);
+    setFailedRows([]);
   };
 
   const chooseFile = async (event: ChangeEvent<HTMLInputElement>): Promise<void> => {
@@ -58,23 +92,23 @@ export default function SystemsImportDialog(props: SystemsImportDialogProps): JS
     }
   };
 
-  const doImport = async (): Promise<void> => {
-    clearOutcome();
+  const runImport = async (body: SystemCreateRequest[], retry: boolean): Promise<void> => {
+    setError(null);
     setBusy(true);
-    let body: SystemCreateRequest[];
-    try {
-      body = parseSystemsCsv(source);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "The CSV could not be parsed.");
-      setBusy(false);
-      return;
-    }
-
     try {
       const response = await importSystemsCsv({ systems: body });
-      setResult(response);
-      // Do not leave plaintext credentials in component state after the server
-      // has consumed them. Failed rows remain actionable in the result table.
+      setResult((current) => retry && current
+        ? { created: [...current.created, ...response.created], errors: response.errors }
+        : response);
+      setFailedRows(response.errors.map((row) => ({
+        rowIndex: row.row_index,
+        reason: row.reason,
+        fields: nonsecretRow(body[row.row_index], row.name),
+        secrets: { privateKey: "", password: "", passphrase: "" },
+      })));
+      // The original source and all submitted secrets are released after every
+      // server response. Rejected rows retain only structured nonsecret data;
+      // any credential needed for a retry must be entered again explicitly.
       setSource("");
       setFileName(null);
       if (fileInputRef.current) fileInputRef.current.value = "";
@@ -83,11 +117,45 @@ export default function SystemsImportDialog(props: SystemsImportDialogProps): JS
         void queryClient.invalidateQueries({ queryKey: ["topology"] });
       }
     } catch (caught) {
-      // Keep the source available for correction after transport/API failure.
+      // Keep source or corrected failed rows available after transport failure.
       setError(apiErrDetail(caught));
     } finally {
       setBusy(false);
     }
+  };
+
+  const doImport = async (): Promise<void> => {
+    clearOutcome();
+    let body: SystemCreateRequest[];
+    try {
+      body = parseSystemsCsv(source);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "The CSV could not be parsed.");
+      return;
+    }
+    await runImport(body, false);
+  };
+
+  const retryFailed = async (): Promise<void> => {
+    const body = failedRows.map(({ fields, secrets }) => ({
+      ...fields,
+      ...(secrets.privateKey.trim() ? { private_key: secrets.privateKey } : {}),
+      ...(secrets.password ? { password: secrets.password } : {}),
+      ...(secrets.passphrase ? { private_key_passphrase: secrets.passphrase } : {}),
+    }));
+    await runImport(body, true);
+  };
+
+  const updateFailedRow = (index: number, field: keyof SystemCreateRequest, value: string): void => {
+    setFailedRows((current) => current.map((row, rowIndex) => rowIndex === index
+      ? { ...row, fields: { ...row.fields, [field]: field === "port" ? (value === "" ? undefined : Number(value)) : value } }
+      : row));
+  };
+
+  const updateFailedSecret = (index: number, field: keyof FailedRowDraft["secrets"], value: string): void => {
+    setFailedRows((current) => current.map((row, rowIndex) => rowIndex === index
+      ? { ...row, secrets: { ...row.secrets, [field]: value } }
+      : row));
   };
 
   return (
@@ -100,7 +168,7 @@ export default function SystemsImportDialog(props: SystemsImportDialogProps): JS
           <button type="button" className="vuln-btn" onClick={props.onClose} disabled={busy}>
             {result ? "Done" : "Cancel"}
           </button>
-          <button type="button" className="vuln-btn vuln-btn--primary" onClick={() => void doImport()} disabled={busy}>
+          <button type="button" className="vuln-btn vuln-btn--primary" onClick={() => void doImport()} disabled={busy || result !== null}>
             {busy ? "Importing…" : "Import systems"}
           </button>
         </div>
@@ -183,17 +251,63 @@ export default function SystemsImportDialog(props: SystemsImportDialogProps): JS
             ) : null}
 
             {result.errors.length > 0 ? (
-              <div className="ui-value-table">
-                <div className="ui-value-table__region" role="region" aria-label="Rejected system rows" tabIndex={0}>
-                  <table>
-                    <caption>Rejected rows. Import row numbers exclude the header and start at 1.</caption>
-                    <thead><tr><th scope="col">Import row</th><th scope="col">Name</th><th scope="col">Reason</th></tr></thead>
-                    <tbody>
-                      {result.errors.map((row) => (
-                        <tr key={row.row_index}><td>{row.row_index + 1}</td><th scope="row">{row.name || "Unnamed"}</th><td>{row.reason}</td></tr>
-                      ))}
-                    </tbody>
-                  </table>
+              <div className="vuln-stack">
+                <div className="ui-value-table">
+                  <div className="ui-value-table__region" role="region" aria-label="Rejected system rows" tabIndex={0}>
+                    <table>
+                      <caption>Rejected rows. Correct them below, then retry only these rows. Import row numbers exclude the header.</caption>
+                      <thead><tr><th scope="col">Import row</th><th scope="col">Name</th><th scope="col">Reason</th></tr></thead>
+                      <tbody>
+                        {failedRows.map((row) => (
+                          <tr key={`${row.rowIndex}:${row.fields.name}`}><td>{row.rowIndex + 1}</td><th scope="row">{row.fields.name || "Unnamed"}</th><td>{row.reason}</td></tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+
+                {failedRows.map((row, index) => {
+                  const rowNumber = row.rowIndex + 1;
+                  const textField = (field: "name" | "host" | "username" | "distro" | "description" | "role", label: string): JSX.Element => (
+                    <label className="vuln-field-label">
+                      {label} for failed row {rowNumber}
+                      <input className="vuln-input" value={row.fields[field] ?? ""} onChange={(event) => updateFailedRow(index, field, event.target.value)} disabled={busy} />
+                    </label>
+                  );
+                  return (
+                    <fieldset key={`editor-${row.rowIndex}-${index}`} className="vuln-stack" disabled={busy}>
+                      <legend className="vuln-field-label">Correct failed import row {rowNumber}</legend>
+                      {textField("name", "Name")}
+                      {textField("host", "Host")}
+                      {textField("username", "Username")}
+                      <label className="vuln-field-label">
+                        Port for failed row {rowNumber}
+                        <input className="vuln-input" type="number" min={1} max={65535} step={1} value={row.fields.port ?? ""} onChange={(event) => updateFailedRow(index, "port", event.target.value)} />
+                      </label>
+                      {textField("distro", "Distribution")}
+                      {textField("description", "Description")}
+                      {textField("role", "Role")}
+                      <p className="vuln-help">Credentials from the original import were discarded. Re-enter only credentials required for this row.</p>
+                      <label className="vuln-field-label">
+                        Private key for failed row {rowNumber} (optional)
+                        <textarea className="vuln-textarea vuln-textarea--code" rows={3} value={row.secrets.privateKey} onChange={(event) => updateFailedSecret(index, "privateKey", event.target.value)} autoComplete="off" />
+                      </label>
+                      <label className="vuln-field-label">
+                        Password for failed row {rowNumber} (optional)
+                        <input className="vuln-input" type="password" value={row.secrets.password} onChange={(event) => updateFailedSecret(index, "password", event.target.value)} autoComplete="new-password" />
+                      </label>
+                      <label className="vuln-field-label">
+                        Key passphrase for failed row {rowNumber} (optional)
+                        <input className="vuln-input" type="password" value={row.secrets.passphrase} onChange={(event) => updateFailedSecret(index, "passphrase", event.target.value)} autoComplete="new-password" />
+                      </label>
+                    </fieldset>
+                  );
+                })}
+                <div className="vuln-actions">
+                  <button type="button" className="vuln-btn" onClick={() => downloadFailedRows(failedRows)} disabled={busy}>Download failed rows as CSV</button>
+                  <button type="button" className="vuln-btn vuln-btn--primary" onClick={() => void retryFailed()} disabled={busy || failedRows.length === 0}>
+                    {busy ? "Retrying…" : `Retry ${failedRows.length} failed ${failedRows.length === 1 ? "row" : "rows"} only`}
+                  </button>
                 </div>
               </div>
             ) : null}

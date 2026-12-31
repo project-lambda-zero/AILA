@@ -38,7 +38,7 @@ export function RecipientsEditor({
   return (
     <FieldGroup>
       <FieldDescription>
-        recipients receive the generated report on every fire. each address must be a valid email; invalid entries stay in the input.
+        Each recipient receives the generated report after every scheduled run. Invalid entries stay in the input for correction.
       </FieldDescription>
       <Field data-invalid={invalid || undefined}>
         <div className="flex items-center gap-1.5">
@@ -62,7 +62,7 @@ export function RecipientsEditor({
           />
           <Button type="button" onClick={add}><Plus aria-hidden="true" />add</Button>
         </div>
-        {invalid ? <FieldError errors={[{ message: "not a valid email" }]} /> : null}
+        {invalid ? <FieldError errors={[{ message: "Enter a valid email address, such as name@example.com." }]} /> : null}
       </Field>
       {recipients.length > 0 ? (
         <div className="flex flex-wrap gap-1.5">
@@ -82,7 +82,6 @@ export function RecipientsEditor({
           ))}
         </div>
       ) : null}
-      <FieldDescription>recipients receive the generated report on every fire.</FieldDescription>
     </FieldGroup>
   );
 }

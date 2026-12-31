@@ -59,6 +59,37 @@ Run the following commands from `infra/utilities/`. Pass the repository-root `.e
 
 The full base file supplies in-cluster database and Redis defaults when their URLs are unset. Explicit `.env` URLs override those defaults. Compose `environment:` entries override values supplied by `env_file:`; `--env-file` also drives `${...}` interpolation.
 
+### Disposable sandbox-host live acceptance
+
+Use only an authorized, disposable Linux VM with Docker Engine, Docker Compose, cgroup v2, and permission to run privileged nested DinD. The container registers binfmt handlers and affects the VM kernel; it never mounts the production host's Docker socket. Set `AILA_SANDBOX_SSH_PUBLIC_KEY` to the operator public key and keep the matching private key outside the repository. The default SSH binding is `127.0.0.1:2222`; use `AILA_SANDBOX_SSH_BIND` and `AILA_SANDBOX_SSH_PORT` to change it deliberately.
+
+From `infra/utilities/`, build and recreate the profile-gated host:
+
+```bash
+docker compose --env-file ../../.env -f docker-compose.sandbox-host.yml \
+  --profile sandbox-host-disposable up --build --force-recreate -d
+```
+
+Wait for its health check, configure a dedicated `known_hosts` file from the recreated host key, and run the real smoke test from the repository root with an immutable DinD image digest:
+
+```bash
+PYTHONPATH=src python tools/pentest/smoke_live_oci.py \
+  --host 127.0.0.1 --user aila --port 2222 \
+  --private-key /secure/operator/aila_sandbox_key \
+  --known-hosts /secure/operator/aila_sandbox_known_hosts \
+  --dind-image docker@sha256:<64-hex-image-digest> \
+  --cgroup-parent "${AILA_SANDBOX_CGROUP_PARENT:-system.slice}" \
+  --output build/pentest-live-acceptance.json
+```
+
+Live acceptance remains incomplete until this command passes against the recreated host and the evidence file has been reviewed. Static tests and a healthy Compose container are not substitutes. Remove the privileged host, its volume, and pulled inner images afterward:
+
+```bash
+cd infra/utilities
+docker compose --env-file ../../.env -f docker-compose.sandbox-host.yml \
+  --profile sandbox-host-disposable down -v
+```
+
 **Frontend support limitation:** the root manifest requires Node.js 22.22.0 or newer, but `docker-compose.full.yml` currently runs its Vite frontend in `node:20-bookworm-slim`. That container does not satisfy the declared frontend engine requirement and is not a supported production console path as shipped. This limitation applies wherever the full base or its development/ICUHUB layers start `frontend`. Use a host-built static console with the Nginx overlay and `--scale frontend=0` for the supported production path. Do not describe the Vite container as supported until its image is updated and the resulting frontend is verified. The API, database, Redis, audit-mcp, and worker services do not depend on that frontend image.
 
 ### Fresh full-stack bootstrap

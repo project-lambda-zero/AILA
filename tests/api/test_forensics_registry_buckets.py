@@ -60,6 +60,7 @@ class _Req:
 @pytest.mark.usefixtures("test_db", "_no_limiter")
 async def test_each_emitted_row_lands_in_its_bucket() -> None:
     suffix = uuid4().hex[:8]
+    team_id = f"team-{suffix}"
     async with async_session_scope() as session:
         system = ManagedSystemRecord(name=f"sys-{suffix}", host="10.0.0.1", username="u")
         session.add(system)
@@ -67,6 +68,7 @@ async def test_each_emitted_row_lands_in_its_bucket() -> None:
         assert system.id is not None
         project = ForensicsProjectRecord(
             name=f"proj-{suffix}", system_id=system.id, evidence_directory=f"/evidence/{suffix}",
+            team_id=team_id,
         )
         session.add(project)
         await session.flush()
@@ -83,7 +85,7 @@ async def test_each_emitted_row_lands_in_its_bucket() -> None:
         route.endpoint for route in create_forensics_router().routes
         if isinstance(route, APIRoute) and route.path == "/projects/{project_id}/registry-analysis"
     )
-    auth = AuthContext(user_id="admin", role="admin", auth_type="user", team_id=None)
+    auth = AuthContext(user_id=f"operator-{suffix}", role="operator", auth_type="user", team_id=team_id)
     analysis = (await endpoint(_Req(), project_id, auth=auth)).data.model_dump()
 
     placed = {

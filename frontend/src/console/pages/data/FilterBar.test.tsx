@@ -20,6 +20,8 @@ function filterBarProps(overrides: Partial<FilterBarProps> = {}): FilterBarProps
     setFilter: vi.fn(),
     toggleFilter: vi.fn(),
     setRangeFilter: vi.fn(),
+    clearFilters: vi.fn(),
+    activeFilterCount: 0,
     optionsFor: () => ({ options: [], loading: false }),
     pageActions: [],
     onPageAction: vi.fn(),
@@ -96,6 +98,13 @@ describe("FilterBar controls", () => {
     expect(screen.getByRole("button", { name: "One" }).getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "Two" }));
     expect(toggleFilter).toHaveBeenCalledWith("tags", "two");
+  });
+
+  it("clears every active category through one action", () => {
+    const clearFilters = vi.fn();
+    render(<FilterBar {...filterBarProps({ clearFilters, activeFilterCount: 2 })} />);
+    fireEvent.click(screen.getByRole("button", { name: "Clear all 2 filters" }));
+    expect(clearFilters).toHaveBeenCalledOnce();
   });
 
   it("renders page actions and toolbar extras without filters and disables pending actions", () => {

@@ -42,10 +42,6 @@
 }
 
 @media (max-width: 900px) {
-  .shell-root .shell-topbar .workstream-tabs {
-    margin-right: 124px;
-  }
-
   .shell-root .shell-topbar .workstream-tab.is-active {
     width: 220px;
     min-width: 220px;
@@ -94,5 +90,28 @@
     flex-basis: 36px;
     width: 36px;
     min-width: 36px;
+  }
+}
+
+/* This file loads after workstream-shell.css. Keep these final, equally
+ * specific rules after the 480px compact fallback so coarse pointers win. */
+@media (any-pointer: coarse), (pointer: coarse) {
+  .shell-root .shell-topbar .workstream-tabs {
+    padding-top: 5px;
+  }
+
+  .shell-root .shell-topbar .workstream-tabs__overflow,
+  .shell-root .shell-topbar .workstream-tabs__new {
+    flex: 0 0 44px;
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 900px) {
+  .shell-root .shell-topbar .workstream-tabs {
+    margin-right: 0;
   }
 }

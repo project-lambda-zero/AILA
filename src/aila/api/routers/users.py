@@ -755,6 +755,7 @@ async def update_user(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"User '{user_id}' not found")
 
         changes: dict = {}
+        previous_team_id = getattr(user, "team_id", None)
         if body.email is not None:
             changes["email"] = body.email
             user.email = body.email
@@ -800,6 +801,12 @@ async def update_user(
         from aila.api.auth_cache import get_auth_cache
 
         await get_auth_cache().invalidate(f"user:{user_id}")
+
+    if changes.keys() & {"role", "team_id", "is_active"}:
+        from aila.api.events import notify_stream_revalidation
+
+        for scope_team_id in {previous_team_id, user.team_id, caller.team_id}:
+            notify_stream_revalidation(user_id, team_id=scope_team_id, reason="principal_changed")
 
     _slog.info("user_updated", user_id=user_id, changes=changes)
     return DataEnvelope(data=_user_to_response(user))

@@ -23,6 +23,11 @@ SAFE_REVISIONS = (
     "0012_raw_batch_retention",
     "0013_local_authentication",
     "0014_consumer_browser_onboarding",
+    "0015_personal_owner_map_runtime_insert",
+    "0016_consent_grant_bindings",
+    "0017_empty_full_grants",
+    "0018_local_browser_session_csrf_contract",
+    "0019_operation_snapshots",
 )
 STAGED_REVISIONS = (
     "0001_initial",
@@ -44,6 +49,10 @@ set -euo pipefail
 } >> "$MOCK_DOCKER_LOG"
 
 args=("$@")
+volume_exists="${MOCK_DOCKER_VOLUME_EXISTS:-1}"
+if [[ -n ${MOCK_DOCKER_LIFECYCLE_STATE:-} && -f $MOCK_DOCKER_LIFECYCLE_STATE ]]; then
+  volume_exists=1
+fi
 
 if [[ ${1:-} == compose && ${2:-} == version ]]; then
   exit 0
@@ -54,11 +63,11 @@ fi
 if [[ ${1:-} == volume ]]; then
   case ${2:-} in
     inspect)
-      [[ ${MOCK_DOCKER_VOLUME_EXISTS:-1} == 1 ]]
+      [[ $volume_exists == 1 ]]
       exit $?
       ;;
     ls)
-      if [[ ${MOCK_DOCKER_VOLUME_EXISTS:-1} == 1 ]]; then
+      if [[ $volume_exists == 1 ]]; then
         printf '%s\n' icuhub_postgres_data
       fi
       exit 0
@@ -82,7 +91,18 @@ if [[ ${1:-} == compose ]]; then
   done
 
   case "$operation" in
-    version|config|up|stop|run|down)
+    run)
+      if [[ -n ${MOCK_DOCKER_LIFECYCLE_STATE:-} ]]; then
+        for argument in "$@"; do
+          if [[ $argument == icuhub-migrate ]]; then
+            printf '%s\n' '0019_operation_snapshots' > "$MOCK_DOCKER_LIFECYCLE_STATE"
+            break
+          fi
+        done
+      fi
+      exit 0
+      ;;
+    version|config|up|stop|down)
       exit 0
       ;;
     exec)
@@ -120,7 +140,11 @@ if [[ ${1:-} == compose ]]; then
           printf 'mock revisions query failure\n' >&2
           exit 1
         fi
-        printf '%s\n' "${MOCK_ICUHUB_REVISIONS-0008_personal_identity_contract}"
+        if [[ -n ${MOCK_DOCKER_LIFECYCLE_STATE:-} && -f $MOCK_DOCKER_LIFECYCLE_STATE ]]; then
+          cat "$MOCK_DOCKER_LIFECYCLE_STATE"
+        else
+          printf '%s\n' "${MOCK_ICUHUB_REVISIONS-0008_personal_identity_contract}"
+        fi
         exit 0
       fi
       printf 'unsupported mock SQL query\n' >&2
@@ -211,6 +235,7 @@ class _DeployRepo:
         initial_tables: str = "f",
         volume_exists: bool = True,
         sql_failure: str = "",
+        lifecycle_state: bool = False,
     ) -> subprocess.CompletedProcess[str]:
         assert BASH is not None
         env = os.environ.copy()
@@ -225,6 +250,11 @@ class _DeployRepo:
                 "MOCK_ICUHUB_INITIAL_TABLES": initial_tables,
                 "MOCK_ICUHUB_REVISIONS": revisions,
                 "MOCK_ICUHUB_SQL_FAILURE": sql_failure,
+                "MOCK_DOCKER_LIFECYCLE_STATE": (
+                    (self.root / "icuhub-lifecycle-revision").as_posix()
+                    if lifecycle_state
+                    else ""
+                ),
                 "DEPLOY_ICUHUB_HEALTH_TIMEOUT": "1",
             }
         )
@@ -314,6 +344,31 @@ def test_upgrade_safe_revision_migrates_in_order_then_starts_remaining_services(
     assert aila_migrations[0] < icuhub_migrations[0] < remaining_startups[0]
     assert not any(_is_fresh_initialization(call) for call in calls)
     assert "AILA + ICUHUB container health checks passed" in completed.stdout
+
+
+def test_fresh_installation_head_is_accepted_by_immediate_upgrade(
+    deploy_repo: _DeployRepo,
+) -> None:
+    fresh = deploy_repo.run(
+        "--fresh", volume_exists=False, lifecycle_state=True
+    )
+    assert fresh.returncode == 0, fresh.stdout + fresh.stderr
+
+    upgrade = deploy_repo.run(
+        "--upgrade", volume_exists=False, lifecycle_state=True
+    )
+
+    assert upgrade.returncode == 0, upgrade.stdout + upgrade.stderr
+    calls = deploy_repo.docker_calls()
+    assert sum(_is_fresh_initialization(call) for call in calls) == 1
+    assert sum(_is_aila_migration(call) for call in calls) == 1
+    assert sum(_is_icuhub_migration(call) for call in calls) == 2
+    assert sum(_is_remaining_startup(call) for call in calls) == 2
+    revision_queries = [
+        call for call in calls
+        if call[-1:] == ["SELECT version_num FROM alembic_version ORDER BY version_num;"]
+    ]
+    assert len(revision_queries) == 1
 
 
 @pytest.mark.parametrize("revision", STAGED_REVISIONS)

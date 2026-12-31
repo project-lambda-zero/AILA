@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from urllib.parse import urlencode
 
+import httpx
 import pytest
 from fastapi import HTTPException, Response
 from sqlmodel import select
 
+import aila.platform.services.icuhub.client as icuhub_client_module
+from aila.api.app import create_app
 from aila.api.auth import AuthContext, TeamContext
 from aila.api.routers import icuhub as icuhub_router
 from aila.api.schemas.icuhub import (
@@ -17,6 +21,7 @@ from aila.api.schemas.icuhub import (
 )
 from aila.platform.services.icuhub import (
     IcuHubAuthorization,
+    IcuHubClient,
     IcuHubDeploymentIdentity,
     IcuHubDeploymentSettings,
     IcuHubExecutionPrincipal,
@@ -109,21 +114,19 @@ class _Client:
             client_id="aila",
             status="active",
             scopes=["connections:read", "connections:manage"],
-            connection_ids=["connection-1"],
+            connections=[IcuHubConnectionMetadata(
+                connection_id="connection-1",
+                kind="generic",
+                slug="personal",
+                display_name="Personal",
+                status="degraded",
+                allowed_operations=["read_items"],
+                owner_user_id="icuhub-user",
+                manifest_version="1.4.0",
+                health_status="degraded",
+                last_health_at=datetime(2026, 12, 30, 12, 0, tzinfo=UTC),
+            )],
         )
-
-    async def list_connections(self, principal) -> list[IcuHubConnectionMetadata]:
-        assert principal.grant_id
-        return [IcuHubConnectionMetadata(
-            connection_id="connection-1",
-            kind="generic",
-            slug="personal",
-            display_name="Personal",
-            status="active",
-            allowed_operations=["read_items"],
-            owner_user_id="icuhub-user",
-            configured_secrets=["credential"],
-        )]
 
     async def issue_token(self, principal, audience, scope) -> IcuHubIssuedToken:
         self.token_counter += 1
@@ -157,6 +160,70 @@ def _service(
         ),
     )
     return IcuHubLinkService(client=client), client  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_client_retains_real_nested_grant_manifest_and_health(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = {
+        "grant_id": "grant-first",
+        "sub": "icuhub-user",
+        "client_id": "aila",
+        "status": "active",
+        "scope": "offline_access connections:read connections:manage",
+        "expires_at": None,
+        "account_label": "Personal Account",
+        "connections": [{
+            "connection_id": "connection-1",
+            "kind": "forcepoint_dlp",
+            "slug": "production",
+            "display_name": "Production DLP",
+            "status": "degraded",
+            "allowed_operations": ["get_incidents"],
+            "manifest": {
+                "format_version": 1,
+                "kind": "forcepoint_dlp",
+                "version": "0.8.0",
+                "egress_class": "vendor_tenant",
+            },
+            "health": {
+                "last_health_at": "2026-12-30T12:00:00Z",
+                "status": "degraded",
+                "capabilities": {"incidents": True},
+                "vendor_version": "9.0",
+            },
+        }],
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/consumer/grants/grant-first"
+        return httpx.Response(200, json=payload)
+
+    async def settings_loader(*_args, **_kwargs):
+        return _settings()
+
+    async def secret_resolver(*_args, **_kwargs):
+        return "test-client-secret"
+
+    monkeypatch.setattr(icuhub_client_module, "load_deployment_settings", settings_loader)
+    monkeypatch.setattr(
+        icuhub_client_module, "resolve_deployment_client_secret", secret_resolver
+    )
+    client = IcuHubClient(transport=httpx.MockTransport(handler))
+
+    grant = await client.get_grant("grant-first")
+
+    assert grant.account_label == "Personal Account"
+    assert len(grant.connections) == 1
+    connection = grant.connections[0]
+    assert connection.owner_user_id == "icuhub-user"
+    assert connection.status == "degraded"
+    assert connection.manifest_version == "0.8.0"
+    assert connection.health_status == "degraded"
+    assert connection.last_health_at == datetime(2026, 12, 30, 12, 0, tzinfo=UTC)
+    assert not hasattr(connection, "enrollment_status")
+    assert not hasattr(connection, "configured_secrets")
 
 
 async def _user(
@@ -361,7 +428,16 @@ async def test_resync_persists_only_grant_and_nonsecret_metadata(
     assert len(snapshot.connections) == 1
     row = snapshot.connections[0]
     assert row.connection_id == "connection-1"
-    assert row.configured_secrets_json == '["credential"]'
+    assert row.status == "degraded"
+    assert row.manifest_version == "1.4.0"
+    assert row.health_status == "degraded"
+    assert row.last_health_at == datetime(2026, 12, 30, 12, 0, tzinfo=UTC)
+    connection_view = view.connections[0]
+    assert connection_view.manifest_version == "1.4.0"
+    assert connection_view.health_status == "degraded"
+    assert connection_view.last_health_at == row.last_health_at
+    assert not hasattr(connection_view, "enrollment_status")
+    assert not hasattr(connection_view, "configured_secrets")
     assert not hasattr(row, "config")
     assert not hasattr(row, "credentials")
     assert not hasattr(row, "access_token")
@@ -460,6 +536,55 @@ async def test_browser_token_response_is_no_store_and_not_persisted(test_db, mon
     assert set(IcuHubAccountLinkRecord.model_fields).isdisjoint(
         {"access_token", "refresh_token", "client_secret", "config", "secrets"}
     )
+
+
+@pytest.mark.asyncio
+async def test_browser_token_invalid_grant_exposes_persisted_recovery_state(
+    test_db, monkeypatch, tmp_path
+) -> None:
+    class InactiveClient(_Client):
+        async def issue_token(self, principal, audience, scope) -> IcuHubIssuedToken:
+            raise IcuHubGrantInactiveError("invalid_grant")
+
+        async def get_grant(self, grant_id: str) -> IcuHubGrantMetadata:
+            raise AssertionError("inactive recovery must not require an upstream resync")
+
+    user = await _user()
+    client = InactiveClient()
+    service, _ = _service(monkeypatch, tmp_path, client)
+    started = await service.start_link(user)
+    await service.complete_link(
+        user, state=client.started["state"], code="first", cookie_value=started.cookie_value
+    )
+    auth = AuthContext(
+        user_id=user.id,
+        role=user.role,
+        auth_type="user",
+        team_id="team-1",
+        home_team_id="team-1",
+    )
+
+    with pytest.raises(HTTPException) as error:
+        await icuhub_router.browser_token(
+            IcuHubBrowserTokenRequest(scope="connections:read"),
+            Response(),
+            user,
+            service,
+            auth,
+        )
+
+    assert error.value.status_code == 409
+    assert error.value.detail == "ICUHUB reauthorization is required"
+    account = await icuhub_router.get_link(user, service)
+    assert account.data.status == "reauthorization_required"
+    assert account.data.status_reason == "invalid_grant"
+    assert account.data.grant_id is None
+    assert account.data.connections == []
+
+    # Inactive resync is an idempotent local recovery read, not another 409.
+    resynced = await icuhub_router.resync_link(user, service)
+    assert resynced.data.status == "reauthorization_required"
+    assert resynced.data.status_reason == "invalid_grant"
 
 
 @pytest.mark.asyncio
@@ -770,3 +895,31 @@ def test_router_has_no_generic_upstream_proxy() -> None:
         assert "{path:" not in path
         assert "proxy" not in path
         assert "upstream" not in path
+
+
+def test_application_registers_each_icuhub_method_and_path_exactly_once() -> None:
+    app = create_app()
+    registrations = Counter(
+        (method, route.path)
+        for route in app.routes
+        for method in getattr(route, "methods", set())
+        if route.path.startswith(("/me/integrations/icuhub", "/admin/integrations/icuhub"))
+        or route.path == "/me/team-scopes"
+    )
+    expected = {
+        (method, route.path)
+        for route in icuhub_router.router.routes
+        for method in route.methods
+    }
+
+    assert set(registrations) == expected
+    assert all(registrations[key] == 1 for key in expected)
+
+
+@pytest.mark.asyncio
+async def test_icuhub_admin_requirement_uses_team_scope_language() -> None:
+    with pytest.raises(HTTPException) as excinfo:
+        await icuhub_router._god_tier_user(SimpleNamespace(role="admin", team_id="team-a"))
+
+    assert excinfo.value.status_code == 403
+    assert excinfo.value.detail == "A platform administrator without a team scope is required"

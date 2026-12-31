@@ -54,13 +54,13 @@ export default function JournalReplayPage(props: ModulePageProps): JSX.Element {
 
   return (
     <AdminWindow page={props}>
-      <Section title="journal dead-letter replay" aside={<StatusBadge value="god-tier only" tone="warn" />}>
+      <Section title="journal dead-letter replay" aside={<StatusBadge value="platform administrators only" tone="warn" />}>
         <p className="m-0 max-w-4xl text-sm leading-relaxed text-muted-foreground">
           Re-append un-replayed dead letters through the standard hash-chain append path. Successful rows are stamped so a later batch cannot append them again. Rows that still fail remain dead-lettered and report their error below.
         </p>
         {!godTier ? (
           <div role="alert" className="rounded-md border border-destructive p-3 text-sm text-destructive">
-            God-tier administrator access is required. Team-scoped administrators cannot replay platform journal entries.
+            Platform administrator access is required. Team-scoped administrators cannot replay platform journal entries.
           </div>
         ) : (
           <form

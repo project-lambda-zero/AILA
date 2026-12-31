@@ -13,6 +13,7 @@ import pytest
 from httpx import AsyncClient
 
 from tests.api.session_chat_contract import InlineChatSubmissions
+from tests.api.test_tasks import team_scoped_operator_token  # noqa: F401
 
 __all__ = [
     "test_empty_body_auth_token_422",
@@ -69,13 +70,13 @@ async def test_empty_body_auth_refresh_422(async_client: AsyncClient) -> None:
 
 
 async def test_empty_body_auth_keys_succeeds(
-    async_client: AsyncClient, admin_token: str,
+    async_client: AsyncClient, team_scoped_admin_token: str,
 ) -> None:
     """POST /auth/keys with {} has defaults (role=reader, label='') -- should succeed."""
     resp = await async_client.post(
         "/auth/keys",
         json={},
-        headers={"Authorization": f"Bearer {admin_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_admin_token}"},
     )
     assert resp.status_code == 201, f"Expected 201, got {resp.status_code}: {resp.text}"
 
@@ -94,26 +95,26 @@ async def test_empty_body_config_put_422(
 
 
 async def test_empty_body_session_create_succeeds(
-    async_client: AsyncClient, admin_token: str,
+    async_client: AsyncClient, team_scoped_admin_token: str,
 ) -> None:
     """POST /sessions with {} has default title='Untitled' -- should succeed."""
     resp = await async_client.post(
         "/sessions",
         json={},
-        headers={"Authorization": f"Bearer {admin_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_admin_token}"},
     )
     assert resp.status_code == 201, f"Expected 201, got {resp.status_code}: {resp.text}"
 
 
 async def test_empty_body_session_message_422(
-    async_client: AsyncClient, admin_token: str,
+    async_client: AsyncClient, team_scoped_admin_token: str,
 ) -> None:
     """POST /sessions/{id}/messages with {} must return 422 -- content is required."""
     # Create a session first
     create_resp = await async_client.post(
         "/sessions",
         json={"title": "fuzz-test"},
-        headers={"Authorization": f"Bearer {admin_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_admin_token}"},
     )
     assert create_resp.status_code == 201
     session_id = create_resp.json()["data"]["session_id"]
@@ -121,55 +122,61 @@ async def test_empty_body_session_message_422(
     resp = await async_client.post(
         f"/sessions/{session_id}/messages",
         json={},
-        headers={"Authorization": f"Bearer {admin_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_admin_token}"},
     )
     assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
 
 
 async def test_empty_body_system_create_422(
-    async_client: AsyncClient, operator_token: str,
+    async_client: AsyncClient, team_scoped_operator_token: str,
 ) -> None:
     """POST /systems with {} must return 422 -- name and host are required."""
     resp = await async_client.post(
         "/systems",
         json={},
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
 
 
 async def test_empty_body_system_update_succeeds(
-    async_client: AsyncClient, operator_token: str, seeded_system,
+    async_client: AsyncClient, team_scoped_operator_token: str,
 ) -> None:
     """PUT /systems/{id} with {} has all-optional fields -- should succeed."""
+    created = await async_client.post(
+        "/systems",
+        json={"name": "empty-update", "host": "192.0.2.40"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
+    )
+    assert created.status_code == 201, created.text
     resp = await async_client.put(
-        f"/systems/{seeded_system.id}",
+        f"/systems/{created.json()['id']}",
         json={},
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
 
 
 async def test_empty_body_analyze_422(
-    async_client: AsyncClient, operator_token: str,
+    async_client: AsyncClient, team_scoped_operator_token: str,
 ) -> None:
     """POST /analyze with {} must return 422 -- query_text is required."""
     resp = await async_client.post(
         "/analyze",
         json={},
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
 
 
 async def test_empty_body_findings_bulk_422(
-    async_client: AsyncClient, operator_token: str,
+    async_client: AsyncClient, team_scoped_operator_token: str,
 ) -> None:
     """PATCH /vulnerability/findings/bulk with {} must return 422 -- finding_ids and status required."""
     resp = await async_client.patch(
         "/vulnerability/findings/bulk",
         json={},
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
 
@@ -212,14 +219,14 @@ async def test_array_body_auth_token(async_client: AsyncClient) -> None:
 
 @pytest.mark.parametrize("label,payload", UNICODE_PAYLOADS, ids=[p[0] for p in UNICODE_PAYLOADS])
 async def test_unicode_auth_key_label(
-    async_client: AsyncClient, admin_token: str,
+    async_client: AsyncClient, team_scoped_admin_token: str,
     label: str, payload: str,
 ) -> None:
     """POST /auth/keys with unicode label -- must not 500."""
     resp = await async_client.post(
         "/auth/keys",
         json={"role": "reader", "label": payload},
-        headers={"Authorization": f"Bearer {admin_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_admin_token}"},
     )
     assert resp.status_code != 500, f"Got 500 with {label} unicode: {resp.text}"
     # Should succeed -- label is a plain string with no constraints
@@ -228,14 +235,14 @@ async def test_unicode_auth_key_label(
 
 @pytest.mark.parametrize("label,payload", UNICODE_PAYLOADS, ids=[p[0] for p in UNICODE_PAYLOADS])
 async def test_unicode_session_title(
-    async_client: AsyncClient, admin_token: str,
+    async_client: AsyncClient, team_scoped_admin_token: str,
     label: str, payload: str,
 ) -> None:
     """POST /sessions with unicode title -- must not 500."""
     resp = await async_client.post(
         "/sessions",
         json={"title": payload},
-        headers={"Authorization": f"Bearer {admin_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_admin_token}"},
     )
     assert resp.status_code != 500, f"Got 500 with {label} unicode: {resp.text}"
     assert resp.status_code == 201, f"Expected 201 for unicode title, got {resp.status_code}"
@@ -245,7 +252,7 @@ async def test_unicode_session_title(
 
 @pytest.mark.parametrize("label,payload", UNICODE_PAYLOADS, ids=[p[0] for p in UNICODE_PAYLOADS])
 async def test_unicode_system_fields(
-    async_client: AsyncClient, operator_token: str,
+    async_client: AsyncClient, team_scoped_operator_token: str,
     label: str, payload: str,
 ) -> None:
     """POST /systems with unicode name/description -- must not 500."""
@@ -256,7 +263,7 @@ async def test_unicode_system_fields(
             "host": "192.168.1.200",
             "description": payload,
         },
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert resp.status_code != 500, f"Got 500 with {label} unicode in system: {resp.text}"
     # Should succeed -- name and description are plain strings
@@ -267,7 +274,7 @@ async def test_unicode_system_fields(
 
 @pytest.mark.parametrize("label,payload", UNICODE_PAYLOADS, ids=[p[0] for p in UNICODE_PAYLOADS])
 async def test_unicode_session_message(
-    async_client: AsyncClient, admin_token: str,
+    async_client: AsyncClient, team_scoped_admin_token: str,
     label: str, payload: str, monkeypatch,
 ) -> None:
     """Unicode content is durably accepted without request-owned generation."""
@@ -276,7 +283,7 @@ async def test_unicode_session_message(
     create_resp = await async_client.post(
         "/sessions",
         json={"title": "unicode-fuzz"},
-        headers={"Authorization": f"Bearer {admin_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_admin_token}"},
     )
     assert create_resp.status_code == 201
     session_id = create_resp.json()["data"]["session_id"]
@@ -284,7 +291,7 @@ async def test_unicode_session_message(
     resp = await async_client.post(
         f"/sessions/{session_id}/messages",
         json={"content": payload},
-        headers={"Authorization": f"Bearer {admin_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_admin_token}"},
     )
     assert resp.status_code == 202, f"Got {resp.status_code} with {label} unicode: {resp.text}"
     assert resp.json()["data"]["message"]["content"] == payload
@@ -296,7 +303,7 @@ async def test_unicode_session_message(
 
 
 async def test_null_byte_rejected_or_handled(
-    async_client: AsyncClient, admin_token: str,
+    async_client: AsyncClient, team_scoped_admin_token: str,
 ) -> None:
     """Null bytes in string fields must not cause 500.
 
@@ -307,7 +314,7 @@ async def test_null_byte_rejected_or_handled(
     resp = await async_client.post(
         "/sessions",
         json={"title": "test\x00value"},
-        headers={"Authorization": f"Bearer {admin_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_admin_token}"},
     )
     assert resp.status_code != 500, f"Got 500 with null byte in session title: {resp.text}"
 
@@ -315,6 +322,6 @@ async def test_null_byte_rejected_or_handled(
     resp = await async_client.post(
         "/auth/keys",
         json={"role": "reader", "label": "key\x00label"},
-        headers={"Authorization": f"Bearer {admin_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_admin_token}"},
     )
     assert resp.status_code != 500, f"Got 500 with null byte in key label: {resp.text}"

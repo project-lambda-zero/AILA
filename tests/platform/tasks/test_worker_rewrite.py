@@ -77,6 +77,14 @@ async def test_on_startup_non_windows_populates_real_module_sweep_registry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(sys, "platform", "linux")
+    from aila.platform.modules.builtin import (  # noqa: PLC0415
+        _discover_feature_module_factories,
+        builtin_module_factories,
+    )
+    # Factories cache the single module instance whose registration side effects
+    # fire during discovery. Reset discovery to model a fresh worker process.
+    builtin_module_factories.cache_clear()
+    _discover_feature_module_factories.cache_clear()
     monkeypatch.setattr(logging_config, "configure_logging", MagicMock())
     orphan_sweep = AsyncMock()
     monkeypatch.setattr(worker_mod, "_sweep_orphan_running_tasks", orphan_sweep)

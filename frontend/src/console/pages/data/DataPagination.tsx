@@ -20,6 +20,7 @@ export interface DataPaginationProps {
   pageSize: number;
   total: number;
   setPage: (page: number) => void;
+  setPageSize?: (size: number) => void;
 }
 
 /** Server/client collection pagination, separated from the filter toolbar. */
@@ -30,6 +31,7 @@ export function DataPagination({
   pageSize,
   total,
   setPage,
+  setPageSize,
 }: DataPaginationProps): JSX.Element {
   const pageSizeId = useId();
   const pageSelectId = useId();
@@ -78,12 +80,19 @@ export function DataPagination({
           </SelectContent>
         </Select>
         <Label htmlFor={pageSizeId}>Rows per page</Label>
-        <Select items={[{ value: String(pageSize), label: String(pageSize) }]} value={String(pageSize)} disabled>
+        <Select
+          items={(setPageSize ? [25, 50, 100] : [pageSize]).map((size) => ({ value: String(size), label: String(size) }))}
+          value={String(pageSize)}
+          disabled={!setPageSize}
+          onValueChange={(value) => {
+            if (value !== null) setPageSize?.(Number(value));
+          }}
+        >
           <SelectTrigger id={pageSizeId} aria-label="Rows per page" size="sm" className="w-20">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value={String(pageSize)}>{pageSize}</SelectItem>
+            {(setPageSize ? [25, 50, 100] : [pageSize]).map((size) => <SelectItem key={size} value={String(size)}>{size}</SelectItem>)}
           </SelectContent>
         </Select>
       </div>

@@ -65,7 +65,7 @@ export function consumeIcuHubEmailCapability(): IcuHubEmailCapability | null {
   const query = params.toString();
   const remainingFragment = fragment.toString();
   window.history.replaceState(
-    null,
+    window.history.state,
     "",
     `${window.location.pathname}${query ? `?${query}` : ""}${remainingFragment ? `#${remainingFragment}` : ""}`,
   );
@@ -99,6 +99,7 @@ export interface IcuHubAccountFlowProps {
   authorizationUrl: string;
   identity: IcuHubIdentity;
   capability?: IcuHubEmailCapability | null;
+  authorizedConnectionIds?: readonly string[];
   onClose: () => void;
   onNavigate: (url: string) => void;
 }
@@ -117,6 +118,7 @@ export default function IcuHubAccountFlow({
   authorizationUrl,
   identity,
   capability = null,
+  authorizedConnectionIds = [],
   onClose,
   onNavigate,
 }: IcuHubAccountFlowProps) {
@@ -132,9 +134,11 @@ export default function IcuHubAccountFlow({
   const [selectedConnectionIds, setSelectedConnectionIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [resetError, setResetError] = useState("");
   const mounted = useRef(false);
   const busyRef = useRef(false);
   const pending = useRef<AbortController | null>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const passwordInput = useRef<HTMLInputElement>(null);
   const confirmationInput = useRef<HTMLInputElement>(null);
 
@@ -182,9 +186,10 @@ export default function IcuHubAccountFlow({
 
   function showConsent(consent: IcuHubConsentRequired, operation: FlowOperation): void {
     if (!operation.isCurrent()) return;
+    const authorized = new Set(authorizedConnectionIds);
     setSelectedConnectionIds(consent.authorizationMode === "full"
       ? consent.connections
-        .filter((connection) => connection.status === "active")
+        .filter((connection) => authorized.has(connection.connectionId))
         .map((connection) => connection.connectionId)
       : []);
     setView({ name: "consent", consent });
@@ -254,6 +259,10 @@ export default function IcuHubAccountFlow({
       clearPasswords();
     };
   }, []);
+
+  useEffect(() => {
+    headingRef.current?.focus({ preventScroll: true });
+  }, [view.name]);
 
   function switchForm(form: FormView, name: FormViewName): void {
     clearPasswords();
@@ -362,11 +371,13 @@ export default function IcuHubAccountFlow({
     const data = new FormData(event.currentTarget);
     const password = formValue(data, "password");
     const confirmation = formValue(data, "password_confirmation");
-    clearPasswords(event.currentTarget);
     if (password !== confirmation) {
-      setError("The new passwords do not match.");
+      setResetError("The new passwords do not match. Correct either password and submit again.");
+      passwordInput.current?.focus();
       return;
     }
+    setResetError("");
+    clearPasswords(event.currentTarget);
     void perform(async (operation) => {
       const result = await confirmIcuHubRecovery(authorizationUrl, {
         requestId: current.requestId,
@@ -461,7 +472,7 @@ export default function IcuHubAccountFlow({
         <section className="grid gap-4" aria-label="ICUHUB account authorization">
           <DialogHeader>
             <div className="flex flex-wrap items-start justify-between gap-2">
-              <DialogTitle>{heading}</DialogTitle>
+              <DialogTitle ref={headingRef} tabIndex={-1}>{heading}</DialogTitle>
               <Button type="button" variant="ghost" size="sm" onClick={onClose} aria-label="Close ICUHUB authorization">Close</Button>
             </div>
           </DialogHeader>
@@ -604,6 +615,9 @@ export default function IcuHubAccountFlow({
                       minLength={15}
                       maxLength={512}
                       required
+                      aria-invalid={Boolean(resetError)}
+                      aria-describedby={resetError ? "icuhub-reset-match-error" : undefined}
+                      onChange={() => { if (resetError) setResetError(""); }}
                     />
                   </Field>
                   <Field>
@@ -617,7 +631,15 @@ export default function IcuHubAccountFlow({
                       minLength={15}
                       maxLength={512}
                       required
+                      aria-invalid={Boolean(resetError)}
+                      aria-describedby={resetError ? "icuhub-reset-match-error" : undefined}
+                      onChange={() => { if (resetError) setResetError(""); }}
                     />
+                    {resetError ? (
+                      <FieldDescription id="icuhub-reset-match-error" className="text-destructive">
+                        {resetError}
+                      </FieldDescription>
+                    ) : null}
                   </Field>
                   <Button type="submit" className="w-fit" disabled={busy}>{busy ? "Updating password…" : "Set new password"}</Button>
                 </FieldGroup>
@@ -644,7 +666,15 @@ export default function IcuHubAccountFlow({
               <div className="grid gap-2">
                 <strong>Requested scopes</strong>
                 <ul className="ml-5 list-disc space-y-1 text-sm">
-                  {view.consent.scopes.map((scope) => <li key={scope}>{scope}</li>)}
+                  {view.consent.scopes.map((scope) => {
+                    const executesOperations = scope === "operations:execute" || scope === "actions:execute";
+                    return (
+                      <li key={scope} className={executesOperations ? "font-medium text-foreground" : undefined}>
+                        <code>{scope}</code>
+                        {executesOperations ? <span> — permits executing connector operations</span> : null}
+                      </li>
+                    );
+                  })}
                 </ul>
               </div>
               <FieldSet className="rounded-lg border border-border p-3">
@@ -652,8 +682,20 @@ export default function IcuHubAccountFlow({
                 <FieldDescription>
                   {view.consent.authorizationMode === "bootstrap"
                     ? "Existing connections are informational during bootstrap. Approve now and authorize connections later through full authorization."
-                    : "Select the exact personal connections this grant may use. Connections created later are not included."}
+                    : "Select the exact personal connections this grant may use. Only connections in the current grant are preselected; new connections require explicit selection."}
                 </FieldDescription>
+                {view.consent.authorizationMode === "full" && view.consent.connections.length > 0 ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="w-fit"
+                    disabled={busy || selectedConnectionIds.length === view.consent.connections.length}
+                    onClick={() => setSelectedConnectionIds(view.consent.connections.map((connection) => connection.connectionId))}
+                  >
+                    Select all connections
+                  </Button>
+                ) : null}
                 {view.consent.connections.length === 0 ? (
                   <p className="text-sm text-muted-foreground">
                     {view.consent.authorizationMode === "bootstrap"
@@ -672,6 +714,7 @@ export default function IcuHubAccountFlow({
                   <ul className="grid gap-2">
                     {view.consent.connections.map((connection) => {
                       const checkboxId = `icuhub-consent-${connection.connectionId}`;
+                      const currentlyAuthorized = authorizedConnectionIds.includes(connection.connectionId);
                       return (
                         <li key={connection.connectionId}>
                           <Field orientation="horizontal">
@@ -683,7 +726,12 @@ export default function IcuHubAccountFlow({
                                 ? [...current, connection.connectionId]
                                 : current.filter((id) => id !== connection.connectionId))}
                             />
-                            <FieldLabel htmlFor={checkboxId}>{connection.displayName} ({connection.kind} / {connection.slug}) · {connection.status}</FieldLabel>
+                            <FieldLabel htmlFor={checkboxId}>
+                              {connection.displayName} ({connection.kind} / {connection.slug}) · {connection.status}
+                              <span className={currentlyAuthorized ? "text-muted-foreground" : "font-medium text-foreground"}>
+                                {currentlyAuthorized ? " · Currently authorized" : " · Not in current grant"}
+                              </span>
+                            </FieldLabel>
                           </Field>
                         </li>
                       );
@@ -696,7 +744,7 @@ export default function IcuHubAccountFlow({
                   type="button"
                   disabled={busy || (
                     view.consent.authorizationMode === "full"
-                    && view.consent.connections.some((connection) => connection.status === "active")
+                    && view.consent.connections.length > 0
                     && selectedConnectionIds.length === 0
                   )}
                   onClick={() => decide(view, "approve")}

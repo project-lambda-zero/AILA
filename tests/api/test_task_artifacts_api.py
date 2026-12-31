@@ -127,12 +127,12 @@ async def test_result_401_without_auth(async_client, owned_task):
 
 
 @pytest.mark.asyncio
-async def test_result_404_for_other_user_task(async_client, reader_token, owned_task):
+async def test_result_404_for_other_user_task(async_client, team_scoped_reader_token, owned_task):
     await _seed_json_result(owned_task, '{"findings":1}')
 
     resp = await async_client.get(
         f"/tasks/{owned_task}/result",
-        headers={"Authorization": f"Bearer {reader_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
     )
 
     assert resp.status_code == 404

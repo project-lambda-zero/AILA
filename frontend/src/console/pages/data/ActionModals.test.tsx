@@ -99,10 +99,15 @@ describe("ActionModals focus management", () => {
     await waitFor(() => expect(document.activeElement).toBe(opener));
   });
 
-  it("does not dismiss a pending action on Escape", () => {
+  it("does not dismiss or offer contradictory cancellation while an action is pending", () => {
     render(<Harness pending />);
     fireEvent.click(screen.getByRole("button", { name: "open action" }));
     fireEvent.keyDown(screen.getByLabelText("Reason"), { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "Rotate credential" })).toBeTruthy();
+    const cancel = screen.getByRole("button", { name: "cancel" }) as HTMLButtonElement;
+    expect(cancel.disabled).toBe(true);
+    expect(cancel.title).toContain("cannot be cancelled");
+    fireEvent.click(cancel);
     expect(screen.getByRole("dialog", { name: "Rotate credential" })).toBeTruthy();
   });
 

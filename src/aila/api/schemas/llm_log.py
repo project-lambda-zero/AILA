@@ -80,6 +80,8 @@ class LLMLogContent(BaseModel):
 
     * ``audit_seal`` -- resolved from the paired ``AuditSealRecord``; both
       bodies are present. ``config_flag`` is null (no operator action needed).
+    * ``encrypted`` -- full content remains retained only in encrypted columns
+      that this endpoint cannot decrypt; any returned bodies are row previews.
     * ``preview`` -- the seal did not store full bodies for this task type;
       the truncated preview columns are returned instead and ``config_flag``
       names the ``llm_seal_store_content_<task_type>`` toggle that would
@@ -90,6 +92,6 @@ class LLMLogContent(BaseModel):
 
     prompt_content: str | None = None
     response_content: str | None = None
-    source: str
+    source: Literal["audit_seal", "encrypted", "preview", "missing"]
     task_type: str
     config_flag: str | None = None

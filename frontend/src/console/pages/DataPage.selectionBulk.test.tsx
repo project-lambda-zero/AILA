@@ -88,6 +88,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fakeFetch);
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   container = document.createElement("div");
+  window.history.replaceState(null, "", "/");
   document.body.append(container);
   root = createRoot(container);
 });
@@ -127,7 +128,7 @@ async function until(check: () => boolean, what: string): Promise<void> {
       await new Promise<void>((resolve) => setTimeout(resolve, 10));
     });
   }
-  throw new Error(`timed out waiting for ${what}`);
+  throw new Error(`timed out waiting for ${what}: ${container.textContent ?? ""}`);
 }
 
 async function click(element: HTMLElement): Promise<void> {
@@ -183,6 +184,7 @@ describe("DataPage stable selection and bulk truthfulness", () => {
     await renderPage();
     await until(() => container.querySelectorAll("tbody tr").length === 2, "initial rows");
     await click(row("row-1"));
+    await until(() => row("row-1").getAttribute("aria-selected") === "true", "initial row selection");
     await until(() => container.querySelector(".data-detail-panel")?.textContent?.includes("Alpha before") ?? false, "initial detail");
     expect(detail().textContent).toContain("Archive");
 
@@ -209,11 +211,11 @@ describe("DataPage stable selection and bulk truthfulness", () => {
     await click(selectAllCheckbox());
 
     expect(bulkBar().textContent).toContain("2 selected");
-    expect(bulkBar().textContent).toContain("Archive: 2 eligible, 0 ineligible, 0 skipped");
+    expect(bulkBar().textContent).toContain("Archive: 2 eligible, 0 skipped across all selected pages");
     expect(actionPaths).toEqual([]);
   });
 
-  it("submits only eligible loaded IDs and retains failed and skipped selections", async () => {
+  it("reports each failure and retries only failed IDs while preserving ineligible selections", async () => {
     listRows = [
       { id: "row-1", name: "Succeeds", status: "ready" },
       { id: "row-2", name: "Fails", status: "ready" },
@@ -230,17 +232,27 @@ describe("DataPage stable selection and bulk truthfulness", () => {
     listRows = [listRows[0], listRows[1], listRows[2]].map((rowValue) => ({ ...rowValue }));
     await refreshList();
     await until(() => container.querySelector("[data-row-id='row-4']") === null, "absent row refresh");
-    expect(bulkBar().textContent).toContain("Archive: 2 eligible, 1 ineligible, 1 skipped");
+    expect(bulkBar().textContent).toContain("Archive: 3 eligible, 1 skipped across all selected pages");
 
     await click(bulkActionButton());
-    await until(() => bulkBar().textContent?.includes("1 succeeded, 1 failed, 2 skipped") ?? false, "bulk result");
+    await until(() => bulkBar().textContent?.includes("2 succeeded, 1 failed, 1 skipped") ?? false, "bulk result");
 
-    expect(actionPaths).toEqual(["/records/row-1/archive", "/records/row-2/archive"]);
-    expect(bulkBar().textContent).toContain("3 selected");
+    expect(actionPaths).toEqual(["/records/row-1/archive", "/records/row-2/archive", "/records/row-4/archive"]);
+    expect(bulkBar().textContent).toContain("2 selected");
     expect(screen.getByRole("checkbox", { name: "Select row row-1" }).getAttribute("aria-checked")).toBe("false");
     expect(screen.getByRole("checkbox", { name: "Select row row-2" }).getAttribute("aria-checked")).toBe("true");
     expect(screen.getByRole("checkbox", { name: "Select row row-3" }).getAttribute("aria-checked")).toBe("true");
-    expect(requested.some((url) => url.pathname.includes("row-3") || url.pathname.includes("row-4"))).toBe(false);
+    expect(requested.some((url) => url.pathname.includes("row-3"))).toBe(false);
+    const resultsToggle = within(bulkBar()).getByText(/Per-record results/);
+    await click(resultsToggle);
+    expect(bulkBar().textContent).toContain("Fails — failed:");
+    expect(bulkBar().textContent).toContain("HTTP 500");
+    expect(bulkBar().textContent).toContain("Ineligible — ineligible");
+    failedActionIds = new Set();
+    await click(within(bulkBar()).getByRole("button", { name: "Retry failed only (1)" }));
+    await until(() => actionPaths[actionPaths.length - 1] === "/records/row-2/archive" && bulkBar().textContent?.includes("1 succeeded, 0 failed, 0 skipped") === true, "failed-only retry");
+    expect(actionPaths.slice(3)).toEqual(["/records/row-2/archive"]);
+    expect(bulkBar().textContent).toContain("1 selected");
   });
 
   it("merges and removes only current-page IDs while preserving off-page selections", async () => {
@@ -262,7 +274,7 @@ describe("DataPage stable selection and bulk truthfulness", () => {
     // not replace the selection with only the visible slice.
     await click(selectAllCheckbox());
     expect(bulkBar().textContent).toContain("100 selected");
-    expect(bulkBar().textContent).toContain("Archive: 50 eligible, 0 ineligible, 50 skipped");
+    expect(bulkBar().textContent).toContain("Archive: 100 eligible, 0 skipped across all selected pages");
     expect(screen.getByRole("checkbox", { name: "Select row row-51" }).getAttribute("aria-checked")).toBe("true");
 
     await click(pagerLink("Previous"));
@@ -270,19 +282,21 @@ describe("DataPage stable selection and bulk truthfulness", () => {
     expect(selectAllCheckbox().getAttribute("aria-checked")).toBe("true");
 
     // Deselecting page one removes exactly its fifty IDs. Page two remains
-    // selected and is reported as unavailable/skipped rather than eligible.
+    // selected and executable from retained row snapshots.
     await click(selectAllCheckbox());
     expect(selectAllCheckbox().getAttribute("aria-checked")).toBe("false");
     expect(bulkBar().textContent).toContain("50 selected");
-    expect(bulkBar().textContent).toContain("Archive: 0 eligible, 0 ineligible, 50 skipped");
+    expect(bulkBar().textContent).toContain("Archive: 50 eligible, 0 skipped across all selected pages");
     await click(bulkActionButton());
-    await until(() => bulkBar().textContent?.includes("0 succeeded, 0 failed, 50 skipped") ?? false, "off-page bulk accounting");
-    expect(actionPaths).toEqual([]);
+    await until(() => bulkBar().textContent?.includes("50 succeeded, 0 failed, 0 skipped") ?? false, "off-page bulk execution");
+    expect(actionPaths).toHaveLength(50);
+    expect(actionPaths[0]).toBe("/records/row-51/archive");
+    expect(actionPaths[49]).toBe("/records/row-100/archive");
 
     await click(pagerLink("Next"));
     await until(() => container.querySelector("[data-row-id='row-51']") !== null, "second page selections");
-    expect(selectAllCheckbox().getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByRole("checkbox", { name: "Select row row-100" }).getAttribute("aria-checked")).toBe("true");
+    expect(selectAllCheckbox().getAttribute("aria-checked")).toBe("false");
+    expect(screen.getByRole("checkbox", { name: "Select row row-100" }).getAttribute("aria-checked")).toBe("false");
   });
 
   it("renders the configured description and total with pagination below the table", async () => {
@@ -323,7 +337,7 @@ describe("DataPage stable selection and bulk truthfulness", () => {
     const reprobe = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === "Reprobe");
     if (!reprobe) throw new Error("Reprobe page action is not rendered");
     await click(reprobe);
-    await until(() => container.querySelector(".data-mutation-error")?.textContent?.includes("reprobe unavailable") ?? false, "page-action error");
+    await until(() => container.querySelector(".data-mutation-error")?.textContent?.includes("HTTP 500") ?? false, "page-action error");
 
     expect(container.querySelector(".data-detail-panel")).toBeNull();
     expect(container.querySelector(".data-mutation-error")?.getAttribute("role")).toBe("alert");
@@ -332,7 +346,15 @@ describe("DataPage stable selection and bulk truthfulness", () => {
   });
 
   it("announces a generic delete failure and preserves the selected detail", async () => {
-    activeConfig = { ...config, delete: "/records/{id}" };
+    activeConfig = {
+      ...config,
+      delete: "/records/{id}",
+      deleteConsequence: {
+        actionLabel: "Delete permanently",
+        consequence: "This permanently deletes the record.",
+        recovery: "No undo is available.",
+      },
+    };
     listRows = [{ id: "row-1", name: "Alpha", status: "ready" }];
     await renderPage();
     await until(() => container.querySelectorAll("tbody tr").length === 1, "delete row");
@@ -342,9 +364,9 @@ describe("DataPage stable selection and bulk truthfulness", () => {
     const deleteButton = Array.from(detail().querySelectorAll("button")).find((button) => button.textContent === "delete");
     if (!deleteButton) throw new Error("delete button is not rendered");
     await click(deleteButton);
-    const confirmation = await screen.findByRole("alertdialog", { name: "Delete Alpha (row-1)?" });
-    await click(within(confirmation).getByRole("button", { name: "delete" }));
-    await until(() => container.querySelector(".data-mutation-error")?.textContent?.includes("delete unavailable") ?? false, "delete error");
+    const confirmation = await screen.findByRole("alertdialog", { name: "Delete permanently Alpha (row-1)?" });
+    await click(within(confirmation).getByRole("button", { name: "Delete permanently" }));
+    await until(() => container.querySelector(".data-mutation-error")?.textContent?.includes("HTTP 500") ?? false, "delete error");
 
     expect(container.querySelector(".data-mutation-error")?.getAttribute("role")).toBe("alert");
     expect(container.querySelector(".data-mutation-error")?.textContent).toContain("Delete failed");

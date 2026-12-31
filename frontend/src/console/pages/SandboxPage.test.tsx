@@ -106,6 +106,8 @@ describe("SandboxPage top-level request states", () => {
 
   it("switches between terminal, history, and settings tabs", () => {
     render(page());
+    expect(screen.getByRole("button", { name: "Check sandbox host" })).toBeTruthy();
+    expect(document.body.textContent).toContain("Checking the host verifies connectivity only");
     fireEvent.click(screen.getByRole("tab", { name: "Recent Runs" }));
     expect(screen.getByText("history tab")).toBeTruthy();
     expect(screen.getByRole("tabpanel", { name: ">_ Terminal" }).hasAttribute("inert")).toBe(true);

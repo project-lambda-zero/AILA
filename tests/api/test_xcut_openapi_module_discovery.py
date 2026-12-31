@@ -85,7 +85,10 @@ def _find_empty_object_schemas(obj, path=""):
 
 
 # Paths that are framework-generated and not our concern
-_FRAMEWORK_PATHS = {"/docs", "/redoc", "/openapi.json"}
+_FRAMEWORK_PATHS = {"/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"}
+
+# Browser-facing OAuth redirect target, deliberately excluded from the operator API schema.
+_INTENTIONALLY_EXCLUDED_PATHS = {"/me/integrations/icuhub/callback"}
 
 
 # ---------------------------------------------------------------------------
@@ -101,7 +104,13 @@ def test_openapi_no_bare_empty_schemas():
     response_model or responses metadata.
     """
     schema = _get_openapi_schema()
-    empties = _find_bare_empty(schema)
+    # Pydantic deliberately emits its recursively discriminated JsonValue union as
+    # an unconstrained JSON Schema. The empty schema is the correct JSON Schema
+    # representation of "any JSON value", not an undocumented response contract.
+    empties = [
+        path for path in _find_bare_empty(schema)
+        if path.removeprefix(".") != "components.schemas.JsonValue"
+    ]
     assert empties == [], (
         "Found bare {} in OpenAPI schema at:\n"
         + "\n".join(f"  {p}" for p in empties)
@@ -149,7 +158,7 @@ def test_every_route_in_openapi():
             continue
         # Normalize path converters: {key:path} -> {key}
         normalized_path = _PATH_CONVERTER_RE.sub(r"{\1}", route.path)
-        if normalized_path in _FRAMEWORK_PATHS:
+        if normalized_path in _FRAMEWORK_PATHS | _INTENTIONALLY_EXCLUDED_PATHS:
             continue
         if normalized_path not in openapi_paths:
             methods = ",".join(sorted(route.methods or set()))

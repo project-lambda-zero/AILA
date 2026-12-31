@@ -1,6 +1,6 @@
 /** Shared chrome for the admin console pages. AdminWindow deliberately stays
  * a ConsoleWindow composition so admin pages retain the console geometry. */
-import type { JSX, KeyboardEvent, ReactNode } from "react";
+import type { JSX, ReactNode } from "react";
 
 import { useIsGodTierAdmin } from "../../../api/admin";
 import { apiErrDetail } from "../../../api/parse";
@@ -128,20 +128,13 @@ export interface Column<T> {
   numeric?: boolean;
 }
 
-function activateRow(event: KeyboardEvent<HTMLTableRowElement>, activate: () => void): void {
-  if (event.target !== event.currentTarget) return;
-  if (event.key === "Enter" || event.key === " ") {
-    event.preventDefault();
-    activate();
-  }
-}
-
-export function Table<T>({ rows, columns, rowKey, onRowClick, selectedKey, caption = "Admin records" }: {
+export function Table<T>({ rows, columns, rowKey, onRowClick, selectedKey, rowActionLabel, caption = "Admin records" }: {
   rows: readonly T[];
   columns: readonly Column<T>[];
   rowKey: (row: T) => string;
   onRowClick?: (row: T) => void;
   selectedKey?: string | null;
+  rowActionLabel?: (row: T) => string;
   caption?: string;
 }): JSX.Element {
   return (
@@ -157,6 +150,7 @@ export function Table<T>({ rows, columns, rowKey, onRowClick, selectedKey, capti
                   : `${column.label[0].toUpperCase()}${column.label.slice(1)}`}
               </TableHead>
             ))}
+            {onRowClick ? <TableHead scope="col">Actions</TableHead> : null}
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -168,17 +162,26 @@ export function Table<T>({ rows, columns, rowKey, onRowClick, selectedKey, capti
               <TableRow
                 key={key}
                 data-state={selected ? "selected" : undefined}
-                aria-selected={activate ? selected : undefined}
-                tabIndex={activate ? 0 : undefined}
-                onClick={activate}
-                onKeyDown={activate ? (event) => activateRow(event, activate) : undefined}
-                className={cn(activate && "cursor-pointer")}
               >
                 {columns.map((column) => (
                   <TableCell key={column.label} className={cn("whitespace-normal [overflow-wrap:anywhere]", column.numeric && "text-right")}>
                     {column.cell(row)}
                   </TableCell>
                 ))}
+                {activate ? (
+                  <TableCell>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      aria-label={rowActionLabel?.(row) ?? `View ${key}`}
+                      aria-pressed={selected}
+                      onClick={activate}
+                    >
+                      View
+                    </Button>
+                  </TableCell>
+                ) : null}
               </TableRow>
             );
           })}

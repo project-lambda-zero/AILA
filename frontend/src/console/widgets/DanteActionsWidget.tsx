@@ -1,44 +1,21 @@
-import { useMemo, type JSX } from "react";
+import type { JSX } from "react";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { SessionOperationAction } from "../../api/operations";
-import { useSessionMessages, type SessionMessage } from "../../api/sessions";
+import { useSessionPendingOperations } from "../../api/sessions";
 import { useChatSession } from "../chatSessionStore";
 import type { WidgetProps } from "./types";
 
 /** Read-only backlog of durable operation actions. Approval, rejection, and
- * browser delivery happen in ChatConsole; no local acted-message set filters
- * this view, so reloads show the same server-owned state. */
+ * browser delivery happen in ChatConsole; this widget traverses all history
+ * before claiming that the open-operation backlog is complete. */
 
 const CAP = 12;
-const OPEN_STATUSES: Record<string, true> = {
-  pending: true,
-  pending_approval: true,
-  ready: true,
-  requires_ui: true,
-  running: true,
-};
-
-interface Pending {
-  action: SessionOperationAction;
-  createdAt?: string;
-}
-
-function collectPending(messages: SessionMessage[]): Pending[] {
-  const out: Pending[] = [];
-  for (const message of messages) {
-    if (message.role !== "assistant") continue;
-    for (const action of message.actions ?? []) {
-      if (OPEN_STATUSES[action.status]) out.push({ action, createdAt: message.created_at });
-    }
-  }
-  out.reverse();
-  return out.slice(0, CAP);
-}
 
 function riskTone(risk: SessionOperationAction["risk"]): string {
   if (risk === "read") return "border-chart-2/40 text-chart-2";
@@ -57,10 +34,12 @@ function EmptyMessage({ children }: { children: string }): JSX.Element {
   );
 }
 
-export default function DanteActionsWidget(_props: WidgetProps): JSX.Element {
+export default function DanteActionsWidget(props: WidgetProps): JSX.Element {
   const sessionId = useChatSession((state) => state.sessionId);
-  const messagesQ = useSessionMessages(sessionId);
-  const pending = useMemo(() => collectPending(messagesQ.data?.items ?? []), [messagesQ.data?.items]);
+  const messagesQ = useSessionPendingOperations(sessionId);
+  const pending = messagesQ.data;
+  const newest = pending.slice(0, CAP);
+  const omitted = Math.max(0, pending.length - newest.length);
 
   let body: JSX.Element;
   if (!sessionId) body = <EmptyMessage>no active chat session</EmptyMessage>;
@@ -72,17 +51,27 @@ export default function DanteActionsWidget(_props: WidgetProps): JSX.Element {
         <Skeleton className="h-14 w-full" />
       </div>
     );
-  } else if (messagesQ.isError) {
+  } else if (messagesQ.isError && pending.length === 0) {
     body = (
       <Alert variant="destructive" className="border-destructive/30 bg-transparent px-2 py-1.5">
-        <AlertDescription className="text-xs">failed to load session messages</AlertDescription>
+        <AlertDescription className="text-xs">failed to load session operations</AlertDescription>
       </Alert>
     );
+  } else if (pending.length === 0 && !messagesQ.complete) {
+    body = <div role="status" className="text-xs text-muted-foreground">Loading older operations…</div>;
   } else if (pending.length === 0) body = <EmptyMessage>no pending operations</EmptyMessage>;
   else {
     body = (
       <div className="flex min-h-0 flex-1 flex-col gap-1.5">
-        {pending.map(({ action }) => (
+        {messagesQ.isError ? (
+          <Alert variant="destructive" className="border-destructive/30 bg-transparent px-2 py-1.5">
+            <AlertDescription className="text-xs">Some operation history could not be loaded. This backlog is incomplete.</AlertDescription>
+          </Alert>
+        ) : null}
+        {!messagesQ.complete && !messagesQ.isError ? (
+          <div role="status" className="text-xs text-muted-foreground">Loading older operations…</div>
+        ) : null}
+        {newest.map(({ action }) => (
           <Card key={action.id} size="sm" className="shrink-0 gap-1 rounded-md bg-muted/30 p-2">
             <div className="flex items-center gap-2">
               <Badge variant="outline" className={`font-mono text-[11px] font-normal uppercase ${riskTone(action.risk)}`}>
@@ -96,6 +85,11 @@ export default function DanteActionsWidget(_props: WidgetProps): JSX.Element {
             </div>
           </Card>
         ))}
+        {omitted > 0 ? (
+          <p className="m-0 text-xs text-muted-foreground">
+            Showing the newest {CAP} of {pending.length} loaded open operations; {omitted} more in chat.
+          </p>
+        ) : null}
       </div>
     );
   }
@@ -103,12 +97,24 @@ export default function DanteActionsWidget(_props: WidgetProps): JSX.Element {
   return (
     <Card className="min-h-0 flex-1 gap-2 overflow-auto rounded-none p-2.5 font-mono ring-0">
       <div className="shrink-0 border-b border-border pb-2 text-xs uppercase tracking-[0.14em] text-muted-foreground">
-        pending operations
+        pending operations{pending.length > 0 ? ` (${pending.length}${messagesQ.complete ? "" : "+"} loaded)` : ""}
       </div>
       {body}
-      <div className="mt-auto shrink-0 border-t border-border pt-2 text-xs uppercase tracking-[0.12em] text-muted-foreground">
-        review in chat
-      </div>
+      {sessionId && pending.length > 0 ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="mt-auto shrink-0"
+          onClick={props.onReviewInChat}
+        >
+          View all {pending.length}{messagesQ.complete ? "" : "+"} in chat
+        </Button>
+      ) : (
+        <div className="mt-auto shrink-0 border-t border-border pt-2 text-xs uppercase tracking-[0.12em] text-muted-foreground">
+          review in chat
+        </div>
+      )}
     </Card>
   );
 }

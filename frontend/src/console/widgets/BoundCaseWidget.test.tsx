@@ -30,6 +30,8 @@ describe("BoundCaseWidget module presentation", () => {
     expect(screen.getByText("vulnerability research")).toBeTruthy();
     expect(screen.getByText("VR-ABCD")).toBeTruthy();
     expect(screen.queryByText("vr")).toBeNull();
+    expect(screen.getByText("running")).toHaveClass("type-label");
+    expect(screen.getByText("running").className).not.toContain("text-[11px]");
 
     view.rerender(<BoundCaseWidget {...props} moduleId="pentest" />);
     expect(screen.getByText("Agent Endpoint Tests")).toBeTruthy();

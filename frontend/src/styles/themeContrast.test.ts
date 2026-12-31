@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 type Color = { r: number; g: number; b: number; a: number };
 type Measurement = {
   theme: string;
-  group: "body text" | "accent/status text" | "filled text" | "input border";
+  group: "body text" | "accent/status text" | "filled text" | "input border" | "component text";
   foreground: string;
   background: string;
   ratio: number;
@@ -20,6 +20,12 @@ const surfaces = [
   "--surface-chrome",
   "--surface-hover",
 ] as const;
+const LIGHT_THEMES = {
+  "frutiger-aero": true,
+  "playstation-1": true,
+  "truman-show": true,
+  "y2k-fever": true,
+} as const;
 const bodyText = ["--text-primary", "--text-muted", "--text-faint"] as const;
 const coloredText = [
   "--accent",
@@ -30,6 +36,11 @@ const coloredText = [
   "--status-warn",
   "--status-err",
   "--status-signal",
+  "--status-ok-text",
+  "--status-info-text",
+  "--status-warn-text",
+  "--status-err-text",
+  "--status-signal-text",
 ] as const;
 
 function blockAt(source: string, open: number): string {
@@ -188,6 +199,30 @@ function contrast(foreground: Color, background: Color): number {
   return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
 }
 
+function measureLayers(
+  theme: string,
+  group: Measurement["group"],
+  foreground: string,
+  layers: readonly string[],
+  vars: Map<string, string>,
+  threshold: number,
+  recipe?: string,
+): Measurement {
+  let surface = parseColor("var(--surface-page)", vars);
+  for (const layer of layers) {
+    surface = composite(parseColor(layer, vars), surface);
+  }
+  const ink = composite(parseColor(`var(${foreground})`, vars), surface);
+  return {
+    theme,
+    group,
+    foreground,
+    background: recipe ?? layers.join(" over "),
+    ratio: contrast(ink, surface),
+    threshold,
+  };
+}
+
 function measure(
   theme: string,
   group: Measurement["group"],
@@ -196,10 +231,7 @@ function measure(
   vars: Map<string, string>,
   threshold: number,
 ): Measurement {
-  const page = parseColor(`var(${background})`, vars);
-  const surface = composite(page, parseColor("var(--surface-page)", vars));
-  const ink = composite(parseColor(`var(${foreground})`, vars), surface);
-  return { theme, group, foreground, background, ratio: contrast(ink, surface), threshold };
+  return measureLayers(theme, group, foreground, [`var(${background})`], vars, threshold);
 }
 
 const rootOpen = css.indexOf("{", css.indexOf(":root"));
@@ -228,6 +260,51 @@ for (const [theme, vars] of themes) {
   for (const background of ["--accent", "--accent-hover", "--accent-active", "--status-ok", "--status-info"]) {
     measurements.push(measure(theme, "filled text", "--text-on-accent", background, vars, 4.5));
   }
+
+  // Enabled inactive tabs retain full foreground on both shared list recipes.
+  measurements.push(
+    measureLayers(theme, "component text", "--text-primary", ["var(--muted)"], vars, 4.5, "inactive tab / muted list"),
+    measureLayers(
+      theme,
+      "component text",
+      "--text-primary",
+      ["var(--surface-card)", "color-mix(in srgb, var(--muted) 30%, transparent)"],
+      vars,
+      4.5,
+      "inactive tab / 30% muted list over card",
+    ),
+  );
+
+  // Destructive notices and their outline actions use full semantic error text.
+  measurements.push(
+    measureLayers(theme, "component text", "--status-err-text", ["var(--surface-card)"], vars, 4.5, "destructive alert / card"),
+    measureLayers(theme, "component text", "--status-err-text", ["var(--surface-page)"], vars, 4.5, "destructive outline action / page"),
+  );
+  if (!Object.hasOwn(LIGHT_THEMES, theme)) {
+    measurements.push(measureLayers(
+      theme,
+      "component text",
+      "--status-err-text",
+      ["var(--surface-card)", "color-mix(in srgb, var(--input) 30%, transparent)"],
+      vars,
+      4.5,
+      "destructive outline action / 30% input over card",
+    ));
+  }
+
+  // Heatmap values stay on the card; accent intensity belongs only to the
+  // adjacent decorative track, so changing intensity cannot degrade text.
+  for (const intensity of [0, 50, 85]) {
+    measurements.push(measureLayers(
+      theme,
+      "component text",
+      "--text-primary",
+      ["var(--surface-card)"],
+      vars,
+      4.5,
+      `heatmap value / stable card with adjacent ${intensity}% accent track`,
+    ));
+  }
 }
 
 function minimum(theme: string, group: Measurement["group"]): string {
@@ -240,6 +317,7 @@ function minimum(theme: string, group: Measurement["group"]): string {
 describe("theme token contrast", () => {
   it("passes every normal-text and input-boundary pair in all 12 themes", () => {
     expect([...themes.keys()]).toHaveLength(12);
+    expect(measurements.filter((measurement) => measurement.group === "component text")).toHaveLength(92);
     const failures = measurements.filter((measurement) => measurement.ratio + 1e-9 < measurement.threshold);
     for (const theme of themes.keys()) {
       console.log(

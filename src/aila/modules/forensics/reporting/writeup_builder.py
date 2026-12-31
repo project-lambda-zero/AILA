@@ -23,8 +23,7 @@ from aila.platform.llm.correlation import (
     current_prompt_version,
 )
 from aila.platform.llm.errors import LLMDisabledError
-from aila.platform.prompts import PromptRegistry
-from aila.platform.prompts.version_store import PromptVersionStore
+from aila.platform.prompts.seeds import FORENSICS_WRITEUP_TEXT
 from aila.platform.services.factory import ServiceFactory
 
 __all__ = ["ArtefactLoadError", "build_writeup"]
@@ -39,15 +38,10 @@ class ArtefactLoadError(RuntimeError):
     persisted write-up never embeds raw database or path detail.
     """
 
-_PROMPT_REGISTRY = PromptRegistry(
-    module="prompts",
-    version_store=PromptVersionStore(),
-)
-
 
 def _load_writeup_prompt() -> str:
-    """Return the forensic writeup system prompt from the registry."""
-    return _PROMPT_REGISTRY.load("writeup")
+    """Return the canonical inline forensic writeup system prompt."""
+    return FORENSICS_WRITEUP_TEXT
 
 # Cap the user-message bundle so we do not blow the context window on
 # disk-image cases that produced thousands of artefacts. 32 KB is enough

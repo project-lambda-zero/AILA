@@ -57,12 +57,13 @@ function mapProject(p: ProjectRow): RailRow {
   };
 }
 
-export function useForensicsProjects(): UseQueryResult<RailRow[]> {
+export function useForensicsProjects(enabled = true): UseQueryResult<RailRow[]> {
   return useQuery({
     queryKey: ["forensics", "projects", "rail"],
     queryFn: () =>
       apiFetch<ProjectListEnvelope>("/forensics/projects?page_size=100"),
     select: (env) => (env.items ?? []).map(mapProject),
+    enabled,
     staleTime: 15_000,
   });
 }

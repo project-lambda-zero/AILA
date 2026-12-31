@@ -33,7 +33,7 @@ def make_gitlab(transport: httpx2.AsyncBaseTransport, overrides: dict[str, Any] 
         "base_url": f"https://gitlab.example.test{BASE_PATH}",
         "auth_method": "private_token",
         "access_token": {"ref": "tok"},
-        "token_kind": "personal",
+        "principal_kind": "personal",
         **(overrides or {}),
     }
     return cast(GitLabConnectorBase, make_connector(_TestGitLab, config, transport, {"tok": b"glpat-test-token"}))
@@ -65,12 +65,12 @@ def test_private_token_maps_to_private_token_header() -> None:
 
 
 def test_oauth_bearer_maps_to_bearer_token() -> None:
-    connector = make_gitlab(RouteTransport({}), {"auth_method": "oauth_bearer", "token_kind": "oauth"})
+    connector = make_gitlab(RouteTransport({}), {"auth_method": "oauth_bearer", "principal_kind": "oauth"})
     assert isinstance(asyncio.run(connector.build_auth()), BearerToken)
 
 
 def test_job_token_maps_to_job_token_header() -> None:
-    connector = make_gitlab(RouteTransport({}), {"auth_method": "job_token", "token_kind": "ci_job"})
+    connector = make_gitlab(RouteTransport({}), {"auth_method": "job_token", "principal_kind": "ci_job"})
     strategy = asyncio.run(connector.build_auth())
     assert isinstance(strategy, HeaderToken)
     assert strategy.header == "JOB-TOKEN"
@@ -82,24 +82,29 @@ def test_webhook_verifier_rejects_empty_secret() -> None:
 
 
 def test_require_ultimate_passes_only_for_ultimate_plan() -> None:
-    routes: dict[tuple[str, str], Any] = {("GET", f"{BASE_PATH}/license"): json_route(200, {"plan": "premium"})}
+    routes: dict[tuple[str, str], Any] = {
+        ("GET", f"{BASE_PATH}/projects/1"): json_route(200, {"namespace": {"id": 4}}),
+        ("GET", f"{BASE_PATH}/namespaces/4"): json_route(200, {"plan": "premium"}),
+    }
     with pytest.raises(PermissionDenied):
-        asyncio.run(make_gitlab(RouteTransport(routes)).require_ultimate())
+        asyncio.run(make_gitlab(RouteTransport(routes)).require_ultimate(1))
 
-    routes[("GET", f"{BASE_PATH}/license")] = json_route(200, {"plan": "ultimate"})
-    asyncio.run(make_gitlab(RouteTransport(routes)).require_ultimate())
+    routes[("GET", f"{BASE_PATH}/namespaces/4")] = json_route(200, {"plan": "ultimate"})
+    asyncio.run(make_gitlab(RouteTransport(routes)).require_ultimate(1))
 
 
-def test_require_ultimate_fails_closed_when_license_endpoint_missing() -> None:
-    routes: dict[tuple[str, str], Any] = {("GET", f"{BASE_PATH}/license"): json_route(404, {"message": "404"})}
+def test_require_ultimate_fails_closed_when_namespace_plan_is_unavailable() -> None:
+    routes: dict[tuple[str, str], Any] = {
+        ("GET", f"{BASE_PATH}/projects/1"): json_route(200, {"namespace": {"id": 4}}),
+        ("GET", f"{BASE_PATH}/namespaces/4"): json_route(404, {"message": "404"}),
+    }
     with pytest.raises(PermissionDenied):
-        asyncio.run(make_gitlab(RouteTransport(routes)).require_ultimate())
+        asyncio.run(make_gitlab(RouteTransport(routes)).require_ultimate(1))
 
 
-def test_check_marks_ultimate_capabilities_not_evaluated_on_premium() -> None:
+def test_check_defers_ultimate_capabilities_without_a_publication_target() -> None:
     routes: dict[tuple[str, str], Any] = {
         ("GET", f"{BASE_PATH}/user"): json_route(200, {"id": 5}),
-        ("GET", f"{BASE_PATH}/license"): json_route(200, {"plan": "premium"}),
     }
     report = asyncio.run(make_gitlab(RouteTransport(routes)).check())
     assert report.capabilities["SourceControl"].status == "healthy"

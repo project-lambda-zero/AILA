@@ -42,6 +42,7 @@ beforeEach(() => {
   outerBranch = document.createElement("aside");
   outerBranch.setAttribute("aria-label", "outer branch fixture");
   container = document.createElement("div");
+  window.history.replaceState(null, "", "/");
   document.body.append(topbar, rail, container, outerBranch);
   root = createRoot(container);
 });
@@ -296,6 +297,7 @@ describe("DataPage typed form dialog", () => {
 describe("DataPage mobile detail dialog", () => {
   it("isolates the whole background and restores the originating row after Tab and Escape", async () => {
     const user = userEvent.setup();
+    vi.stubGlobal("ResizeObserver", undefined);
     vi.stubGlobal("matchMedia", (media: string): MediaQueryList => ({
       media,
       matches: media === "(max-width: 900px)",
@@ -374,7 +376,18 @@ describe("DataPage mobile detail dialog", () => {
 });
 
 describe("DataPage deletion confirmation", () => {
-  it("names the record ID and gives concrete consequences without inventing retention guarantees", async () => {
+  it.each([
+    {
+      actionLabel: "Delete permanently",
+      consequence: "This permanently deletes the record and its dependent drafts.",
+      recovery: "No undo or recovery is available.",
+    },
+    {
+      actionLabel: "Archive record",
+      consequence: "This archives the record and removes it from active lists without deleting evidence.",
+      recovery: "Restore it from the owning archive workflow.",
+    },
+  ])("names the record and the declared $actionLabel outcome", async ({ actionLabel, consequence, recovery }) => {
     const fetchMock = vi.fn(async (_input: string, _init?: RequestInit): Promise<Response> => new Response(JSON.stringify({
       data: [{ id: "record-1", name: "Alpha" }],
     }), {
@@ -387,7 +400,7 @@ describe("DataPage deletion confirmation", () => {
       root.render(
         <QueryClientProvider client={queryClient}>
           <DataPage
-            config={{ ...DETAIL_CONFIG, delete: "/records/{id}" }}
+            config={{ ...DETAIL_CONFIG, delete: "/records/{id}", deleteConsequence: { actionLabel, consequence, recovery } }}
             configKey="test:detail"
             windowId="test-detail"
             title="test detail"
@@ -411,10 +424,9 @@ describe("DataPage deletion confirmation", () => {
       deleteButton.click();
     });
 
-    const confirmation = await screen.findByRole("alertdialog", { name: "Delete Alpha (record-1)?" });
-    expect(confirmation.textContent).toContain(
-      "Record ID: record-1. The configured DELETE operation may permanently remove or archive this record and affect dependent data. On success, this detail closes and the list refreshes. This console provides no undo action.",
-    );
+    const confirmation = await screen.findByRole("alertdialog", { name: `${actionLabel} Alpha (record-1)?` });
+    expect(confirmation.textContent).toContain(`Record ID: record-1. ${consequence} ${recovery}`);
+    expect(confirmation.textContent).not.toContain("may permanently remove or archive");
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
 
     await act(async () => {

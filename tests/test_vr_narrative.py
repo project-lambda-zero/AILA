@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+import pytest_asyncio
 from pydantic import ValidationError
 
 from aila.modules.vr.agents.narrative_agent import (
@@ -42,6 +43,7 @@ from aila.modules.vr.agents.narrative_agent import (
     _render_message_chronology_section,
     _summarize_message_payload,
 )
+from aila.modules.vr.agents.vuln_researcher import seed_prompt_versions
 from aila.platform.agents.narrative_agent import (
     TONE_DIRECTIVES,
     NarrativeOptions,
@@ -485,9 +487,9 @@ class _StubResponse:
     """A fake LLM response object whose .content parses as NarrativeResponse."""
 
 
-@pytest.fixture
-def patch_agent_seams(monkeypatch: pytest.MonkeyPatch):
-    """Patch UoW + ServiceFactory + idempotent_llm_call in narrative_agent.
+@pytest_asyncio.fixture
+async def patch_agent_seams(monkeypatch: pytest.MonkeyPatch, test_db: None):
+    """Seed the real prompt store and patch UoW + ServiceFactory + LLM call.
 
     Returns a tuple ``(configure, uow_holder, llm)`` where:
       * ``configure`` sets the exec answers the fake session will return
@@ -496,6 +498,7 @@ def patch_agent_seams(monkeypatch: pytest.MonkeyPatch):
       * ``uow_holder`` is a dict{'uow': _FakeUoW} the test can inspect.
       * ``llm`` is the ``_CannedLLM`` instance recording LLM calls.
     """
+    await seed_prompt_versions()
 
     holder: dict[str, _FakeUoW] = {}
 

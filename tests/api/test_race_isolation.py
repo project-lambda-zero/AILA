@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import pytest
 
+from tests.api.test_tasks import team_scoped_operator_token  # noqa: F401
+
+from aila.modules.vulnerability.db_models import LatestFindingRecord
 from aila.storage.database import session_scope
 from aila.storage.db_models import SessionMessageRecord, SessionRecord
 
@@ -25,7 +28,7 @@ async def test_race_session_isolation(
     admin_key_record,
     reader_key_record,
     admin_token,
-    reader_token,
+    team_scoped_reader_token,
 ):
     """Neither user can see the other's session messages (D-25 bilateral isolation)."""
 
@@ -63,7 +66,7 @@ async def test_race_session_isolation(
     # 3. Reader cannot see admin's session (404, not 403)
     resp = await async_client.get(
         f"/sessions/{admin_session_id}/messages",
-        headers={"Authorization": f"Bearer {reader_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
     )
     assert resp.status_code == 404, f"Reader should get 404 on admin's session, got {resp.status_code}"
 
@@ -71,7 +74,7 @@ async def test_race_session_isolation(
     resp = await async_client.post(
         "/sessions",
         json={"title": "Reader private session"},
-        headers={"Authorization": f"Bearer {reader_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
     )
     assert resp.status_code == 201
     reader_session_id = resp.json()["data"]["session_id"]
@@ -93,7 +96,7 @@ async def test_race_task_group_isolation(
     admin_key_record,
     reader_key_record,
     admin_token,
-    reader_token,
+    team_scoped_reader_token,
 ):
     """Reader gets 404 (not 403) on admin's task; admin sees all tasks (D-04, D-22)."""
     # Seed a task with group_id="admin" (simulating admin-submitted task)
@@ -121,7 +124,7 @@ async def test_race_task_group_isolation(
     # Reader gets 404 on admin's task (group_id isolation, NOT 403)
     resp = await async_client.get(
         f"/tasks/{task_id}",
-        headers={"Authorization": f"Bearer {reader_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
     )
     assert resp.status_code == 404, f"Reader should get 404 on admin's task, got {resp.status_code}"
 
@@ -141,7 +144,8 @@ async def test_race_task_group_isolation(
 async def test_race_bulk_findings_atomicity(
     async_client,
     seeded_findings,
-    operator_token,
+    operator_key_record,
+    team_scoped_operator_token,
 ):
     """PATCH /findings/bulk with invalid ID fails atomically (422, zero updates).
 
@@ -150,6 +154,13 @@ async def test_race_bulk_findings_atomicity(
     """
     valid_ids = [f.id for f in seeded_findings]
     assert len(valid_ids) == 3, f"Expected 3 seeded findings, got {len(valid_ids)}"
+    with session_scope() as db:
+        for finding_id in valid_ids:
+            finding = db.get(LatestFindingRecord, finding_id)
+            assert finding is not None
+            finding.team_id = operator_key_record.team_id
+            db.add(finding)
+        db.commit()
 
     nonexistent_id = 99999
 
@@ -157,7 +168,7 @@ async def test_race_bulk_findings_atomicity(
     resp = await async_client.patch(
         "/vulnerability/findings/bulk",
         json={"finding_ids": [valid_ids[0], valid_ids[1], nonexistent_id], "status": "remediated"},
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert resp.status_code == 422, (
         f"Mixed batch should return 422, got {resp.status_code}: {resp.text}"
@@ -166,12 +177,13 @@ async def test_race_bulk_findings_atomicity(
     # 2. Verify rollback: all 3 valid findings still have status="open"
     resp = await async_client.get(
         "/vulnerability/findings",
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert resp.status_code == 200
     # DataEnvelope wraps every list response as {"data": {..., "items": [...]}, ...}
     # per src/aila/api/schemas/envelope.py and PaginatedResponse.
     findings = resp.json()["data"]["items"]
+    assert {finding["id"] for finding in findings} >= set(valid_ids)
     for finding in findings:
         if finding["id"] in valid_ids:
             assert finding["status"] == "open", (
@@ -183,7 +195,7 @@ async def test_race_bulk_findings_atomicity(
     resp = await async_client.patch(
         "/vulnerability/findings/bulk",
         json={"finding_ids": valid_ids, "status": "remediated"},
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert resp.status_code == 200, f"All-valid batch should succeed, got {resp.status_code}: {resp.text}"
     # DataEnvelope wraps BulkUpdateResponse under "data": {"data": {"status": ..., "count": ...}}.

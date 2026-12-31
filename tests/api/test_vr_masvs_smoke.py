@@ -45,9 +45,11 @@ import json
 from typing import Any
 
 import pytest
+import pytest_asyncio
 from httpx import AsyncClient
 from sqlmodel import select
 
+from aila.modules.vr.agents.vuln_researcher import seed_prompt_versions
 from aila.modules.vr.contracts.investigation import (
     InvestigationKind,
 )
@@ -62,6 +64,11 @@ from aila.modules.vr.masvs import (
     MasvsLevel,
 )
 from aila.platform.uow import UnitOfWork
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _seed_prompt_versions(test_db) -> None:
+    await seed_prompt_versions()
 
 
 def _auth(token: str) -> dict[str, str]:

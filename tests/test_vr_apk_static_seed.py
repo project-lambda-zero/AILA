@@ -11,9 +11,18 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest_asyncio
+
+from aila.modules.vr.agents.vuln_researcher import seed_prompt_versions
 from aila.modules.vr.apk_static.catalog import APK_STATIC_CHECKS
 from aila.modules.vr.apk_static.models import ApkStaticCheck, ApkStaticMode
 from aila.modules.vr.apk_static.seed import ApkStaticSeedBuilder
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _seed_prompt_versions(test_db) -> None:
+    """Provide the DB-only APK template used by the synchronous builder."""
+    await seed_prompt_versions()
 
 _APK_OVERVIEW: dict[str, Any] = {
     "sha256": "9228be90bf0bc3c4248431d2f2acb96e222a5b85",

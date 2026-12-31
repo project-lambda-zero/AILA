@@ -12,9 +12,8 @@ from this investigation' is a low-volume operator action that doesn't
 need indexed access.
 
 The shared columns live on the platform base (RFC-01); this module sets
-the concrete table + target FK target name and appends the partial
-``is_favorite`` Index preserved from migration 058. VR carries no
-investigation residue columns.
+the concrete table + target FK target name, two denormalized verdict residue
+columns, and the partial ``is_favorite`` Index preserved from migration 058.
 """
 from __future__ import annotations
 

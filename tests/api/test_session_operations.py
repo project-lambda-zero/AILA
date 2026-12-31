@@ -180,6 +180,7 @@ async def test_safe_read_returns_and_persists_truthful_result_without_action(
         "data": {"count": 2},
         "error": None,
         "proposal": None,
+        "completeness": None,
     }
     assert payload["message"]["content"].endswith('{"count": 2}')
     with session_scope() as session:

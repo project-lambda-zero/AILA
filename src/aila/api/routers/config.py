@@ -168,7 +168,7 @@ async def _require_platform_admin(
     if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Platform configuration is restricted to god-tier administrators.",
+            detail="Platform configuration requires a platform administrator without a team scope.",
         )
     return ctx
 

@@ -25,7 +25,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
 from aila.api.auth import AuthContext, require_user_or_api_key
-from aila.api.events import subscribe_user, unsubscribe_user
+from aila.api.events import STREAM_REVALIDATE, subscribe_user, unsubscribe_user
 from aila.api.limiter import limiter
 from aila.api.metrics import ACTIVE_SSE
 from aila.api.sse_gate import enforce_sse_cap
@@ -132,6 +132,10 @@ async def stream_events(
                         try:
                             parsed = json.loads(raw_payload)
                             event_type = parsed.get("type", "message")
+                            if event_type == STREAM_REVALIDATE:
+                                # Internal control signal for resource streams,
+                                # not a public live-events notification.
+                                continue
                             yield f"event: {event_type}\ndata: {raw_payload}\n\n"
                         except (json.JSONDecodeError, TypeError) as exc:
                             _log.warning("Malformed event payload dropped: %s", exc)

@@ -106,7 +106,7 @@ When enabled:
 
 The administrator LLM-content endpoint returns plaintext seal content when present. It does not decrypt the encrypted seal columns. Enabling the toggle therefore does not guarantee that the current UI can display every retained body.
 
-Treat this option as sensitive-content retention. Define access, retention, backup, and deletion handling before enabling it.
+Treat this option as sensitive-content retention. It affects only future LLM calls; enabling it cannot recover a body that was not stored for an existing call. Before enabling it, review and document who can read plaintext content, how long rows remain, whether PostgreSQL dumps and backups retain them, how deletion is propagated, and the limitation that encrypted-but-undecryptable content is distinct from missing content. Use the neutral preview/missing-body state during troubleshooting unless this broader retention has been approved.
 
 ### Cost previews
 
@@ -134,6 +134,7 @@ Server logs, external tracing, and provider logs remain operator-controlled data
 - `evidence_artifact` describes encrypted chunks stored outside PostgreSQL. The database row contains offsets, hashes, paths, lengths, and key version, not plaintext evidence bytes.
 - Session attachment descriptors and parsed text chunks can contain sensitive document content even though original bytes are external.
 - Conversation messages, operation arguments, reasoning transcripts, pentest evidence, and module findings are domain data, not automatically redacted by the LLM classifier.
+- X-Ray **Export raw investigation data (JSON)** includes the investigation record and metadata, loaded conversations and reasoning, evidence/ledger records, and dispatch or tool-operation state without redaction. The confirmation identifies the case and effective team. Downloading moves this content outside AILA access and retention controls; use approved storage, sharing, retention, and deletion channels. It is not a curated report.
 - `secretrecord` protects application secret values with AES-256-GCM, but other database fields are not transparently encrypted by that mechanism.
 
 PostgreSQL dumps, report directories, evidence storage, attachment storage, logs, and the secret keyring require separate protection and coordinated recovery planning. Do not place real credentials or private identifiers in documentation, fixtures, tickets, or example output.

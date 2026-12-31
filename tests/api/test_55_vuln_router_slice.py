@@ -7,7 +7,7 @@ Findings covered:
             transitions against the graph declared in api_router.
 
 Fixtures rely on ``tests/api/conftest.py``: ``async_client``,
-``operator_token``, ``admin_token``, and ``seeded_system``. Findings are
+``team_scoped_operator_token``, ``admin_token``, and ``seeded_system``. Findings are
 seeded here (not via the shared ``seeded_findings`` fixture) because the
 shared fixture uses the legacy uppercase criticality vocabulary
 (``CRITICAL``/``HIGH``/``MEDIUM``) that does not exercise the ordered
@@ -22,6 +22,7 @@ from httpx import AsyncClient
 from aila.modules.vulnerability.tools._scoring_constants import CRITICALITY_KEYS
 from aila.platform.contracts._common import utc_now
 from aila.storage.database import async_session_scope
+from tests.api.test_tasks import team_scoped_operator_token  # noqa: F401
 
 # ---------------------------------------------------------------------------
 # Seed helpers (proper CRITICALITY_KEYS vocabulary, not the legacy uppercase)
@@ -29,7 +30,9 @@ from aila.storage.database import async_session_scope
 
 
 @pytest_asyncio.fixture
-async def seeded_findings_ordered(test_db, seeded_system):
+async def seeded_findings_ordered(
+    test_db, seeded_system, team_scoped_operator_token, operator_key_record,
+):
     """Seed 10 LatestFindingRecord rows across the four criticality tiers.
 
     Rows are inserted intentionally out of severity order so the SQL
@@ -56,10 +59,12 @@ async def seeded_findings_ordered(test_db, seeded_system):
     ]
 
     records: list[LatestFindingRecord] = []
+    seeded_system.team_id = operator_key_record.team_id
     for suffix, pkg, criticality, score, is_kev in specs:
         records.append(
             LatestFindingRecord(
                 system_id=seeded_system.id,
+                team_id=seeded_system.team_id,
                 system_name=seeded_system.name,
                 host=seeded_system.host,
                 cve_id=f"CVE-2025-{suffix}",
@@ -75,6 +80,7 @@ async def seeded_findings_ordered(test_db, seeded_system):
         )
 
     async with async_session_scope() as session:
+        await session.merge(seeded_system)
         for r in records:
             session.add(r)
         await session.commit()
@@ -84,7 +90,9 @@ async def seeded_findings_ordered(test_db, seeded_system):
 
 
 @pytest_asyncio.fixture
-async def seeded_verified_finding(test_db, seeded_system):
+async def seeded_verified_finding(
+    test_db, seeded_system, team_scoped_operator_token, operator_key_record,
+):
     """Seed a single finding already in ``verified`` state.
 
     Used by the transition-validation test to prove that ``verified ->
@@ -93,8 +101,10 @@ async def seeded_verified_finding(test_db, seeded_system):
     """
     from aila.modules.vulnerability.db_models import LatestFindingRecord
 
+    seeded_system.team_id = operator_key_record.team_id
     record = LatestFindingRecord(
         system_id=seeded_system.id,
+        team_id=operator_key_record.team_id,
         system_name=seeded_system.name,
         host=seeded_system.host,
         cve_id="CVE-2025-9000",
@@ -108,6 +118,7 @@ async def seeded_verified_finding(test_db, seeded_system):
         created_at=utc_now(),
     )
     async with async_session_scope() as session:
+        await session.merge(seeded_system)
         session.add(record)
         await session.commit()
         await session.refresh(record)
@@ -122,7 +133,7 @@ async def seeded_verified_finding(test_db, seeded_system):
 @pytest.mark.asyncio
 async def test_list_findings_returns_bounded_page_in_severity_order(
     async_client: AsyncClient,
-    operator_token: str,
+    team_scoped_operator_token: str,
     seeded_findings_ordered,
 ) -> None:
     """First page: bounded to ``page_size`` rows, ordered by CRITICALITY_KEYS.
@@ -136,7 +147,7 @@ async def test_list_findings_returns_bounded_page_in_severity_order(
     resp = await async_client.get(
         "/vulnerability/findings",
         params={"sort_by": "severity", "order": "asc", "page": 1, "page_size": 3},
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()["data"]
@@ -164,7 +175,7 @@ async def test_list_findings_returns_bounded_page_in_severity_order(
 @pytest.mark.asyncio
 async def test_list_findings_offset_returns_disjoint_page(
     async_client: AsyncClient,
-    operator_token: str,
+    team_scoped_operator_token: str,
     seeded_findings_ordered,
 ) -> None:
     """Offset (page=2) must return the next slice, no overlap with page=1.
@@ -182,12 +193,12 @@ async def test_list_findings_offset_returns_disjoint_page(
     page_one = await async_client.get(
         "/vulnerability/findings",
         params={**common_params, "page": 1},
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     page_two = await async_client.get(
         "/vulnerability/findings",
         params={**common_params, "page": 2},
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert page_one.status_code == 200, page_one.text
     assert page_two.status_code == 200, page_two.text
@@ -216,7 +227,7 @@ async def test_list_findings_offset_returns_disjoint_page(
 @pytest.mark.asyncio
 async def test_bulk_update_rejects_invalid_workflow_transition(
     async_client: AsyncClient,
-    operator_token: str,
+    team_scoped_operator_token: str,
     seeded_verified_finding,
 ) -> None:
     """``verified -> new`` is off the graph and MUST 422 with a code payload.
@@ -230,7 +241,7 @@ async def test_bulk_update_rejects_invalid_workflow_transition(
             "finding_ids": [seeded_verified_finding.id],
             "workflow_state": "new",
         },
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert resp.status_code == 422, resp.text
     detail = resp.json()["detail"]
@@ -244,7 +255,7 @@ async def test_bulk_update_rejects_invalid_workflow_transition(
 @pytest.mark.asyncio
 async def test_bulk_update_accepts_valid_workflow_transition(
     async_client: AsyncClient,
-    operator_token: str,
+    team_scoped_operator_token: str,
     seeded_verified_finding,
 ) -> None:
     """``verified -> closed`` IS on the graph and MUST succeed.
@@ -263,7 +274,7 @@ async def test_bulk_update_accepts_valid_workflow_transition(
             "finding_ids": [seeded_verified_finding.id],
             "workflow_state": "closed",
         },
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()["data"]

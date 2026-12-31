@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch } from "react";
 
 import type { BoundInvestigation } from "../contract";
+import { useAuth } from "../../api/auth";
 import * as model from "./model";
 import type {
   Workstream,
@@ -133,17 +134,51 @@ function isWorkstreamState(value: unknown): value is WorkstreamState {
     && (value.activeWorkstreamId === null || ids.has(value.activeWorkstreamId));
 }
 
+export function sanitizeWorkstreamState(state: WorkstreamState): WorkstreamState {
+  return {
+    ...state,
+    workstreams: state.workstreams.map((workstream) => ({
+      ...workstream,
+      title: workstream.moduleId,
+      sessionId: null,
+      bound: null,
+      draft: "",
+      activeSurface: workstream.activeSurface === "specialist" ? "chat" : workstream.activeSurface,
+      page: workstream.page ? {
+        ...workstream.page,
+        title: workstream.page.moduleId,
+        investigationId: null,
+      } : null,
+      specialist: null,
+    })),
+  };
+}
+
 export function parseWorkstreamState(serialized: string): WorkstreamState | null {
   try {
     const value: unknown = JSON.parse(serialized);
-    return isWorkstreamState(value) ? value : null;
+    return isWorkstreamState(value) ? sanitizeWorkstreamState(value) : null;
   } catch {
     return null;
   }
 }
 
 export function serializeWorkstreamState(state: WorkstreamState): string {
-  return JSON.stringify(state);
+  return JSON.stringify(sanitizeWorkstreamState(state));
+}
+
+export function purgeWorkstreamStorage(storage: Storage | null = browserStorage()): void {
+  if (!storage) return;
+  try {
+    const keys: string[] = [];
+    for (let index = 0; index < storage.length; index += 1) {
+      const key = storage.key(index);
+      if (key?.startsWith(`${STORAGE_PREFIX}:`)) keys.push(key);
+    }
+    for (const key of keys) storage.removeItem(key);
+  } catch {
+    // Storage denial already leaves this hook memory-only.
+  }
 }
 
 export function loadWorkstreamState(
@@ -168,6 +203,12 @@ export function useWorkstreams(userId: string, options: UseWorkstreamsOptions = 
   const [state, setState] = useState<WorkstreamState>(() => loadWorkstreamState(userId, storage));
   const stateRef = useRef(state);
   stateRef.current = state;
+
+  useEffect(() => useAuth.subscribe((next, previous) => {
+    const signedOut = next.status === "anon" && previous.status !== "anon";
+    const accountChanged = previous.user?.id !== undefined && next.user?.id !== previous.user.id;
+    if (signedOut || accountChanged) purgeWorkstreamStorage(storage);
+  }), [storage]);
 
   if (stateUserId !== userId) {
     const restored = loadWorkstreamState(userId, storage);

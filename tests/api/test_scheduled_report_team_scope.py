@@ -82,7 +82,7 @@ async def test_list_scoped_to_team() -> None:
     a = await _create("team-a", "A")
     b = await _create("team-b", "B")
     list_ep = _endpoint(_BASE, "GET")
-    env = await list_ep(request=_req(), auth=_auth("team-a"))
+    env = await list_ep(request=_req(), limit=50, offset=0, auth=_auth("team-a"))
     ids = {r.id for r in env.data}
     assert a in ids
     assert b not in ids
@@ -93,7 +93,7 @@ async def test_god_tier_sees_all_teams() -> None:
     a = await _create("team-a", "A")
     b = await _create("team-b", "B")
     list_ep = _endpoint(_BASE, "GET")
-    env = await list_ep(request=_req(), auth=_auth(None))
+    env = await list_ep(request=_req(), limit=50, offset=0, auth=_auth(None))
     ids = {r.id for r in env.data}
     assert a in ids
     assert b in ids

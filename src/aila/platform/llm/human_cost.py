@@ -28,8 +28,7 @@ import structlog
 from pydantic import BaseModel
 
 from ..exceptions import AILAError
-from ..prompts import PromptRegistry
-from ..prompts.version_store import PromptVersionStore
+from ..prompts.seeds import HUMAN_COST_TEXT
 from .correlation import correlation_scope, current_join_keys, current_prompt_version
 from .errors import LLMError
 
@@ -41,19 +40,10 @@ _log = structlog.get_logger(__name__)
 
 _DEFAULT_HOURLY_RATE = 150.0
 
-_PROMPT_REGISTRY = PromptRegistry(
-    module="platform",
-    version_store=PromptVersionStore(),
-)
-
 
 def _load_human_cost_prompt() -> str:
-    """Return the estimator system prompt from the platform prompt registry.
-
-    RFC-09 / req 20: prompt is resolved from the DB prompt version store
-    via ``PromptRegistry.load("human_cost")``.
-    """
-    return _PROMPT_REGISTRY.load("human_cost")
+    """Return the canonical inline estimator system prompt."""
+    return HUMAN_COST_TEXT
 
 
 class HumanCostEstimate(BaseModel):

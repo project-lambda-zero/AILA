@@ -15,7 +15,7 @@ from httpx import AsyncClient
 @pytest.mark.asyncio
 async def test_token_blacklist_revoke_returns_401(
     async_client: AsyncClient,
-    admin_token: str,
+    team_scoped_admin_token: str,
 ) -> None:
     """Full round-trip: create key -> get JWT -> use JWT -> revoke key -> JWT 401.
 
@@ -26,7 +26,7 @@ async def test_token_blacklist_revoke_returns_401(
     4. Admin revokes the key via DELETE /auth/keys/{key_id} -- expect 200.
     5. Use the same JWT to GET /systems again -- expect 401 (blacklisted).
     """
-    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+    admin_headers = {"Authorization": f"Bearer {team_scoped_admin_token}"}
 
     # Step 1: Create a new reader API key
     create_resp = await async_client.post(
@@ -72,14 +72,14 @@ async def test_token_blacklist_revoke_returns_401(
 @pytest.mark.asyncio
 async def test_revoked_key_cannot_get_new_token(
     async_client: AsyncClient,
-    admin_token: str,
+    team_scoped_admin_token: str,
 ) -> None:
     """After revoking a key, POST /auth/token with that key returns 401.
 
     The token endpoint filters by revoked_at IS NULL in its lookup query,
     so a revoked key will not match any candidate row, resulting in 401.
     """
-    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+    admin_headers = {"Authorization": f"Bearer {team_scoped_admin_token}"}
 
     # Create a new reader API key
     create_resp = await async_client.post(

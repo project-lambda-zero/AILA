@@ -22,7 +22,7 @@ export default function ReconcilePage(props: ModulePageProps): JSX.Element {
   if (!godTier) {
     return (
       <AdminWindow page={props}>
-        <div className="text-sm text-muted-foreground">Reconcile is restricted to god-tier admins (admin with no team).</div>
+        <div className="text-sm text-muted-foreground">Reconcile is available only to platform administrators without a team scope. Contact a platform administrator if you need access.</div>
       </AdminWindow>
     );
   }

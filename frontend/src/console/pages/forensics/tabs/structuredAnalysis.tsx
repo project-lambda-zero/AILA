@@ -7,7 +7,7 @@ import type { JSX } from "react";
 import { useMemo, useState } from "react";
 
 import { parseStructuredAnalysis, useForensicsQuery } from "../../../../api/forensics";
-import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -164,37 +164,56 @@ function StructuredAnalysisTab({
   );
 }
 
-/** Columns are the first ten keys seen across the first 60 rows; section
- * rows are open-ended tool records, so no fixed schema applies. */
+/** The compact table projects at most ten fields discovered across every row.
+ * Each row also has a lazy full-record disclosure, including fields omitted
+ * from the projection and nested values from mixed schemas. */
+function FullRecordDisclosure({ row, index }: { row: Record<string, unknown>; index: number }): JSX.Element {
+  const [open, setOpen] = useState(false);
+  return (
+    <details className="forensics-full-record" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>Full record {index + 1}</summary>
+      {open ? <DictPanel data={row} initialOpen /> : null}
+    </details>
+  );
+}
+
 function SectionAutoTable({ rows }: { rows: Record<string, unknown>[] }): JSX.Element {
-  const cols = useMemo<TableColumn<Record<string, unknown>>[]>(() => {
-    const keys: string[] = [];
-    const seen = new Set<string>();
-    for (const r of rows.slice(0, 60)) {
-      for (const k of Object.keys(r)) {
-        if (!seen.has(k)) {
-          seen.add(k);
-          keys.push(k);
-        }
-      }
-    }
-    return keys.slice(0, 10).map((k) => {
-      const values = rows.slice(0, 60).map((row) => row[k]).filter((value) => value !== null && value !== undefined && value !== "");
-      const numeric = values.length > 0 && values.every((value) =>
-        typeof value === "number" ? Number.isFinite(value) : typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value)),
-      );
-      return {
-        field: k,
-        label: k.replace(/_/g, " "),
-        numeric,
-        render: (row) => {
-          const v = row[k];
-          if (v === null || v === undefined || v === "") return <span className="forensics-missing">Not recorded</span>;
-          if (typeof v === "object") return renderValue(v);
-          return String(v);
-        },
-      };
-    });
+  const allKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const row of rows) for (const key of Object.keys(row)) keys.add(key);
+    return [...keys];
   }, [rows]);
-  return <DataTable rows={rows} columns={cols} />;
+  const visibleKeys = useMemo(() => allKeys.slice(0, 10), [allKeys]);
+  const cols = useMemo<TableColumn<Record<string, unknown>>[]>(() => visibleKeys.map((k) => {
+    const values = rows.map((row) => row[k]).filter((value) => value !== null && value !== undefined && value !== "");
+    const numeric = values.length > 0 && values.every((value) =>
+      typeof value === "number" ? Number.isFinite(value) : typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value)),
+    );
+    return {
+      field: k,
+      label: k.replace(/_/g, " "),
+      numeric,
+      render: (row) => {
+        const v = row[k];
+        if (v === null || v === undefined || v === "") return <span className="forensics-missing">Not recorded</span>;
+        if (typeof v === "object") return renderValue(v);
+        return String(v);
+      },
+    };
+  }), [rows, visibleKeys]);
+  const omitted = allKeys.length - visibleKeys.length;
+  return (
+    <>
+      <Alert className="forensics-table-truncation mb-2">
+        <AlertTitle>{omitted > 0 ? "Compact field projection" : "Complete field projection"}</AlertTitle>
+        <AlertDescription>
+          Showing {visibleKeys.length} of {allKeys.length} fields{omitted > 0 ? `; ${omitted} discovered fields omitted from the compact columns` : ""}. Open any Full record disclosure below to inspect every authorized field, including nested values.
+        </AlertDescription>
+      </Alert>
+      <DataTable rows={rows} columns={cols} />
+      <section className="forensics-full-records" aria-label="Full structured analysis records">
+        {rows.map((row, index) => <FullRecordDisclosure key={index} row={row} index={index} />)}
+      </section>
+    </>
+  );
 }

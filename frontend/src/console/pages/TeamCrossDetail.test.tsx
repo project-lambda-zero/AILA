@@ -9,6 +9,7 @@ import type { UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AdminUser, TeamMember } from "../../api/admin";
+import { formatApiDate } from "../../api/dates";
 import { TeamCrossDetail } from "./TeamCrossDetail";
 
 const TEAM_ID = "11111111-1111-4111-8111-111111111111";
@@ -52,7 +53,7 @@ function teamDetail(): { data: unknown } {
         id: TEAM_ID,
         name: "Red Team",
         description: "Adversary emulation",
-        created_at: "2026-01-01T00:00:00Z",
+        created_at: "2026-01-01 00:00:00",
         updated_at: "2026-01-01T00:00:00Z",
         member_count: members.length,
       },
@@ -177,6 +178,15 @@ afterEach(() => {
 });
 
 describe("TeamCrossDetail membership management", () => {
+  it("renders timezone-less API datetimes as the same UTC instant", async () => {
+    await renderDetail();
+
+    const timestamp = document.querySelector('time[datetime="2026-01-01T00:00:00.000Z"]');
+    expect(timestamp).not.toBeNull();
+    expect(timestamp?.getAttribute("title")).toBe("2026-01-01T00:00:00.000Z");
+    expect(timestamp?.textContent).toBe(formatApiDate("2026-01-01T00:00:00Z", "long"));
+  });
+
   it("adds an eligible user with the selected role and refreshes roster and counts", async () => {
     const user = userEvent.setup();
     await renderDetail();

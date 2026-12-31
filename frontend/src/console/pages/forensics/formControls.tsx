@@ -6,10 +6,20 @@
  * ad-hoc styling.
  */
 import type { ChangeEvent, JSX, KeyboardEvent, ReactNode } from "react";
-import { createContext, useContext, useId, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useId, useRef, useState } from "react";
 import { X } from "lucide-react";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox as StockCheckbox } from "@/components/ui/checkbox";
@@ -298,6 +308,28 @@ export function Radio<T extends string>({
   );
 }
 
+export function containModalTab(event: KeyboardEvent<HTMLElement>): void {
+  if (event.key !== "Tab" || event.defaultPrevented) return;
+  const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+    'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+  )).filter((control) =>
+    control.tabIndex >= 0
+    && control.getAttribute("aria-hidden") !== "true"
+    && !control.hasAttribute("data-base-ui-focus-guard")
+    && !control.closest("[inert]"),
+  );
+  const first = controls[0];
+  const last = controls[controls.length - 1];
+  if (!first || !last) return;
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
 export function FormBox({
   title,
   onCancel,
@@ -316,49 +348,66 @@ export function FormBox({
   children: ReactNode;
 }): JSX.Element {
   const closeRef = useRef<HTMLButtonElement>(null);
+  const continueRef = useRef<HTMLButtonElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const dismissInvokerRef = useRef<HTMLElement | null>(null);
+  const initialSnapshotRef = useRef<string | null>(null);
+  const dirtyRef = useRef(false);
+  const [discardOpen, setDiscardOpen] = useState(false);
+  const snapshot = (): string => Array.from(contentRef.current?.querySelectorAll<HTMLElement>(
+    'input, textarea, select, [role="combobox"], [role="radio"], [role="checkbox"]',
+  ) ?? []).map((control) => {
+    if (control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement || control instanceof HTMLSelectElement) {
+      const checked = control instanceof HTMLInputElement ? String(control.checked) : "";
+      return `${control.tagName}|${control.type}|${control.value}|${checked}`;
+    }
+    return `${control.getAttribute("aria-label") ?? ""}|${control.textContent ?? ""}|${control.getAttribute("aria-checked") ?? ""}`;
+  }).join("\u001e");
+  const reconcileDirty = (): void => {
+    initialSnapshotRef.current ??= snapshot();
+    queueMicrotask(() => {
+      dirtyRef.current = snapshot() !== initialSnapshotRef.current;
+    });
+  };
+  useEffect(() => {
+    if (contentRef.current) initialSnapshotRef.current ??= snapshot();
+  });
+  const requestClose = (): boolean => {
+    if (submitting || discardOpen) return false;
+    if (!dirtyRef.current) {
+      onCancel();
+      return true;
+    }
+    dismissInvokerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : closeRef.current;
+    setDiscardOpen(true);
+    return false;
+  };
   // FormBox is conditionally mounted by its caller rather than opened through
   // DialogTrigger, so capture the actual invoking control for Base UI to return
   // to after unmount.
   const invokerRef = useRef<HTMLElement | null>(
     document.activeElement instanceof HTMLElement ? document.activeElement : null,
   );
-  const containTab = (event: KeyboardEvent<HTMLElement>): void => {
-    if (event.key !== "Tab" || event.defaultPrevented) return;
-    const controls = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
-      'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-    )).filter((control) =>
-      control.tabIndex >= 0 && control.getAttribute("aria-hidden") !== "true" && !control.closest("[inert]"),
-    );
-    const first = controls[0];
-    const last = controls[controls.length - 1];
-    if (!first || !last) return;
-    if (event.shiftKey && document.activeElement === first) {
-      event.preventDefault();
-      last.focus();
-    } else if (!event.shiftKey && document.activeElement === last) {
-      event.preventDefault();
-      first.focus();
-    }
-  };
   return (
+    <>
     <Dialog
       open
       modal
-      disablePointerDismissal={submitting}
+      disablePointerDismissal={submitting || discardOpen}
       onOpenChange={(open, details) => {
         if (open) return;
-        if (submitting) {
-          details.cancel();
-          return;
-        }
-        onCancel();
+        if (!requestClose()) details.cancel();
       }}
     >
       <DialogContent
+        ref={contentRef}
         aria-modal="true"
         initialFocus={closeRef}
         finalFocus={invokerRef}
-        onKeyDown={containTab}
+        onKeyDown={containModalTab}
+        onFocusCapture={reconcileDirty}
+        onInputCapture={reconcileDirty}
+        onClickCapture={reconcileDirty}
         showCloseButton={false}
         className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg"
       >
@@ -390,5 +439,26 @@ export function FormBox({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+    <AlertDialog open={discardOpen} onOpenChange={setDiscardOpen}>
+      <AlertDialogContent initialFocus={continueRef} finalFocus={dismissInvokerRef}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Discard unsaved changes?</AlertDialogTitle>
+          <AlertDialogDescription>Your edits to “{title}” will be lost. Continue editing to keep them, or explicitly discard the changes and close the form.</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel ref={continueRef}>Continue editing</AlertDialogCancel>
+          <AlertDialogAction
+            variant="destructive"
+            onClick={() => {
+              setDiscardOpen(false);
+              onCancel();
+            }}
+          >
+            Discard changes
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+    </>
   );
 }

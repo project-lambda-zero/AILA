@@ -17,7 +17,8 @@ describe("RecipientsEditor", () => {
     (input as HTMLInputElement).focus();
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onChange).not.toHaveBeenCalled();
-    expect(screen.getByText("not a valid email")).toBeTruthy();
+    expect(screen.getByText("Enter a valid email address, such as name@example.com.")).toBeTruthy();
+    expect(screen.getAllByText(/Each recipient receives the generated report after every scheduled run/)).toHaveLength(1);
     expect((input as HTMLInputElement).value).toBe("not-an-email");
     expect(document.activeElement).toBe(input);
 

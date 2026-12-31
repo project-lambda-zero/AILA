@@ -1,6 +1,6 @@
 """Tests for graceful failure handling: heartbeat reaper and Redis disconnect SSE.
 
-RACE-05: Reaper only reconciles orphan ARQ locks; does not touch TaskRecord rows.
+RACE-05: Reaper reconciles orphan ARQ locks and fails tasks past the ARQ timeout.
 RACE-06: Redis disconnect during SSE terminates stream gracefully (no hang, no 500).
 """
 from __future__ import annotations
@@ -21,14 +21,11 @@ from aila.storage.database import session_scope
 pytestmark = pytest.mark.asyncio
 
 
-async def test_race_reaper_does_not_touch_taskrecords(test_db: None) -> None:
-    """Phase 179: reaper no longer marks TaskRecord rows FAILED.
+async def test_race_reaper_fails_stale_taskrecords(test_db: None) -> None:
+    """Tasks past the ARQ timeout are failed with an auditable reason.
 
-    The old heartbeat-reaper + checkpoint-resume flow is deleted. The
-    reaper now only reconciles orphan ``arq:in-progress:*`` Redis locks
-    (covered by ``test_arq_stale_in_progress_reconciliation.py``).
-    Terminal-state recovery is owned by ARQ's native max_tries +
-    ``_on_job_end`` Branch-4 (DEAD_LETTER).
+    Orphan ARQ locks are reconciled separately. A persisted RUNNING row whose
+    heartbeat predates the ARQ timeout is dead and must not remain stuck.
     """
     now = utc_now()
     stale = TaskRecord(
@@ -54,8 +51,8 @@ async def test_race_reaper_does_not_touch_taskrecords(test_db: None) -> None:
         rec = session.exec(
             select(TaskRecord).where(TaskRecord.id == "reaper-stale-001")
         ).one()
-        # Reaper no longer modifies TaskRecord status; the row stays RUNNING.
-        assert rec.status == TaskStatus.RUNNING
+        assert rec.status == TaskStatus.FAILED
+        assert rec.error is not None and "stale_heartbeat_past_arq_timeout" in rec.error
 
 
 async def test_race_redis_disconnect_sse_graceful(

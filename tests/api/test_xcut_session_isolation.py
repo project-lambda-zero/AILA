@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import pytest
 
+from tests.api.test_tasks import team_scoped_operator_token  # noqa: F401
+
 # ---------------------------------------------------------------------------
 # Session isolation (user_id scoping)
 # ---------------------------------------------------------------------------
@@ -26,7 +28,7 @@ class TestSessionIsolation:
 
     @pytest.mark.asyncio
     async def test_user_a_session_invisible_to_user_b(
-        self, async_client, admin_token, reader_token,
+        self, async_client, admin_token, team_scoped_reader_token,
     ):
         """Admin creates a session; reader cannot read its messages (404)."""
         # Admin creates a session
@@ -41,7 +43,7 @@ class TestSessionIsolation:
         # Reader tries to read admin's session messages -> 404
         resp = await async_client.get(
             f"/sessions/{session_id}/messages",
-            headers={"Authorization": f"Bearer {reader_token}"},
+            headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
         )
         assert resp.status_code == 404, (
             f"Reader should not see admin's session; got {resp.status_code}"
@@ -49,14 +51,14 @@ class TestSessionIsolation:
 
     @pytest.mark.asyncio
     async def test_user_b_session_invisible_to_user_a(
-        self, async_client, admin_token, reader_token,
+        self, async_client, admin_token, team_scoped_reader_token,
     ):
         """Reader creates a session; admin (different user_id) cannot read it."""
         # Reader creates a session
         resp = await async_client.post(
             "/sessions",
             json={"title": "Reader private session"},
-            headers={"Authorization": f"Bearer {reader_token}"},
+            headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
         )
         assert resp.status_code == 201
         session_id = resp.json()["data"]["session_id"]
@@ -82,7 +84,7 @@ class TestMessageIsolation:
 
     @pytest.mark.asyncio
     async def test_messages_invisible_across_users(
-        self, async_client, admin_token, reader_token,
+        self, async_client, admin_token, team_scoped_reader_token,
     ):
         """Admin posts a message in own session; reader cannot see it."""
         # Admin creates session and posts a message
@@ -126,13 +128,13 @@ class TestMessageIsolation:
         # Reader cannot see admin's session at all
         resp = await async_client.get(
             f"/sessions/{admin_session_id}/messages",
-            headers={"Authorization": f"Bearer {reader_token}"},
+            headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
         )
         assert resp.status_code == 404
 
     @pytest.mark.asyncio
     async def test_user_cannot_post_to_other_users_session(
-        self, async_client, admin_token, reader_token,
+        self, async_client, admin_token, team_scoped_reader_token,
     ):
         """Reader cannot post a message into admin's session (404)."""
         # Admin creates session
@@ -148,7 +150,7 @@ class TestMessageIsolation:
         resp = await async_client.post(
             f"/sessions/{admin_session_id}/messages",
             json={"content": "Unauthorized message"},
-            headers={"Authorization": f"Bearer {reader_token}"},
+            headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
         )
         assert resp.status_code == 404, (
             f"Reader should not post to admin's session; got {resp.status_code}"
@@ -165,7 +167,7 @@ class TestTaskIsolation:
 
     @pytest.mark.asyncio
     async def test_reader_cannot_see_operator_tasks(
-        self, async_client, reader_token, operator_token, test_db,
+        self, async_client, team_scoped_reader_token, team_scoped_operator_token, test_db,
     ):
         """Tasks with group_id='operator' are invisible to reader."""
         import asyncio
@@ -193,7 +195,7 @@ class TestTaskIsolation:
         # Reader sees empty task list (no operator group tasks)
         resp = await async_client.get(
             "/tasks",
-            headers={"Authorization": f"Bearer {reader_token}"},
+            headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
         )
         assert resp.status_code == 200
         task_ids = [t["task_id"] for t in resp.json()["data"]]
@@ -204,7 +206,7 @@ class TestTaskIsolation:
         # Reader gets 404 on direct task access
         resp = await async_client.get(
             f"/tasks/{task_id}",
-            headers={"Authorization": f"Bearer {reader_token}"},
+            headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
         )
         assert resp.status_code == 404
 
@@ -257,7 +259,7 @@ class TestTaskIsolation:
 
     @pytest.mark.asyncio
     async def test_operator_cannot_see_reader_tasks(
-        self, async_client, operator_token, test_db,
+        self, async_client, team_scoped_operator_token, test_db,
     ):
         """Tasks with group_id='reader' are invisible to operator."""
         import asyncio
@@ -285,7 +287,7 @@ class TestTaskIsolation:
         # Operator cannot see reader's task
         resp = await async_client.get(
             f"/tasks/{task_id}",
-            headers={"Authorization": f"Bearer {operator_token}"},
+            headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
         )
         assert resp.status_code == 404, (
             f"Operator should not see reader's task; got {resp.status_code}"

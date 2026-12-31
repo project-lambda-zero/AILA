@@ -89,7 +89,22 @@ export function toolCallView(payload: Payload): ToolCallView {
   };
 }
 
-export function turnProse(m: Message): string {
+export type MatchCountMessages = Partial<Record<Intl.LDMLPluralRule, string>> & { other: string };
+
+const ENGLISH_MATCH_COUNT: MatchCountMessages = {
+  one: "{count} match",
+  other: "{count} matches",
+};
+
+export function formatMatchCount(count: number, locale?: string, messages: MatchCountMessages = ENGLISH_MATCH_COUNT): string {
+  const formatted = new Intl.NumberFormat(locale).format(count);
+  // Complete translation templates with a named placeholder preserve sentence
+  // order and every CLDR plural category; no noun is assembled by concatenation.
+  const category = new Intl.PluralRules(locale).select(count);
+  return (messages[category] ?? messages.other).replaceAll("{count}", formatted);
+}
+
+export function turnProse(m: Message, locale?: string, matchMessages?: MatchCountMessages): string {
   const p: Payload = m.payload ?? {};
   const kind = m.payload_kind || "text";
   if (kind === "tool_call") {
@@ -105,7 +120,7 @@ export function turnProse(m: Message): string {
     if (tool) {
       const mc = readNum(p, "match_count");
       const q = readStr(p, "query");
-      return tool + (mc !== null ? ` -- ${mc} match${mc === 1 ? "" : "es"}` : "") + (q ? `: ${q}` : "");
+      return tool + (mc !== null ? ` -- ${formatMatchCount(mc, locale, matchMessages)}` : "") + (q ? `: ${q}` : "");
     }
     return "";
   }

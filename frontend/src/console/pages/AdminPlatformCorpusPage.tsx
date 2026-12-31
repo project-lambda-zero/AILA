@@ -308,7 +308,7 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
       {step === 0 ? (
         <div className="flex flex-col gap-3">
           <span className="font-mono text-xs uppercase tracking-[0.12em] text-muted-foreground">modules</span>
-          <span className={caption}>select modules to export, or leave all off to use the configured platform.corpus_modules default.</span>
+          <span className={caption}>Select modules to export, or leave all off to use the modules configured for platform corpus export. Administrator setting: <code>platform.corpus_modules</code>.</span>
           <div className="flex flex-wrap gap-2">
             {candidateModules.map((m) => {
               const on = selectedModules.includes(m);
@@ -377,7 +377,7 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
         <div className="flex flex-col gap-3">
           <span className="font-mono text-xs uppercase tracking-[0.12em] text-muted-foreground">review</span>
           <KvRows rows={[
-            ["modules", selectedModules.length ? selectedModules.join(", ") : "configured default (platform.corpus_modules)"],
+            ["modules", selectedModules.length ? selectedModules.join(", ") : "modules configured for platform corpus export"],
             ["lookback", fullHistory ? "full history" : `${lookbackDays} day${lookbackDays === 1 ? "" : "s"}`],
           ]} />
           {running ? (
@@ -433,8 +433,8 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
           {stats.has_corpus ? (
             <>
               <div className={cardGrid}>
-                <MetricCard label="sft rows" value={fmtInt(stats.sft_count)}>supervised fine-tune examples</MetricCard>
-                <MetricCard label="dpo rows" value={fmtInt(stats.dpo_count)}>preference-pair examples</MetricCard>
+                <MetricCard label="Supervised fine-tuning (SFT) rows" value={fmtInt(stats.sft_count)}>Supervised fine-tuning examples</MetricCard>
+                <MetricCard label="Direct Preference Optimization (DPO) rows" value={fmtInt(stats.dpo_count)}>DPO stores ordered response pairs: chosen is the preferred answer and rejected is the weaker answer.</MetricCard>
                 <MetricCard label="investigations" value={fmtInt(stats.investigations)}>trajectories exported</MetricCard>
               </div>
 
@@ -451,7 +451,7 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
             </Panel>
           )}
 
-          <div className={footerLine}>corpus output resolves to {stats.corpus_dir} &middot; export is god-tier only</div>
+          <div className={footerLine}>corpus output resolves to {stats.corpus_dir} &middot; export requires a platform administrator without a team scope. Contact a platform administrator if you need access.</div>
         </div>
       </div>
     );
@@ -473,7 +473,7 @@ export default function AdminPlatformCorpusPage(props: WindowChromeProps): JSX.E
       <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border bg-card px-4 py-2 text-sm uppercase tracking-[0.12em] text-muted-foreground">
         <span className="size-2.5 rounded-sm bg-primary shadow-[0_0_7px_var(--primary)]" aria-hidden="true" />
         <span className="font-[var(--font-display)] tracking-[0.16em] text-foreground">admin &middot; platform corpus</span>
-        <span className="normal-case tracking-[0.04em] text-muted-foreground">trajectory &rarr; SFT/DPO export</span>
+        <span className="normal-case tracking-[0.04em] text-muted-foreground">trajectory &rarr; Supervised fine-tuning (SFT) / Direct Preference Optimization (DPO) export</span>
         <span className="flex-1" />
         <Button type="button" onClick={() => setWizardOpen(true)} disabled={wizardOpen}>build corpus</Button>
         <Button type="button" variant="outline" onClick={() => void q.refetch()} disabled={q.isFetching}>

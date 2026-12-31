@@ -25,7 +25,14 @@ if (typeof window !== "undefined" && !("MonacoEnvironment" in window)) {
 const preClass = "m-0 max-h-[360px] overflow-auto bg-muted/30 px-2.5 py-2 font-mono text-[13px] leading-relaxed text-foreground";
 
 function PlainCode({ code, wrap }: { code: string; wrap: boolean }): JSX.Element {
-  return <pre className={cn(preClass, wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre")}><code>{code}</code></pre>;
+  return (
+    <pre
+      className={cn(preClass, "focus-visible:outline-2 focus-visible:outline-ring", wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre")}
+      tabIndex={0}
+      role="region"
+      aria-label="Plain text code. Scroll to read all content."
+    ><code>{code}</code></pre>
+  );
 }
 
 // If Monaco fails to initialise, fall back to a plain <pre> so the code stays

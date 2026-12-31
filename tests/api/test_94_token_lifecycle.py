@@ -20,9 +20,9 @@ import pytest
 
 
 @pytest.mark.asyncio
-async def test_full_token_lifecycle(async_client, admin_token):
+async def test_full_token_lifecycle(async_client, team_scoped_admin_token):
     """Full round-trip: create -> exchange -> use -> refresh -> revoke -> fail."""
-    auth = {"Authorization": f"Bearer {admin_token}"}
+    auth = {"Authorization": f"Bearer {team_scoped_admin_token}"}
 
     # ── Step 1: CREATE ─────────────────────────────────────────────────
     # Admin creates a new operator API key.

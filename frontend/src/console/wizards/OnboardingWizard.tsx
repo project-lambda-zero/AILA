@@ -66,7 +66,7 @@ function SandboxProbeControl(): JSX.Element {
       <Button
         type="button"
         variant="outline"
-        className="min-h-8 px-3 font-mono text-[13px] uppercase"
+        className="min-h-8 [@media(any-pointer:coarse)]:min-h-11 px-3 font-mono text-[13px] uppercase"
         disabled={probe.isPending}
         onClick={() => probe.mutate(undefined, { onError: (error) => toast.error(`sandbox probe failed: ${apiErrDetail(error)}`) })}
       >
@@ -136,7 +136,7 @@ function EntryCard(props: { entry: OnboardingEntry; onOpenSandbox: () => void })
         />
         <Button
           type="button"
-          className="min-h-8 px-3 font-mono text-[13px] uppercase"
+          className="min-h-8 [@media(any-pointer:coarse)]:min-h-11 px-3 font-mono text-[13px] uppercase"
           disabled={write.isPending || secretDraft.trim() === ""}
           onClick={() => {
             submit(secretDraft.trim(), "saved");
@@ -149,7 +149,7 @@ function EntryCard(props: { entry: OnboardingEntry; onOpenSandbox: () => void })
           <Button
             type="button"
             variant="outline"
-            className="min-h-8 px-3 font-mono text-[13px] uppercase"
+            className="min-h-8 [@media(any-pointer:coarse)]:min-h-11 px-3 font-mono text-[13px] uppercase"
             disabled={write.isPending}
             onClick={() => submit("", "cleared")}
           >
@@ -187,7 +187,7 @@ function EntryCard(props: { entry: OnboardingEntry; onOpenSandbox: () => void })
         <Button
           type="button"
           variant={enabled ? "outline" : "default"}
-          className="min-h-8 px-3 font-mono text-[13px] uppercase"
+          className="min-h-8 [@media(any-pointer:coarse)]:min-h-11 px-3 font-mono text-[13px] uppercase"
           disabled={!canToggle}
           onClick={() => submit(enabled ? "false" : "true", enabled ? "disabled" : "enabled")}
         >
@@ -217,7 +217,7 @@ function EntryCard(props: { entry: OnboardingEntry; onOpenSandbox: () => void })
             type="button"
             variant="link"
             size="sm"
-            className="min-h-8 self-start p-0 font-mono text-[13px]"
+            className="min-h-8 [@media(any-pointer:coarse)]:min-h-11 self-start p-0 font-mono text-[13px]"
             onClick={() => setExpanded((value) => !value)}
           >
             {expanded ? "show less" : "show full description"}
@@ -242,7 +242,7 @@ function EntryCard(props: { entry: OnboardingEntry; onOpenSandbox: () => void })
         {isSandboxEntry ? (
           <div className="flex flex-wrap items-center gap-2">
             <SandboxProbeControl />
-            <Button type="button" variant="outline" className="min-h-8 px-3 font-mono text-[13px] uppercase" onClick={onOpenSandbox}>
+            <Button type="button" variant="outline" className="min-h-8 [@media(any-pointer:coarse)]:min-h-11 px-3 font-mono text-[13px] uppercase" onClick={onOpenSandbox}>
               open sandbox page
             </Button>
           </div>
@@ -274,7 +274,7 @@ export default function OnboardingWizard(props: WindowChromeProps & PageOpenerPr
 
   let body: JSX.Element;
   if (!isGodTier) {
-    body = <span className="text-xs text-muted-foreground">Platform onboarding is restricted to god-tier administrators.</span>;
+    body = <span className="text-xs text-muted-foreground">Platform onboarding requires a platform administrator without team scope.</span>;
   } else if (schemaQ.isPending) {
     body = (
       <span className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -288,7 +288,7 @@ export default function OnboardingWizard(props: WindowChromeProps & PageOpenerPr
         <Alert variant="destructive">
           <AlertDescription>{`could not load the platform schema: ${apiErrDetail(schemaQ.error)}`}</AlertDescription>
         </Alert>
-        <Button type="button" variant="outline" className="min-h-8 px-3 font-mono text-[13px] uppercase" onClick={() => void schemaQ.refetch()}>
+        <Button type="button" variant="outline" className="min-h-8 [@media(any-pointer:coarse)]:min-h-11 px-3 font-mono text-[13px] uppercase" onClick={() => void schemaQ.refetch()}>
           retry
         </Button>
       </div>

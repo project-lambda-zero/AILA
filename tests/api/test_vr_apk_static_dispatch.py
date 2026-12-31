@@ -19,9 +19,11 @@ import json
 from typing import Any
 
 import pytest
+import pytest_asyncio
 from httpx import AsyncClient
 from sqlmodel import select
 
+from aila.modules.vr.agents.vuln_researcher import seed_prompt_versions
 from aila.modules.vr.apk_static import (
     APK_STATIC_CATALOG_VERSION,
     APK_STATIC_CHECKS,
@@ -37,6 +39,12 @@ from aila.modules.vr.db_models import (
     VRWorkspaceRecord,
 )
 from aila.platform.uow import UnitOfWork
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _seed_prompt_versions(test_db) -> None:
+    await seed_prompt_versions()
+
 
 _CHILD_BUDGET = 30.0
 

@@ -11,7 +11,7 @@
  *   text / textarea / password / number / checkbox / select / tags / keyval
  *   json-array-tags / json-object-keyval / steps (playbook step sub-form)
  */
-import { useId, useMemo, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import type { JSX, KeyboardEvent } from "react";
 import type { QueryKey } from "@tanstack/react-query";
 import { Plus, X } from "lucide-react";
@@ -31,6 +31,7 @@ import { asRecord, readNum, readStr } from "../../api/parse";
 
 export type FieldType =
   | "text"
+  | "email"
   | "textarea"
   | "password"
   | "number"
@@ -57,6 +58,8 @@ export interface FieldSpec {
   optionsLabelField?: string;
   placeholder?: string;
   help?: string;
+  /** HTML input purpose for browser and assistive-technology autofill. */
+  autoComplete?: "username" | "email" | "new-password" | "current-password" | "off";
   /** Number bounds. */
   min?: number;
   /** When set, the widget type derives from `initial[typeFrom]` (a row field
@@ -129,6 +132,7 @@ function toWidgetValue(field: FieldSpec, raw: unknown, initial: Record<string, u
   const type = effectiveFieldType(field, initial);
   switch (type) {
     case "text":
+    case "email":
     case "textarea":
     case "password":
     case "select":
@@ -227,6 +231,7 @@ function serializeField(field: FieldSpec, value: FieldValue, initial: Record<str
   const type = effectiveFieldType(field, initial);
   switch (type) {
     case "text":
+    case "email":
     case "textarea":
     case "password": {
       const s = typeof value === "string" ? value : "";
@@ -337,17 +342,26 @@ const controlClass = "h-8 min-h-8 rounded-md border-input bg-background font-mon
 const fieldLabelClass = "w-full font-mono text-xs font-normal uppercase tracking-wider text-muted-foreground";
 const fieldHelpClass = "font-mono text-xs font-normal normal-case tracking-normal text-muted-foreground";
 
-/** Chip / tag input. Empty string, Enter, comma, or blur commits the chip. */
+/** Chip / tag input. Enter, comma, or blur commits the chip; Tab always keeps
+ * its native focus-navigation behavior. */
 function TagInput({
+  label,
   id,
   value,
   onChange,
   placeholder,
+  required = false,
+  invalid = false,
+  describedBy,
 }: {
+  label: string;
   id: string;
   value: string[];
   onChange: (next: string[]) => void;
   placeholder?: string;
+  required?: boolean;
+  invalid?: boolean;
+  describedBy?: string;
 }): JSX.Element {
   const [draft, setDraft] = useState("");
   const commit = () => {
@@ -357,7 +371,7 @@ function TagInput({
     setDraft("");
   };
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter" || e.key === "," || e.key === "Tab") {
+    if (e.key === "Enter" || e.key === ",") {
       if (draft.trim()) {
         e.preventDefault();
         commit();
@@ -376,7 +390,7 @@ function TagInput({
             variant="ghost"
             size="icon-xs"
             onClick={() => onChange(value.filter((_, j) => j !== i))}
-            aria-label={`remove ${v}`}
+            aria-label={`Remove ${label} tag ${v}`}
           >
             <X aria-hidden="true" />
           </Button>
@@ -390,6 +404,10 @@ function TagInput({
         onKeyDown={onKey}
         onBlur={commit}
         placeholder={placeholder ?? "add…"}
+        required={required}
+        aria-required={required}
+        aria-invalid={invalid || undefined}
+        aria-describedby={describedBy}
       />
     </div>
   );
@@ -398,9 +416,11 @@ function TagInput({
 function KeyValRows({
   value,
   onChange,
+  label = "entry",
 }: {
   value: Record<string, string>;
   onChange: (next: Record<string, string>) => void;
+  label?: string;
 }): JSX.Element {
   const rows = Object.entries(value);
   const setRow = (idx: number, key: string, val: string) => {
@@ -437,23 +457,23 @@ function KeyValRows({
       {rows.map(([k, v], i) => (
         <div key={i} className="grid w-full grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-1.5">
           <Input
-            aria-label={`key ${i + 1}`}
+            aria-label={`${label} key ${i + 1}`}
             className={controlClass}
             value={k}
             placeholder="key"
             onChange={(e) => setRow(i, e.target.value, v)}
           />
           <Input
-            aria-label={`value ${i + 1}`}
+            aria-label={`${label} value ${i + 1}`}
             className={controlClass}
             value={v}
             placeholder="value"
             onChange={(e) => setRow(i, k, e.target.value)}
           />
-          <Button type="button" variant="outline" size="sm" className="font-mono text-xs uppercase" onClick={() => remove(i)}>remove</Button>
+          <Button type="button" variant="outline" size="sm" className="font-mono text-xs uppercase" onClick={() => remove(i)} aria-label={`Remove ${label} ${k || `row ${i + 1}`}`}>remove</Button>
         </div>
       ))}
-      <Button type="button" variant="outline" size="sm" className="font-mono text-xs uppercase" onClick={add} aria-label="+ entry">
+      <Button type="button" variant="outline" size="sm" className="font-mono text-xs uppercase" onClick={add} aria-label={`Add ${label} entry`}>
         <Plus aria-hidden="true" /> entry
       </Button>
     </div>
@@ -461,11 +481,13 @@ function KeyValRows({
 }
 
 function StepsEditor({
+  label,
   value,
   onChange,
 }: {
+  label: string;
   value: PlaybookStep[];
-  onChange: (next: PlaybookStep[]) => void;
+  onChange: (v: PlaybookStep[]) => void;
 }): JSX.Element {
   const idBase = useId();
   const setStep = (idx: number, patch: Partial<PlaybookStep>) => {
@@ -491,7 +513,7 @@ function StepsEditor({
             <div className="flex items-center gap-2 font-mono text-xs uppercase tracking-wider text-muted-foreground">
               <span>step {i + 1}</span>
               <span className="flex-1" />
-              <Button type="button" variant="outline" size="sm" className="font-mono text-xs uppercase" onClick={() => remove(i)}>remove step</Button>
+              <Button type="button" variant="outline" size="sm" className="font-mono text-xs uppercase" onClick={() => remove(i)} aria-label={`Remove step ${i + 1} of ${value.length}`}>remove step</Button>
             </div>
             <Field>
               <FieldLabel htmlFor={toolId} className={fieldLabelClass}>tool</FieldLabel>
@@ -505,11 +527,11 @@ function StepsEditor({
             </Field>
             <Field>
               <FieldTitle className={fieldLabelClass}>args</FieldTitle>
-              <KeyValRows value={step.args} onChange={(next) => setStep(i, { args: next })} />
+              <KeyValRows label={`Step ${i + 1} args`} value={step.args} onChange={(next) => setStep(i, { args: next })} />
             </Field>
             <Field>
               <FieldTitle className={fieldLabelClass}>expects (optional)</FieldTitle>
-              <KeyValRows value={step.expects} onChange={(next) => setStep(i, { expects: next })} />
+              <KeyValRows label={`Step ${i + 1} expectation`} value={step.expects} onChange={(next) => setStep(i, { expects: next })} />
             </Field>
             <Field>
               <FieldLabel htmlFor={failureId} className={fieldLabelClass}>on failure</FieldLabel>
@@ -524,7 +546,7 @@ function StepsEditor({
           </FieldGroup>
         );
       })}
-      <Button type="button" variant="outline" size="sm" className="font-mono text-xs uppercase" onClick={add} aria-label="+ step">
+      <Button type="button" variant="outline" size="sm" className="font-mono text-xs uppercase" onClick={add} aria-label={`Add ${label} step`}>
         <Plus aria-hidden="true" /> step
       </Button>
     </div>
@@ -539,6 +561,9 @@ function ChoiceSelect({
   onChange,
   emptyLabel,
   loading = false,
+  required = false,
+  invalid = false,
+  describedBy,
 }: {
   id: string;
   label: string;
@@ -547,6 +572,9 @@ function ChoiceSelect({
   onChange: (value: string) => void;
   emptyLabel?: string;
   loading?: boolean;
+  required?: boolean;
+  invalid?: boolean;
+  describedBy?: string;
 }): JSX.Element {
   const items = emptyLabel === undefined ? options : [{ value: null, label: emptyLabel }, ...options];
   return (
@@ -556,7 +584,7 @@ function ChoiceSelect({
       disabled={loading}
       onValueChange={(next) => onChange(next === null ? "" : String(next))}
     >
-      <SelectTrigger id={id} aria-label={label} className={`${controlClass} w-full justify-between`}>
+      <SelectTrigger id={id} aria-label={label} aria-required={required} aria-invalid={invalid || undefined} aria-describedby={describedBy} className={`${controlClass} w-full justify-between`}>
         <SelectValue placeholder={emptyLabel} />
       </SelectTrigger>
       <SelectContent className="font-mono text-[13px]">
@@ -572,11 +600,17 @@ function SelectField({
   field,
   value,
   onChange,
+  required = false,
+  invalid = false,
+  describedBy,
 }: {
   id: string;
   field: FieldSpec;
   value: string;
   onChange: (v: string) => void;
+  required?: boolean;
+  invalid?: boolean;
+  describedBy?: string;
 }): JSX.Element {
   const opts = useFieldOptions({
     endpoint: field.optionsFrom,
@@ -595,6 +629,9 @@ function SelectField({
       options={combined}
       onChange={onChange}
       loading={loading}
+      required={required}
+      invalid={invalid}
+      describedBy={describedBy}
       emptyLabel={loading ? "loading…" : field.required ? "select…" : "(none)"}
     />
   );
@@ -622,9 +659,10 @@ export default function FieldForm({
   });
   // Track which fields the operator changed so PATCH sends only those.
   const [touched, setTouched] = useState<Set<string>>(new Set());
-  // Client-side gap message (required field empty). Separate from mutation
-  // error so it survives a mutation.reset() and is cleared on the next submit.
-  const [localError, setLocalError] = useState<string | null>(null);
+  // Field-scoped validation keeps the correction, accessible description, and
+  // focus target together. Server failures remain a form-level message.
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const formRef = useRef<HTMLFormElement | null>(null);
 
   const idField = spec.idField ?? "id";
   const endpoint = useMemo(() => {
@@ -644,6 +682,12 @@ export default function FieldForm({
 
   const setField = (name: string, value: FieldValue) => {
     setState((cur) => ({ ...cur, [name]: value }));
+    setFieldErrors((current) => {
+      if (!(name in current)) return current;
+      const next = { ...current };
+      delete next[name];
+      return next;
+    });
     setTouched((cur) => {
       if (cur.has(name)) return cur;
       const next = new Set(cur);
@@ -652,32 +696,47 @@ export default function FieldForm({
     });
   };
 
-  const validate = (): string | null => {
+  const validate = (): Record<string, string> => {
+    const errors: Record<string, string> = {};
     for (const f of spec.fields) {
-      if (!f.required) continue;
       const v = state[f.name];
-      if (
-        v === undefined ||
-        v === null ||
-        v === "" ||
-        (Array.isArray(v) && v.length === 0) ||
-        (f.type === "steps" && Array.isArray(v) && v.length === 0)
-      ) {
-        return `${f.label} is required.`;
+      const type = effectiveFieldType(f, initial);
+      const empty = v === undefined || v === null
+        || (typeof v === "string" && v.trim() === "")
+        || (Array.isArray(v) && v.length === 0)
+        || (type === "checkbox" && v !== true)
+        || ((type === "keyval" || type === "json-object-keyval") && Object.keys(asRecord(v) ?? {}).length === 0);
+      if (f.required && empty) {
+        errors[f.name] = `${f.label} is required.`;
+        continue;
+      }
+      if (type === "number" && !empty) {
+        const number = typeof v === "number" ? v : Number(v);
+        if (!Number.isFinite(number)) errors[f.name] = `${f.label} must be a finite number.`;
+        else if (f.min !== undefined && number < f.min) errors[f.name] = `${f.label} must be at least ${f.min}.`;
+        else if (f.max !== undefined && number > f.max) errors[f.name] = `${f.label} must be at most ${f.max}.`;
       }
     }
-    return null;
+    return errors;
+  };
+
+  const focusField = (name: string): void => {
+    const id = `${idBase}-${name}`;
+    const control = Array.from(formRef.current?.querySelectorAll<HTMLElement>("[id]") ?? [])
+      .find((element) => element.id === id);
+    control?.focus();
   };
 
   const submit = () => {
-    const err = validate();
-    if (err) {
-      // Surface the client-side gap without hitting the server.
+    const errors = validate();
+    const firstInvalid = spec.fields.find((field) => errors[field.name]);
+    if (firstInvalid) {
       mutation.reset();
-      setLocalError(err);
+      setFieldErrors(errors);
+      window.requestAnimationFrame(() => focusField(firstInvalid.name));
       return;
     }
-    setLocalError(null);
+    setFieldErrors({});
     const payload: Record<string, unknown> = {};
     for (const f of spec.fields) {
       // In PATCH mode, skip fields the operator didn't touch so we don't
@@ -692,14 +751,17 @@ export default function FieldForm({
     });
   };
 
-  const errMessage = localError ?? (mutation.error
+  const errMessage = mutation.error
     ? mutation.error instanceof ApiError
       ? `${mutation.error.status}: ${mutation.error.message}`
       : mutation.error.message
-    : null);
+    : null;
+  const fieldErrorCount = Object.keys(fieldErrors).length;
 
   return (
     <form
+      ref={formRef}
+      noValidate
       onSubmit={(e) => {
         e.preventDefault();
         submit();
@@ -710,7 +772,7 @@ export default function FieldForm({
         <span aria-hidden="true" className="size-2 rounded-sm bg-primary shadow-[0_0_6px_var(--primary)]" />
         <span>{spec.title}</span>
         <span className="flex-1" />
-        <Button type="button" variant="ghost" size="icon-sm" onClick={onCancel} aria-label="close">
+        <Button type="button" variant="ghost" size="icon-sm" onClick={onCancel} aria-label="close" disabled={mutation.isPending}>
           <X aria-hidden="true" />
         </Button>
       </header>
@@ -723,10 +785,20 @@ export default function FieldForm({
             const inputId = `${idBase}-${key}`;
             const helpId = `${inputId}-help`;
             const labelContent = <>{f.label}{f.required ? <span aria-hidden="true"> *</span> : null}</>;
+            const fieldError = fieldErrors[key];
+            const errorId = `${inputId}-error`;
+            const describedBy = [f.help ? helpId : "", fieldError ? errorId : ""].filter(Boolean).join(" ") || undefined;
             const helpContent = f.help ? <FieldDescription id={helpId} className={fieldHelpClass}>{f.help}</FieldDescription> : null;
-            const describedBy = f.help ? helpId : undefined;
+            const fieldMessages = (
+              <>
+                {helpContent}
+                {fieldError ? <FieldDescription id={errorId} className="text-destructive">{fieldError}</FieldDescription> : null}
+              </>
+            );
+            const invalid = Boolean(fieldError);
             switch (type) {
               case "text":
+              case "email":
               case "password":
                 return (
                   <Field key={key}>
@@ -737,10 +809,13 @@ export default function FieldForm({
                       className={controlClass}
                       value={typeof v === "string" ? v : ""}
                       placeholder={f.placeholder}
+                      autoComplete={f.autoComplete}
+                      required={f.required}
+                      aria-invalid={invalid || undefined}
                       aria-describedby={describedBy}
                       onChange={(e) => setField(key, e.target.value)}
                     />
-                    {helpContent}
+                    {fieldMessages}
                   </Field>
                 );
               case "textarea":
@@ -752,10 +827,13 @@ export default function FieldForm({
                       className="min-h-20 resize-y rounded-md border-input bg-background font-mono text-[13px] font-normal normal-case tracking-normal text-foreground"
                       value={typeof v === "string" ? v : ""}
                       placeholder={f.placeholder}
+                      autoComplete={f.autoComplete}
+                      required={f.required}
+                      aria-invalid={invalid || undefined}
                       aria-describedby={describedBy}
                       onChange={(e) => setField(key, e.target.value)}
                     />
-                    {helpContent}
+                    {fieldMessages}
                   </Field>
                 );
               case "number":
@@ -771,10 +849,13 @@ export default function FieldForm({
                       min={f.min}
                       max={f.max}
                       step={f.step ?? (f.typeFrom && String(initial?.[f.typeFrom] ?? "") === "float" ? "any" : 1)}
+                      autoComplete={f.autoComplete ?? "off"}
+                      required={f.required}
+                      aria-invalid={invalid || undefined}
                       aria-describedby={describedBy}
                       onChange={(e) => setField(key, e.target.value === "" ? "" : Number(e.target.value))}
                     />
-                    {helpContent}
+                    {fieldMessages}
                   </Field>
                 );
               case "checkbox":
@@ -783,12 +864,15 @@ export default function FieldForm({
                     <Checkbox
                       id={inputId}
                       checked={Boolean(v)}
+                      required={f.required}
+                      aria-required={f.required}
+                      aria-invalid={invalid || undefined}
                       aria-describedby={describedBy}
                       onCheckedChange={(checked) => setField(key, checked)}
                     />
                     <div className="flex min-w-0 flex-col gap-0.5">
                       <FieldLabel htmlFor={inputId} className="font-mono text-[13px] font-normal text-foreground">{f.label}</FieldLabel>
-                      {helpContent}
+                      {fieldMessages}
                     </div>
                   </Field>
                 );
@@ -801,8 +885,11 @@ export default function FieldForm({
                       field={f}
                       value={typeof v === "string" ? v : ""}
                       onChange={(val) => setField(key, val)}
+                      required={f.required}
+                      invalid={invalid}
+                      describedBy={describedBy}
                     />
-                    {helpContent}
+                    {fieldMessages}
                   </Field>
                 );
               case "tags":
@@ -811,41 +898,54 @@ export default function FieldForm({
                   <Field key={key}>
                     <FieldLabel htmlFor={inputId} className={fieldLabelClass}>{labelContent}</FieldLabel>
                     <TagInput
+                      label={f.label}
                       id={inputId}
                       value={Array.isArray(v) ? (v as string[]) : []}
                       onChange={(next) => setField(key, next)}
                       placeholder={f.placeholder}
+                      required={f.required}
+                      invalid={invalid}
+                      describedBy={describedBy}
                     />
-                    {helpContent}
+                    {fieldMessages}
                   </Field>
                 );
               case "keyval":
               case "json-object-keyval":
                 return (
-                  <Field key={key} aria-labelledby={`${inputId}-label`} aria-describedby={describedBy}>
+                  <Field key={key} id={inputId} tabIndex={-1} role="group" aria-required={f.required} aria-invalid={invalid || undefined} aria-labelledby={`${inputId}-label`} aria-describedby={describedBy}>
                     <FieldTitle id={`${inputId}-label`} className={fieldLabelClass}>{labelContent}</FieldTitle>
                     <KeyValRows
+                      label={f.label}
                       value={(asRecord(v) ?? {}) as Record<string, string>}
                       onChange={(next) => setField(key, next)}
                     />
-                    {helpContent}
+                    {fieldMessages}
                   </Field>
                 );
               case "steps":
                 return (
-                  <Field key={key} aria-labelledby={`${inputId}-label`} aria-describedby={describedBy}>
+                  <Field key={key} id={inputId} tabIndex={-1} role="group" aria-required={f.required} aria-invalid={invalid || undefined} aria-labelledby={`${inputId}-label`} aria-describedby={describedBy}>
                     <FieldTitle id={`${inputId}-label`} className={fieldLabelClass}>{labelContent}</FieldTitle>
                     <StepsEditor
+                      label={f.label}
                       value={Array.isArray(v) ? (v as PlaybookStep[]) : []}
                       onChange={(next) => setField(key, next)}
                     />
-                    {helpContent}
+                    {fieldMessages}
                   </Field>
                 );
               default:
                 return null;
             }
           })}
+          {fieldErrorCount > 0 ? (
+            <Alert variant="destructive" aria-atomic="true" className="font-mono text-xs">
+              <AlertDescription>
+                {fieldErrorCount === 1 ? Object.values(fieldErrors)[0] : `${fieldErrorCount} fields need correction. Review the field-specific errors above.`}
+              </AlertDescription>
+            </Alert>
+          ) : null}
           {errMessage ? (
             <Alert variant="destructive" aria-atomic="true" className="font-mono text-xs">
               <AlertDescription className="whitespace-pre-wrap text-destructive">{errMessage}</AlertDescription>

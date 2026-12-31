@@ -98,12 +98,13 @@ function ArtifactRow({ artifact }: { artifact: OperationArtifact }): JSX.Element
   const label = artifact.label ?? artifact.artifact_id ?? "operation artifact";
   const url = artifact.url;
   const externalHref = url ? externalArtifactHref(url) : null;
+  const exportCreated = artifact.kind === "icuhub_operation_export";
   return (
     <li className="flex flex-wrap items-center gap-2 border-b border-border/60 py-2 last:border-0">
       <span>{label}</span>
       {artifact.media_type ? <Badge variant="outline">{artifact.media_type}</Badge> : null}
       {artifact.size_bytes !== undefined ? <span className="text-xs text-muted-foreground">{artifact.size_bytes} bytes</span> : null}
-      {url && artifactIsLocal(url) ? (
+      {exportCreated ? <Badge variant="secondary">export created</Badge> : url && artifactIsLocal(url) ? (
         <Button
           type="button"
           variant="outline"
@@ -139,13 +140,29 @@ function ArtifactRow({ artifact }: { artifact: OperationArtifact }): JSX.Element
   );
 }
 
-function resultHandles(data: unknown): {
+function recordValue(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function scalarText(value: unknown): string | null {
+  return typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? String(value) : null;
+}
+
+interface OperationResultHandles {
   ids: Array<[string, string | number]>;
   artifacts: OperationArtifact[];
+  coverage: Record<string, unknown> | null;
+  queryPlan: Record<string, unknown> | null;
+  snapshotId: string | null;
+  expiresAt: string | null;
+  page: Record<string, unknown> | null;
+  continuation: unknown;
   remaining: unknown;
-} {
+}
+
+function resultHandles(data: unknown): OperationResultHandles {
   if (!data || typeof data !== "object" || Array.isArray(data)) {
-    return { ids: [], artifacts: [], remaining: data };
+    return { ids: [], artifacts: [], coverage: null, queryPlan: null, snapshotId: null, expiresAt: null, page: null, continuation: null, remaining: data };
   }
   const object = data as Record<string, unknown>;
   const remaining = { ...object };
@@ -166,11 +183,108 @@ function resultHandles(data: unknown): {
     if (invalidArtifacts.length > 0) remaining.artifacts = invalidArtifacts;
     else delete remaining.artifacts;
   }
+  const nestedResult = recordValue(object.result);
+  const metadata = nestedResult ?? object;
+  const nestedRemaining = nestedResult ? { ...nestedResult } : null;
+  const metadataRemaining = nestedRemaining ?? remaining;
+  const coverage = recordValue(metadata.coverage);
+  const queryPlan = recordValue(metadata.query_plan);
+  const page = recordValue(metadata.page);
+  const snapshotId = typeof metadata.snapshot_id === "string" ? metadata.snapshot_id : null;
+  const expiresAt = typeof metadata.expires_at === "string" ? metadata.expires_at : null;
+  const continuation = metadata.continuation ?? null;
+  if (coverage) delete metadataRemaining.coverage;
+  if (queryPlan) delete metadataRemaining.query_plan;
+  if (page) delete metadataRemaining.page;
+  if (snapshotId) delete metadataRemaining.snapshot_id;
+  if (expiresAt) delete metadataRemaining.expires_at;
+  if (metadata.continuation !== undefined) delete metadataRemaining.continuation;
+  if (nestedRemaining) {
+    if (Object.keys(nestedRemaining).length > 0) remaining.result = nestedRemaining;
+    else delete remaining.result;
+  }
   return {
     ids,
     artifacts,
+    coverage,
+    queryPlan,
+    snapshotId,
+    expiresAt,
+    page,
+    continuation,
     remaining: Object.keys(remaining).length > 0 ? remaining : null,
   };
+}
+
+function ResultCompleteness({ completeness }: { completeness: NonNullable<OperationResult["completeness"]> }): JSX.Element {
+  return (
+    <section aria-label="Result completeness" className="rounded-md border border-border/60 p-2 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <strong>Completeness</strong>
+        <Badge variant={completeness.complete ? "secondary" : "outline"}>{completeness.complete ? "complete" : "incomplete"}</Badge>
+        {completeness.truncated ? <Badge variant="outline">truncated</Badge> : null}
+      </div>
+      {completeness.reason ? <p className="mt-1 text-muted-foreground">{completeness.reason}</p> : null}
+      {completeness.sha256 ? <code className="mt-1 block break-all text-muted-foreground">SHA-256 {completeness.sha256}</code> : null}
+      {completeness.continuation ? (
+        <div className="mt-2 overflow-auto"><span className="font-medium">Continuation</span><StructuredValue value={completeness.continuation} /></div>
+      ) : null}
+    </section>
+  );
+}
+
+function ForcepointMetadata({ handles }: { handles: OperationResultHandles }): JSX.Element | null {
+  if (!handles.coverage && !handles.queryPlan && !handles.snapshotId && !handles.expiresAt && !handles.page && handles.continuation === null) return null;
+  const coverage = handles.coverage;
+  const queryPlan = handles.queryPlan;
+  const windowStart = scalarText(queryPlan?.effective_start);
+  const windowEnd = scalarText(queryPlan?.effective_end);
+  const coverageFields = ["vendor_calls", "vendor_returned", "records", "unplaceable_records", "invalid_records", "time_field", "manager_timezone", "derived_by"] as const;
+  return (
+    <section aria-label="Forcepoint result metadata" className="rounded-md border border-border/60 p-2 text-xs">
+      <div className="flex flex-wrap items-center gap-2">
+        <strong>Forcepoint result</strong>
+        {coverage ? <Badge variant={coverage.complete === true ? "secondary" : "outline"}>{coverage.complete === true ? "complete coverage" : "incomplete coverage"}</Badge> : null}
+      </div>
+      {queryPlan && (windowStart !== null || windowEnd !== null) ? (
+        <p className="mt-1">Resolved window: {windowStart ?? "unknown"} – {windowEnd ?? "unknown"}{queryPlan.manager_timezone ? ` · ${String(queryPlan.manager_timezone)}` : ""}</p>
+      ) : null}
+      {coverage ? (
+        <dl className="mt-1 grid gap-1 sm:grid-cols-2">
+          {coverageFields.map((key) => scalarText(coverage[key]) === null ? null : (
+            <div key={key} className="flex gap-2"><dt className="text-muted-foreground">{key.replaceAll("_", " ")}</dt><dd>{scalarText(coverage[key])}</dd></div>
+          ))}
+        </dl>
+      ) : null}
+      {coverage?.reason ? <p className="mt-1 text-muted-foreground">{String(coverage.reason)}</p> : null}
+      {queryPlan ? (
+        <details className="mt-2 overflow-auto">
+          <summary className="cursor-pointer font-medium">Full query plan</summary>
+          <StructuredValue value={queryPlan} />
+        </details>
+      ) : null}
+      {coverage ? (
+        <details className="mt-2 overflow-auto">
+          <summary className="cursor-pointer font-medium">Full coverage metadata</summary>
+          <StructuredValue value={coverage} />
+        </details>
+      ) : null}
+      {handles.snapshotId ? <p className="mt-1">Snapshot <code className="break-all">{handles.snapshotId}</code></p> : null}
+      {handles.expiresAt ? <p className="mt-1 text-muted-foreground">Snapshot expires {handles.expiresAt}</p> : null}
+      {handles.page ? (
+        <>
+          <p className="mt-1">Page offset {scalarText(handles.page.offset) ?? "unknown"} · limit {scalarText(handles.page.limit) ?? "unknown"} · total {scalarText(handles.page.total) ?? "unknown"} · next {scalarText(handles.page.next_offset) ?? "none"}</p>
+          <details className="mt-2 overflow-auto">
+            <summary className="cursor-pointer font-medium">Full page metadata</summary>
+            <StructuredValue value={handles.page} />
+          </details>
+        </>
+      ) : null}
+      {handles.continuation !== null ? (
+        <div className="mt-2 overflow-auto"><span className="font-medium">Next-page continuation</span><StructuredValue value={handles.continuation} /></div>
+      ) : null}
+    </section>
+  );
 }
 
 export default function OperationResultView({ result, error }: {
@@ -185,6 +299,8 @@ export default function OperationResultView({ result, error }: {
       <CardContent className="flex min-w-0 flex-col gap-3">
         {result ? <div><OperationStatusBadge status={result.status} /></div> : null}
         {resolvedError ? <OperationErrorView error={resolvedError} /> : null}
+        {result?.completeness ? <ResultCompleteness completeness={result.completeness} /> : null}
+        <ForcepointMetadata handles={handles} />
         {handles.ids.length > 0 ? (
           <dl className="grid gap-1">
             {handles.ids.map(([key, value]) => (

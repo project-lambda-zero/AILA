@@ -59,5 +59,9 @@ describe("LifecyclePage cost grid", () => {
     fireEvent.click(screen.getByRole("button", { name: "load" }));
 
     expect(await screen.findByText("$0.00000123 (2)")).toBeTruthy();
+    const viewVersion = screen.getByRole("button", { name: "View version v1" });
+    expect(viewVersion).toHaveTextContent("View");
+    fireEvent.click(viewVersion);
+    expect(screen.getByLabelText("version")).toHaveProperty("value", "v1");
   });
 });

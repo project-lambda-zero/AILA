@@ -202,4 +202,67 @@ describe("ToolFallback questions", () => {
     fireEvent.click(send);
     expect(respondToApproval).toHaveBeenCalledWith({ text: "Use the staging connector" });
   });
+
+  it("retains unknown server provenance and exposes nested exact JSON only on demand", () => {
+    const args = { nested: { records: [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }], redacted: "[redacted]" } };
+    const view = render(
+      <Chat>
+        <ToolFallback
+          type="tool-call"
+          toolCallId="call-custom"
+          toolName="custom_server.deep.lookup"
+          args={args}
+          argsText={JSON.stringify(args)}
+          result={{ error: null, values: [1, 2, 3, 4, 5] }}
+          status={{ type: "complete" }}
+          addResult={vi.fn()}
+          resume={vi.fn()}
+          respondToApproval={vi.fn(async () => {})}
+        />
+      </Chat>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /custom_server Deep\.lookup/ }));
+    expect(screen.queryByText(/"records"/)).toBeNull();
+    const disclosures = screen.getAllByText("Structured detail and exact JSON");
+    fireEvent.click(disclosures[0]);
+    fireEvent(disclosures[0].parentElement!, new Event("toggle"));
+    expect(view.container.querySelector("pre")?.textContent).toContain('"id":5');
+    expect(screen.getAllByText("[redacted]").length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: "Copy arguments JSON" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Download JSON" })).toBeTruthy();
+  });
+
+  it.each([
+    { kind: "allow-once", label: undefined, expected: "Allow once" },
+    { kind: "allow-always", label: undefined, expected: "Always allow" },
+    { kind: "delete", label: "Purge evidence", expected: "Purge evidence" },
+  ] as const)("keeps the exact operation in $expected confirmation and Back never submits", async ({ kind, label, expected }) => {
+    const respondToApproval = vi.fn(async () => {});
+    render(
+      <Chat>
+        <ToolFallback
+          type="tool-call"
+          toolCallId={`call-${kind}`}
+          toolName="rea.delete"
+          args={{}}
+          argsText="{}"
+          status={{ type: "requires-action", reason: "interrupt" }}
+          approval={{ id: `approval-${kind}`, prompt: "Review this operation", options: [{ id: kind, kind, ...(label ? { label } : {}), confirm: true }] }}
+          addResult={vi.fn()}
+          resume={vi.fn()}
+          respondToApproval={respondToApproval}
+        />
+      </Chat>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: expected }));
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(respondToApproval).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: expected }));
+    fireEvent.click(screen.getByRole("button", { name: `${expected}: REA Delete` }));
+    expect(respondToApproval).toHaveBeenCalledWith(
+      kind === "delete" ? { optionId: kind, approved: true } : { optionId: kind },
+    );
+  });
 });

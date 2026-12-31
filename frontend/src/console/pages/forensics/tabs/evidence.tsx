@@ -11,7 +11,6 @@ import {
   useForensicsQuery,
 } from "../../../../api/forensics";
 import type { EvidenceItem, ProjectSummary } from "../../../../api/forensics";
-import { apiErrDetail } from "../../../../api/parse";
 import { toast } from "../../../toast";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { TextInput } from "../formControls";
@@ -48,7 +47,7 @@ function FetchRawBtn({ projectId, evidence }: { projectId: string; evidence: Evi
   const m = useMutation({
     mutationFn: () => fetchRawEvidence(projectId, evidence),
     onSuccess: (name) => toast.success(`saved ${name}`),
-    onError: (e) => toast.fail("fetch", apiErrDetail(e)),
+    onError: (e) => toast.fail("fetch", e),
   });
   return (
     <CtlBtn

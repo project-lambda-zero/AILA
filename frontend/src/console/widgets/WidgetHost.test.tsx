@@ -1,19 +1,20 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import WidgetHost, { computeRects, type WidgetViewport } from "./WidgetHost";
+import type { WidgetLayout } from "./types";
 
-const widgetLayout = vi.hoisted(() => ({
+const widgetLayout = vi.hoisted((): WidgetLayout => ({
   version: 1 as const,
   widgets: [{ id: "clock", kind: "clock" as const, side: "right" as const, order: 0 }],
 }));
 
 vi.mock("./useWidgetLayout", () => ({
   DEFAULT_LAYOUT: widgetLayout,
-  useWidgetLayout: () => ({ data: widgetLayout }),
+  useWidgetLayout: () => ({ data: { ...widgetLayout, widgets: [...widgetLayout.widgets] } }),
 }));
 vi.mock("./catalog", () => ({
   WIDGET_CATALOG: {
@@ -22,7 +23,7 @@ vi.mock("./catalog", () => ({
       title: "clock",
       canFullscreen: false,
       defaultSize: { w: 220, h: 112 },
-      render: () => <div>clock body</div>,
+      render: () => <div>clock body<input aria-label="clock editor" /></div>,
     },
   },
 }));
@@ -35,7 +36,10 @@ vi.mock("../window", () => ({
   ),
 }));
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  widgetLayout.widgets = [{ id: "clock", kind: "clock", side: "right", order: 0 }];
+});
 
 function viewport(overrides: Partial<WidgetViewport> = {}): WidgetViewport {
   return {
@@ -61,13 +65,29 @@ describe("WidgetHost floater geometry", () => {
     expect(rects.second).toBeUndefined();
   });
 
+  it("reserves a clear pointer band when at least one widget needs the drawer", () => {
+    const rects = computeRects(Array.from({ length: 7 }, (_, order) => ({
+      id: `clock-${order}`,
+      kind: "clock" as const,
+      side: "right" as const,
+      order,
+    })), viewport({ width: 1280, height: 900, contentRight: 1000 }));
+
+    expect(Object.keys(rects)).toHaveLength(6);
+    expect(rects["clock-6"]).toBeUndefined();
+    for (const rect of Object.values(rects)) {
+      // A coarse-pointer trigger occupies the 44px band above the status gap.
+      expect(rect.y + rect.h).toBeLessThanOrEqual(900 - 24 - 12 - 44);
+    }
+  });
+
   it("omits bottom entries that would cross the shell chrome or another floater", () => {
     const rects = computeRects([
       { id: "lower", kind: "clock", side: "bottom", order: 0 },
       { id: "upper", kind: "clock", side: "bottom", order: 1 },
     ], viewport({ height: 260 }));
 
-    expect(rects.lower?.y).toBe(112);
+    expect(rects.lower?.y).toBe(68);
     expect(rects.upper).toBeUndefined();
   });
 
@@ -135,6 +155,79 @@ describe("WidgetHost floater geometry", () => {
     }));
 
     expect(rects).toEqual({});
+  });
+});
+
+describe("WidgetHost adaptive access and identity", () => {
+  it("exposes every omitted widget through the narrow-layout drawer", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 500 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 700 });
+    widgetLayout.widgets = [
+      { id: "first", kind: "clock", side: "right", order: 0 },
+      { id: "second", kind: "clock", side: "bottom", order: 1 },
+    ];
+    render(<WidgetHost moduleId="vr" boundId={null} adv={false} onOpenPage={vi.fn()} onUnbind={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open widgets (2)" }));
+    const drawer = screen.getByRole("dialog", { name: "Enabled widgets" });
+    expect(drawer.textContent).toContain("These widgets do not fit beside the workstream");
+    expect(within(drawer).getAllByRole("heading", { name: "clock" })).toHaveLength(2);
+    expect(within(drawer).getAllByText("clock body")).toHaveLength(2);
+  });
+
+  it("restores the omitted trigger after rapid drawer and viewport lifecycles", async () => {
+    const resize = (width: number, height: number) => {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
+      fireEvent(window, new Event("resize"));
+    };
+    const dismiss = async () => {
+      fireEvent.keyDown(document, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Enabled widgets" })).toBeNull());
+    };
+    resize(320, 700);
+    widgetLayout.widgets = Array.from({ length: 7 }, (_, order) => ({
+      id: `clock-${order}`,
+      kind: "clock",
+      side: "right",
+      order,
+    }));
+    render(<WidgetHost moduleId="vr" boundId={null} adv={false} onOpenPage={vi.fn()} onUnbind={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open widgets (7)" }));
+    expect(screen.getByRole("dialog", { name: "Enabled widgets" })).toBeTruthy();
+    await dismiss();
+    expect(screen.getByRole("button", { name: "Open widgets (7)" }).inert).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open widgets (7)" }));
+    resize(640, 320);
+    await screen.findByRole("button", { name: "Open widgets (6)", hidden: true });
+    resize(320, 225);
+    await screen.findByRole("button", { name: "Open widgets (7)", hidden: true });
+    await dismiss();
+    expect(screen.getByRole("button", { name: "Open widgets (7)" }).inert).toBe(false);
+
+    resize(1280, 900);
+    const desktopTrigger = await screen.findByRole("button", { name: "Open widgets (1)" });
+    await waitFor(() => {
+      expect(desktopTrigger.inert).toBe(false);
+      expect(desktopTrigger.closest("[inert]")).toBeNull();
+    });
+  });
+
+  it("retains the same widget DOM and focus when its docking geometry changes", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
+    const props = { moduleId: "vr", boundId: null, adv: false, onOpenPage: vi.fn(), onUnbind: vi.fn() };
+    const view = render(<WidgetHost {...props} />);
+    const editor = screen.getByRole("textbox", { name: "clock editor" });
+    editor.focus();
+
+    widgetLayout.widgets = [{ id: "clock", kind: "clock", side: "left", order: 0 }];
+    view.rerender(<WidgetHost {...props} />);
+
+    expect(screen.getByRole("textbox", { name: "clock editor" })).toBe(editor);
+    expect(document.activeElement).toBe(editor);
   });
 });
 

@@ -134,6 +134,37 @@ function durableToolPart(part: Record<string, unknown>): (ProjectedMessagePart &
   return converted;
 }
 
+function sourcePart(value: unknown, fallbackId: string): ProjectedMessagePart | null {
+  const part = objectValue(value);
+  if (!part) return null;
+  const id = stringValue(part.id ?? part.source_id) ?? fallbackId;
+  const url = stringValue(part.url);
+  const title = stringValue(part.title);
+  const snippet = stringValue(part.snippet ?? part.text ?? part.content);
+  const providerMetadata = snippet ? { snippet: { text: snippet } } : undefined;
+  if (url) {
+    return {
+      type: "source",
+      sourceType: "url",
+      id,
+      url,
+      ...(title ? { title } : {}),
+      ...(providerMetadata ? { providerMetadata } : {}),
+    };
+  }
+  const documentTitle = title ?? stringValue(part.filename);
+  if (!documentTitle) return null;
+  return {
+    type: "source",
+    sourceType: "document",
+    id,
+    title: documentTitle,
+    mediaType: stringValue(part.mediaType ?? part.media_type) ?? "application/octet-stream",
+    ...(typeof part.filename === "string" ? { filename: part.filename } : {}),
+    ...(providerMetadata ? { providerMetadata } : {}),
+  };
+}
+
 function durableParts(message: SessionMessage): ProjectedMessagePart[] {
   const attachments = new Map((message.attachments ?? []).map((attachment) => [attachment.attachment_id, attachment]));
   const converted: ProjectedMessagePart[] = [];
@@ -142,6 +173,11 @@ function durableParts(message: SessionMessage): ProjectedMessagePart[] {
     if (!part) continue;
     if (part.type === "text" && typeof part.text === "string") {
       converted.push({ type: "text", text: part.text });
+      continue;
+    }
+    if (part.type === "source") {
+      const source = sourcePart(part, `${message.message_id}:source:${converted.length}`);
+      if (source) converted.push(source);
       continue;
     }
     if (part.type === "tool-call" || part.type === "tool_call") {
@@ -174,7 +210,9 @@ function durableParts(message: SessionMessage): ProjectedMessagePart[] {
       }
     }
   }
-  if (converted.length === 0 && message.content) return [{ type: "text", text: message.content }];
+  if (!converted.some((part) => part.type === "text") && message.content) {
+    converted.unshift({ type: "text", text: message.content });
+  }
   if (message.role === "user") {
     const present = new Set(converted.flatMap((part) => part.type === "file" && part.sourceType === "id" ? [part.data] : []));
     for (const attachment of message.attachments ?? []) {
@@ -436,6 +474,12 @@ function applyEvent(turns: Map<string, TurnProjection>, event: SessionEventEnvel
     if (last?.type === "text") attempt.parts[attempt.parts.length - 1] = { ...last, text: last.text + event.payload.delta };
     else attempt.parts.push({ type: "text", text: event.payload.delta });
     attempt.hasAssistantOutput = true;
+  } else if (["assistant.source", "assistant.citation", "source.created", "citation.created"].includes(event.event_type)) {
+    const source = sourcePart(event.payload.source ?? event.payload, `${event.event_id}:source`);
+    if (source) {
+      attempt.parts.push(source);
+      attempt.hasAssistantOutput = true;
+    }
   } else if (["tool.started", "tool.proposed"].includes(event.event_type)) {
     upsertTool(attempt, event);
   } else if (event.event_type === "tool.completed" || event.event_type === "tool.failed") {
@@ -471,8 +515,7 @@ function projectedAssistant(turn: TurnProjection, attempt: AttemptProjection): P
   };
 }
 
-/** Merge durable rich messages with replayable live output without duplicating a final assistant row. */
-export function projectSessionConversation(input: {
+export interface SessionConversationInput {
   messages: readonly SessionMessage[];
   events: readonly SessionEventEnvelope[];
   active?: SessionTurn | null;
@@ -480,173 +523,217 @@ export function projectSessionConversation(input: {
   snapshotCursor?: number;
   pendingQuestion?: SessionQuestion | null;
   answeredQuestions?: ReadonlyMap<string, SessionQuestion>;
-}): SessionConversationProjection {
-  const turns = new Map<string, TurnProjection>();
-  const snapshotTurn = input.active ?? input.latest ?? null;
-  if (snapshotTurn) turns.set(snapshotTurn.turn_id, newTurnProjection(snapshotTurn, input.snapshotCursor ?? 0));
-  const seenEvents = new Set<string>();
-  for (const event of input.events) {
-    const identity = event.event_id || String(event.sequence);
-    if (seenEvents.has(identity)) continue;
-    seenEvents.add(identity);
-    applyEvent(turns, event);
+}
+
+function mergeSnapshot(turns: Map<string, TurnProjection>, snapshot: SessionTurn, snapshotCursor: number): void {
+  const existing = turns.get(snapshot.turn_id);
+  if (!existing) {
+    turns.set(snapshot.turn_id, newTurnProjection(snapshot, snapshotCursor));
+    return;
+  }
+  const terminalSnapshotWithoutCursor = snapshotCursor === 0
+    && TERMINAL_STATUSES.has(snapshot.status)
+    && !TERMINAL_STATUSES.has(existing.status)
+    && snapshot.attempt >= existing.attempt;
+  if (snapshotCursor < existing.latestSequence && !terminalSnapshotWithoutCursor) return;
+  existing.attempt = Math.max(existing.attempt, snapshot.attempt);
+  existing.statusAttempt = snapshot.attempt;
+  existing.statusSequence = snapshotCursor;
+  existing.latestSequence = Math.max(existing.latestSequence, snapshotCursor);
+  existing.status = snapshot.status;
+  existing.error = snapshot.error;
+  const attempt = attemptProjection(existing, snapshot.attempt, snapshot.created_at);
+  attempt.status = snapshot.status;
+  attempt.error = snapshot.error;
+}
+
+/** Stateful live projection. Accepted deltas visit only their turn/attempt;
+ * the transport journal may compact without discarding the projected content. */
+export class SessionConversationProjector {
+  private readonly turns = new Map<string, TurnProjection>();
+  private readonly lastEvents = new Map<string, SessionEventEnvelope>();
+  private cursor = 0;
+
+  accept(event: SessionEventEnvelope): void {
+    if (event.sequence <= this.cursor) return;
+    applyEvent(this.turns, event);
+    const turnId = stringValue(event.payload.turn_id);
+    if (turnId) this.lastEvents.set(turnId, event);
+    this.cursor = Math.max(this.cursor, event.sequence);
   }
 
-  const pendingQuestion = input.pendingQuestion;
-  if (pendingQuestion) {
-    const turn = turns.get(pendingQuestion.turn_id) ?? eventTurnProjection(turns, pendingQuestion.turn_id, {
-      event_id: `snapshot-${pendingQuestion.question_id}`,
-      stream_id: "session:session",
-      sequence: 0,
-      event_type: "question.asked",
-      payload: {},
-      created_at: pendingQuestion.created_at,
-    });
-    const attempt = attemptProjection(turn, turn.statusAttempt, pendingQuestion.created_at);
-    const existing = attempt.questions.get(pendingQuestion.question_id);
-    if (!existing || existing.status === "pending") {
-      if (!TERMINAL_STATUSES.has(turn.status) && turn.status !== "cancelling") {
-        turn.status = "waiting_for_user";
-        attempt.status = "waiting_for_user";
-      }
-      applyQuestion(turn.turnId, attempt, {
+  reset(): void {
+    this.turns.clear();
+    this.lastEvents.clear();
+    this.cursor = 0;
+  }
+
+  project(input: SessionConversationInput): SessionConversationProjection {
+    const turns = this.turns;
+    const snapshotTurn = input.active ?? input.latest ?? null;
+    if (snapshotTurn) mergeSnapshot(turns, snapshotTurn, input.snapshotCursor ?? 0);
+    for (const event of input.events) this.accept(event);
+
+    const pendingQuestion = input.pendingQuestion;
+    if (pendingQuestion) {
+      const turn = turns.get(pendingQuestion.turn_id) ?? eventTurnProjection(turns, pendingQuestion.turn_id, {
         event_id: `snapshot-${pendingQuestion.question_id}`,
         stream_id: "session:session",
         sequence: 0,
         event_type: "question.asked",
-        payload: {
-          ...pendingQuestion,
-          options: pendingQuestion.options.map(({ id, label, description }) => ({ id, label, description })),
-          response: questionResponsePayload(pendingQuestion.response),
-        },
+        payload: {},
         created_at: pendingQuestion.created_at,
       });
-    }
-  }
-  for (const [questionId, question] of input.answeredQuestions ?? []) {
-    const turn = turns.get(question.turn_id);
-    if (turn) {
-      const attempt = attemptProjection(turn, turn.statusAttempt, question.updated_at);
-      if (turn.status === "waiting_for_user") {
-        turn.status = "queued";
-        attempt.status = "queued";
+      const attempt = attemptProjection(turn, turn.statusAttempt, pendingQuestion.created_at);
+      const existing = attempt.questions.get(pendingQuestion.question_id);
+      if (!existing || existing.status === "pending") {
+        if (!TERMINAL_STATUSES.has(turn.status) && turn.status !== "cancelling") {
+          turn.status = "waiting_for_user";
+          attempt.status = "waiting_for_user";
+        }
+        applyQuestion(turn.turnId, attempt, {
+          event_id: `snapshot-${pendingQuestion.question_id}`,
+          stream_id: "session:session",
+          sequence: 0,
+          event_type: "question.asked",
+          payload: {
+            ...pendingQuestion,
+            options: pendingQuestion.options.map(({ id, label, description }) => ({ id, label, description })),
+            response: questionResponsePayload(pendingQuestion.response),
+          },
+          created_at: pendingQuestion.created_at,
+        });
       }
-      applyQuestion(turn.turnId, attempt, {
-        event_id: `local-${questionId}`,
-        stream_id: `session:${question.turn_id}`,
-        sequence: 0,
-        event_type: "question.settled",
-        payload: {
-          ...question,
-          options: question.options.map(({ id, label, description }) => ({ id, label, description })),
-          question_id: questionId,
-          response: questionResponsePayload(question.response),
-          status: question.status,
-        },
-        created_at: question.updated_at,
+    }
+    for (const [questionId, question] of input.answeredQuestions ?? []) {
+      const turn = turns.get(question.turn_id);
+      if (turn) {
+        const attempt = attemptProjection(turn, turn.statusAttempt, question.updated_at);
+        if (turn.status === "waiting_for_user") {
+          turn.status = "queued";
+          attempt.status = "queued";
+        }
+        applyQuestion(turn.turnId, attempt, {
+          event_id: `local-${questionId}`,
+          stream_id: `session:${question.turn_id}`,
+          sequence: 0,
+          event_type: "question.settled",
+          payload: {
+            ...question,
+            options: question.options.map(({ id, label, description }) => ({ id, label, description })),
+            question_id: questionId,
+            response: questionResponsePayload(question.response),
+            status: question.status,
+          },
+          created_at: question.updated_at,
+        });
+      }
+    }
+
+    const synthetic = new Map<string, ProjectedSessionMessage>();
+    for (const turn of turns.values()) {
+      for (const attempt of [...turn.attempts.values()].sort((left, right) => left.attempt - right.attempt)) {
+        if (!attempt.hasAssistantOutput) continue;
+        synthetic.set(`${turn.turnId}:${attempt.attempt}`, projectedAssistant(turn, attempt));
+      }
+    }
+    const durableSyntheticKeys = new Set(input.messages.flatMap((message) => {
+      if (message.role !== "assistant" || !message.turn_id) return [];
+      const turn = turns.get(message.turn_id);
+      return [`${message.turn_id}:${turn?.statusAttempt ?? turn?.attempt ?? 0}`];
+    }));
+
+    const output: ProjectedSessionMessage[] = [];
+    const inserted = new Set<string>();
+    for (const message of input.messages) {
+      const turn = message.turn_id ? turns.get(message.turn_id) : undefined;
+      const currentAttempt = turn?.attempts.get(turn.statusAttempt);
+      const liveActions = currentAttempt ? Array.from(currentAttempt.actions.values()) : [];
+      const durableActions = message.actions ?? [];
+      const actionIds = new Set(durableActions.map((action) => action.id));
+      const durableContent = durableParts(message);
+      const pendingKey = message.role === "assistant" && message.turn_id
+        ? `${message.turn_id}:${turn?.statusAttempt ?? turn?.attempt ?? 0}`
+        : null;
+      const pending = pendingKey ? synthetic.get(pendingKey) : undefined;
+      let content = durableContent;
+      if (pending) {
+        const durableToolIds = new Set(durableContent.flatMap((part) => part.type === "tool-call" ? [part.toolCallId] : []));
+        const durableSourceIds = new Set(durableContent.flatMap((part) => part.type === "source" ? [part.id] : []));
+        content = [
+          ...pending.content.filter((part) => part.type !== "text"
+            && (part.type !== "tool-call" || !durableToolIds.has(part.toolCallId))
+            && (part.type !== "source" || !durableSourceIds.has(part.id))),
+          ...durableContent,
+        ];
+        inserted.add(pending.id);
+      }
+      output.push({
+        id: message.message_id,
+        turnId: message.turn_id ?? null,
+        ...(message.role === "assistant" && turn ? { attempt: turn.statusAttempt } : {}),
+        role: message.role,
+        content,
+        createdAt: dateValue(message.created_at),
+        ...(message.role === "assistant" ? {
+          status: turn ? messageStatus(turn) : { type: "complete", reason: "stop" } as MessageStatus,
+        } : {}),
+        actions: [...durableActions, ...liveActions.filter((action) => !actionIds.has(action.id))],
       });
-    }
-  }
-
-  const synthetic = new Map<string, ProjectedSessionMessage>();
-  for (const turn of turns.values()) {
-    for (const attempt of [...turn.attempts.values()].sort((left, right) => left.attempt - right.attempt)) {
-      if (!attempt.hasAssistantOutput) continue;
-      synthetic.set(`${turn.turnId}:${attempt.attempt}`, projectedAssistant(turn, attempt));
-    }
-  }
-  const durableSyntheticKeys = new Set(input.messages.flatMap((message) => {
-    if (message.role !== "assistant" || !message.turn_id) return [];
-    const turn = turns.get(message.turn_id);
-    return [`${message.turn_id}:${turn?.statusAttempt ?? turn?.attempt ?? 0}`];
-  }));
-
-  const output: ProjectedSessionMessage[] = [];
-  const inserted = new Set<string>();
-  for (const message of input.messages) {
-    const turn = message.turn_id ? turns.get(message.turn_id) : undefined;
-    const currentAttempt = turn?.attempts.get(turn.statusAttempt);
-    const liveActions = currentAttempt ? Array.from(currentAttempt.actions.values()) : [];
-    const durableActions = message.actions ?? [];
-    const actionIds = new Set(durableActions.map((action) => action.id));
-    const durableContent = durableParts(message);
-    const pendingKey = message.role === "assistant" && message.turn_id
-      ? `${message.turn_id}:${turn?.statusAttempt ?? turn?.attempt ?? 0}`
-      : null;
-    const pending = pendingKey ? synthetic.get(pendingKey) : undefined;
-    let content = durableContent;
-    if (pending) {
-      const durableToolIds = new Set(durableContent.flatMap((part) => part.type === "tool-call" ? [part.toolCallId] : []));
-      content = [
-        ...pending.content.filter((part) => part.type !== "text" && (part.type !== "tool-call" || !durableToolIds.has(part.toolCallId))),
-        ...durableContent,
-      ];
-      inserted.add(pending.id);
-    }
-    output.push({
-      id: message.message_id,
-      turnId: message.turn_id ?? null,
-      ...(message.role === "assistant" && turn ? { attempt: turn.statusAttempt } : {}),
-      role: message.role,
-      content,
-      createdAt: dateValue(message.created_at),
-      ...(message.role === "assistant" ? { status: { type: "complete", reason: "stop" } } : {}),
-      actions: [...durableActions, ...liveActions.filter((action) => !actionIds.has(action.id))],
-    });
-    if (message.role === "user" && message.turn_id) {
-      for (const [key, pendingForTurn] of synthetic) {
-        if (pendingForTurn.turnId !== message.turn_id || durableSyntheticKeys.has(key) || inserted.has(pendingForTurn.id)) continue;
-        output.push(pendingForTurn);
-        inserted.add(pendingForTurn.id);
+      if (message.role === "user" && message.turn_id) {
+        for (const [key, pendingForTurn] of synthetic) {
+          if (pendingForTurn.turnId !== message.turn_id || durableSyntheticKeys.has(key) || inserted.has(pendingForTurn.id)) continue;
+          output.push(pendingForTurn);
+          inserted.add(pendingForTurn.id);
+        }
       }
     }
-  }
-  for (const [key, message] of synthetic) {
-    if (!inserted.has(message.id) && !durableSyntheticKeys.has(key)) output.push(message);
-  }
-
-  let selected: TurnProjection | null = snapshotTurn ? turns.get(snapshotTurn.turn_id) ?? null : null;
-  for (const candidate of turns.values()) {
-    if (candidate === selected) continue;
-    if (!selected) {
-      selected = candidate;
-      continue;
+    for (const [key, message] of synthetic) {
+      if (!inserted.has(message.id) && !durableSyntheticKeys.has(key)) output.push(message);
     }
-    const createdOrder = candidate.createdAt.localeCompare(selected.createdAt);
-    if (snapshotTurn) {
-      const isAfterSnapshot = candidate.latestSequence > (input.snapshotCursor ?? 0);
-      if (isAfterSnapshot && (createdOrder > 0 || (createdOrder === 0 && candidate.latestSequence > selected.latestSequence))) {
+
+    let selected: TurnProjection | null = snapshotTurn ? turns.get(snapshotTurn.turn_id) ?? null : null;
+    for (const candidate of turns.values()) {
+      if (candidate === selected) continue;
+      if (!selected) {
+        selected = candidate;
+        continue;
+      }
+      const createdOrder = candidate.createdAt.localeCompare(selected.createdAt);
+      if (snapshotTurn) {
+        const isAfterSnapshot = candidate.latestSequence > (input.snapshotCursor ?? 0);
+        if (isAfterSnapshot && (createdOrder > 0 || (createdOrder === 0 && candidate.latestSequence > selected.latestSequence))) {
+          selected = candidate;
+        }
+      } else if (createdOrder > 0 || (createdOrder === 0 && candidate.latestSequence > selected.latestSequence)) {
         selected = candidate;
       }
-    } else if (createdOrder > 0 || (createdOrder === 0 && candidate.latestSequence > selected.latestSequence)) {
-      selected = candidate;
     }
+    if (!selected) return { messages: output, turn: null };
+    const selectedSnapshot = snapshotTurn?.turn_id === selected.turnId ? snapshotTurn : null;
+    const lastEvent = this.lastEvents.get(selected.turnId);
+    const turn: SessionTurn = {
+      turn_id: selected.turnId,
+      session_id: selectedSnapshot?.session_id ?? lastEvent?.stream_id.slice(8) ?? "",
+      idempotency_key: selectedSnapshot?.idempotency_key ?? "",
+      user_message_id: selectedSnapshot?.user_message_id ?? "",
+      assistant_message_id: selectedSnapshot?.assistant_message_id ?? null,
+      status: selected.status,
+      attempt: selected.attempt,
+      task_id: selectedSnapshot?.task_id ?? null,
+      error: selected.error,
+      created_at: selected.createdAt,
+      updated_at: lastEvent?.created_at ?? selectedSnapshot?.updated_at ?? selected.createdAt,
+      started_at: selectedSnapshot?.started_at ?? null,
+      completed_at: selectedSnapshot?.completed_at ?? (TERMINAL_STATUSES.has(selected.status) ? lastEvent?.created_at ?? null : null),
+    };
+    return { messages: output, turn };
   }
-  if (!selected) return { messages: output, turn: null };
-  const selectedSnapshot = snapshotTurn?.turn_id === selected.turnId ? snapshotTurn : null;
-  let lastEvent: SessionEventEnvelope | undefined;
-  for (let index = input.events.length - 1; index >= 0; index -= 1) {
-    if (input.events[index].payload.turn_id === selected.turnId) {
-      lastEvent = input.events[index];
-      break;
-    }
-  }
-  const turn: SessionTurn = {
-    turn_id: selected.turnId,
-    session_id: selectedSnapshot?.session_id ?? lastEvent?.stream_id.slice(8) ?? "",
-    idempotency_key: selectedSnapshot?.idempotency_key ?? "",
-    user_message_id: selectedSnapshot?.user_message_id ?? "",
-    assistant_message_id: selectedSnapshot?.assistant_message_id ?? null,
-    status: selected.status,
-    attempt: selected.attempt,
-    task_id: selectedSnapshot?.task_id ?? null,
-    error: selected.error,
-    created_at: selected.createdAt,
-    updated_at: lastEvent?.created_at ?? selectedSnapshot?.updated_at ?? selected.createdAt,
-    started_at: selectedSnapshot?.started_at ?? null,
-    completed_at: selectedSnapshot?.completed_at ?? (TERMINAL_STATUSES.has(selected.status) ? lastEvent?.created_at ?? null : null),
-  };
-  return { messages: output, turn };
+}
+
+/** Merge durable rich messages with replayable live output without duplicating a final assistant row. */
+export function projectSessionConversation(input: SessionConversationInput): SessionConversationProjection {
+  return new SessionConversationProjector().project(input);
 }
 
 export function isActiveSessionTurn(status: SessionTurnStatus | null | undefined): boolean {

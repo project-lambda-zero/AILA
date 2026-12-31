@@ -47,6 +47,7 @@ import {
 } from "./panels";
 import type { TableColumn } from "./panels";
 import { InvestigateForm } from "./forms";
+import { containModalTab } from "./formControls";
 import { AnswersTab } from "./tabs/answers";
 import { ArtifactsTab } from "./tabs/artifacts";
 import { DirectivesTab } from "./tabs/directives";
@@ -180,6 +181,7 @@ export default function ForensicsProjectPage(props: WindowChromeProps & SectionR
   } else if (invSubId) {
     body = (
       <InvestigationSubView
+        key={`${projectId}:${invSubId}`}
         projectId={projectId}
         investigationId={invSubId}
         onBackToTabs={backToTabs}
@@ -484,6 +486,7 @@ function ReadinessModal({
         aria-modal="true"
         initialFocus={closeRef}
         finalFocus={invokerRef}
+        onKeyDown={containModalTab}
         showCloseButton={false}
         className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-3xl"
       >

@@ -43,7 +43,6 @@ The three checks below cover the meaningful ways they can disagree today:
 from __future__ import annotations
 
 import ast
-import importlib
 import os
 import re
 from pathlib import Path
@@ -54,11 +53,8 @@ from alembic.migration import MigrationContext
 from sqlalchemy import create_engine, text
 from sqlmodel import SQLModel
 
-from tests._db_bootstrap import (
-    alembic_head_revision,
-    bootstrap_test_database,
-    model_module_names,
-)
+from scripts.db_init import import_model_modules
+from tests._db_bootstrap import alembic_head_revision, bootstrap_test_database
 
 __all__: list[str] = []
 
@@ -84,11 +80,9 @@ def _ensure_bootstrapped() -> None:
     before any of them (e.g., during a targeted ``pytest tests/storage``
     invocation), so we call it directly. The helper is idempotent.
     """
-    # Load every model module so SQLModel.metadata reflects the same schema
-    # the bootstrap builds. Without this, tests running standalone would
-    # only see whatever this file imports transitively.
-    for name in model_module_names():
-        importlib.import_module(name)
+    # Load the production registry so this standalone check sees the same
+    # metadata as both production and test bootstrap.
+    import_model_modules()
 
     bootstrap_test_database(_TEST_DB_URL)
 
@@ -143,8 +137,8 @@ def test_no_metadata_drift_after_bootstrap() -> None:
     ``alembic revision --autogenerate``). A non-empty diff means the
     bootstrap produced a schema the models no longer describe -- for
     example, a table dropped from ``create_all`` because its model
-    ``import`` was removed from ``_MODEL_MODULES``, or a column present
-    on disk with a type that no longer matches the SQLModel field.
+    ``import`` was removed from the production model registry, or a column
+    present on disk with a type that no longer matches the SQLModel field.
 
     ``compare_type=True`` makes the comparison catch the column-type,
     index, and constraint drift #62 explicitly calls out.
@@ -280,7 +274,7 @@ def test_every_migration_created_table_has_model() -> None:
     are not part of the head schema (e.g., ``user_group_records`` was
     added by migration 002 and dropped by migration 027).
     """
-    _ensure_bootstrapped()
+    import_model_modules()
 
     created, dropped = _iter_migration_table_lifecycle()
     live_migration_tables = created - dropped
@@ -290,6 +284,5 @@ def test_every_migration_created_table_has_model() -> None:
     assert orphans == set(), (
         "Migrations create tables missing from SQLModel.metadata: "
         f"{sorted(orphans)}. Either add the model (with its module "
-        "imported by tests/_db_bootstrap.py::_MODEL_MODULES) or delete "
-        "the migration."
+        "imported by scripts.db_init) or delete the migration."
     )

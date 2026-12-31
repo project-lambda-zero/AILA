@@ -3,7 +3,7 @@
  * links, and the optional bespoke body or event timeline. */
 
 import { Fragment, useEffect, useId, useRef, useState } from "react";
-import type { JSX, ReactNode } from "react";
+import type { JSX, ReactNode, RefObject } from "react";
 
 import { ArrowUpRight } from "lucide-react";
 
@@ -39,12 +39,14 @@ export interface DetailPanelProps {
   onOpenViewer: (row: DataRow) => void;
   onOpenPage?: (moduleKey: string, section: string, label: string, investigationId?: string | null) => void;
   onClose: () => void;
+  /** Inline-size container that owns the split/detail layout. */
+  containerRef: RefObject<HTMLElement | null>;
 }
 
 export function DetailPanel(props: DetailPanelProps): JSX.Element {
   const {
     row: sel, detail, detailBody, rowActions, onAction, actionPending,
-    canEdit, onEdit, canDelete, onDelete, onOpenViewer, onOpenPage, onClose,
+    canEdit, onEdit, canDelete, onDelete, onOpenViewer, onOpenPage, onClose, containerRef,
   } = props;
   const closeRef = useRef<HTMLButtonElement | null>(null);
   const sheetRef = useRef<HTMLDivElement | null>(null);
@@ -70,13 +72,23 @@ export function DetailPanel(props: DetailPanelProps): JSX.Element {
   }, [recordId, recordName, isMobile]);
 
   useEffect(() => {
+    const container = containerRef.current;
+    if (container && typeof ResizeObserver === "function") {
+      const update = (): void => setIsMobile(container.clientWidth <= 900);
+      update();
+      const observer = new ResizeObserver(update);
+      observer.observe(container);
+      return () => observer.disconnect();
+    }
+    // Non-layout test environments and older browsers retain a viewport
+    // fallback; real containers use the observer above.
     if (typeof window.matchMedia !== "function") return;
     const query = window.matchMedia("(max-width: 900px)");
     const update = (): void => setIsMobile(query.matches);
     update();
     query.addEventListener("change", update);
     return () => query.removeEventListener("change", update);
-  }, []);
+  }, [containerRef]);
 
   const routineActions = rowActions.filter((a) => !a.destructive && (a.download || a.method === "GET"));
   const stateActions = rowActions.filter((a) => !a.destructive && !a.download && a.method !== "GET");
@@ -165,7 +177,7 @@ export function DetailPanel(props: DetailPanelProps): JSX.Element {
         </section>
       ) : null}
 
-      <div className="detail-grid">
+      <dl className="detail-grid">
         {detailBody ? (
           detailBody(sel)
         ) : (
@@ -176,41 +188,41 @@ export function DetailPanel(props: DetailPanelProps): JSX.Element {
               const linkVal = link && hasValue ? String(value) : null;
               return (
                 <Fragment key={key}>
-                  <span>{structuredFieldLabel(key)}</span>
-                  <span>
+                  <dt className="text-xs break-words text-muted-foreground [overflow-wrap:anywhere]">{structuredFieldLabel(key)}</dt>
+                  <dd className="m-0 break-words text-foreground [overflow-wrap:anywhere]">
                     {!hasValue ? "Not recorded" : detail.detailRenderers?.[key]?.(value, sel) ?? <StructuredValue value={value} />}
                     {linkVal ? (
                       <Button
                         type="button"
                         variant="ghost"
                         size="sm"
-                        aria-label="open ▸"
+                        aria-label={`Open ${structuredFieldLabel(key)}: ${linkVal}`}
                         onClick={() => link && onOpenPage?.(link.module ?? "vr", link.section, link.label ?? link.section, linkVal)}
                         title={`open ${link?.section ?? ""} ${linkVal}`}
                       >
                         open <ArrowUpRight aria-hidden="true" />
                       </Button>
                     ) : null}
-                  </span>
+                  </dd>
                 </Fragment>
               );
             })}
             {detail.detailEvents ? (
               <>
-                <span>events</span>
-                <span>
+                <dt className="text-xs text-muted-foreground">Events</dt>
+                <dd className="m-0 min-w-0">
                   <EventTimeline
                     endpoint={detail.detailEvents.endpoint.replace(/{([a-zA-Z0-9_]+)}/g, (_match: string, field: string) =>
                       encodeURIComponent(String(sel[field] ?? "")),
                     )}
                     itemsKey={detail.detailEvents.itemsKey}
                   />
-                </span>
+                </dd>
               </>
             ) : null}
           </>
         )}
-      </div>
+      </dl>
     </>
   );
 
@@ -223,7 +235,7 @@ export function DetailPanel(props: DetailPanelProps): JSX.Element {
           showCloseButton={false}
           aria-modal="true"
           initialFocus={closeRef}
-          className="data-detail-panel w-full gap-4 overflow-y-auto p-4 sm:max-w-xl"
+          className="data-detail-panel data-detail-panel-mobile w-full min-w-0 max-w-full gap-4 overflow-y-auto overflow-x-hidden p-4 sm:max-w-xl"
         >
           {content(true)}
         </SheetContent>

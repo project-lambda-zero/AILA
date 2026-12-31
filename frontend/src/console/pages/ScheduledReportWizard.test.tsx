@@ -50,6 +50,8 @@ describe("ScheduledReportWizard", () => {
     );
 
     fireEvent.change(screen.getByLabelText("report name"), { target: { value: "weekly fleet" } });
+    expect(screen.getByLabelText("report name")).toHaveClass("type-code");
+    expect(screen.getByLabelText("report name").className).not.toContain("text-[13px]");
     fireEvent.click(await screen.findByRole("button", { name: /Fleet health/ }));
     fireEvent.click(screen.getByRole("button", { name: "next" }));
     expect(screen.getByText(/step 2 of 5/)).toBeTruthy();
@@ -105,6 +107,8 @@ describe("ScheduledReportWizard", () => {
       meta: {},
     }));
     expect(await screen.findByText("report created")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "close" })).toHaveClass("type-compact");
+    expect(screen.getByRole("button", { name: "close" }).className).not.toContain("text-[13px]");
     expect(postBodies).toHaveLength(1);
   });
 });

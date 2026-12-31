@@ -26,6 +26,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from aila.api import events
+from aila.api.auth import AuthContext
 from aila.api.routers import tasks as tasks_router
 from aila.platform.events import entity_status
 from aila.platform.events.domain_events import EntityStatusChanged, EntityStatusChangedPayload
@@ -232,7 +233,10 @@ async def test_task_sse_frames_carry_ids_and_resume_skips_seen() -> None:
     ):
         # Client already received through 2-0 and reconnects with it.
         response = await tasks_router.stream_task_events(
-            task_id=task_id, request=request, last_id="2-0", auth=MagicMock(),
+            task_id=task_id,
+            request=request,
+            last_id="2-0",
+            auth=AuthContext(user_id=f"user-{task_id}", role="admin", auth_type="api_key"),
         )
         body = "".join([str(chunk) async for chunk in response.body_iterator])
 

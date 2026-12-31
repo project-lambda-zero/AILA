@@ -13,8 +13,11 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import pytest_asyncio
 
 from aila.modules.vulnerability.evidence_validator import VulnEvidenceValidator
+from aila.platform.config import PlatformConfigSchema
+from aila.platform.config_base import _shared_registry
 from aila.platform.events.event import PlatformEvent
 from aila.platform.llm.classify import make_classify_step
 from aila.platform.llm.client import AilaLLMClient, LLMResponse, _enrich_response
@@ -674,6 +677,10 @@ class TestValidatePipelineIntegration:
     and populates pipeline_metadata, config toggle disable, fail-open/closed
     behavior, and full classify + validate pipeline chain.
     """
+
+    @pytest_asyncio.fixture(autouse=True)
+    async def _platform_defaults(self) -> None:
+        await _shared_registry().register("platform", PlatformConfigSchema)
 
     @pytest.mark.asyncio
     async def test_validate_runs_after_api_call_and_populates_metadata(self) -> None:

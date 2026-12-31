@@ -20,7 +20,7 @@ import {
 
 import { semanticCell, statusRailColor } from "../badges";
 import { cellText, groupRows } from "./rows";
-import type { DataRow, PageColumn } from "./types";
+import type { DataRow, PageColumn, SortState } from "./types";
 
 export interface RowTableProps {
   rows: DataRow[];
@@ -37,10 +37,15 @@ export interface RowTableProps {
   bulkEnabled: boolean;
   groupBy?: string;
   onRowActivate?: (row: DataRow) => void;
+  /** Controlled collection sort for DataPage. Other consumers may use the
+   * component's existing local client-sort behavior. */
+  sort?: SortState | null;
+  onSort?: (field: string) => void;
+  sortScope?: "server" | "client" | "disabled";
+  sortableFields?: Set<string>;
 }
 
-type SortDirection = "ascending" | "descending";
-type SortState = { field: string; direction: SortDirection } | null;
+type LocalSortState = SortState | null;
 
 function stableRowId(row: DataRow | null, idField: string): string {
   return row ? String(row[idField] ?? "") : "";
@@ -85,7 +90,7 @@ function compareCells(a: unknown, b: unknown, column: PageColumn): number {
   return cellText(a).localeCompare(cellText(b), undefined, { numeric: true, sensitivity: "base" });
 }
 
-function sortLoadedRows(rows: DataRow[], column: PageColumn | undefined, sort: SortState, idField: string): DataRow[] {
+function sortLoadedRows(rows: DataRow[], column: PageColumn | undefined, sort: SortState | null, idField: string): DataRow[] {
   if (!column || !sort) return rows;
   const direction = sort.direction === "ascending" ? 1 : -1;
   return rows
@@ -136,16 +141,26 @@ export function RowTable(props: RowTableProps): JSX.Element {
     bulkEnabled,
     groupBy,
     onRowActivate,
+    sort: controlledSort,
+    onSort,
+    sortScope = "client",
+    sortableFields,
   } = props;
-  const [sort, setSort] = useState<SortState>(null);
+  const [localSort, setLocalSort] = useState<LocalSortState>(null);
+  const sort = controlledSort === undefined ? localSort : controlledSort;
   const sortColumn = sort ? columns.find((column) => column.field === sort.field) : undefined;
-  const orderedRows = sortLoadedRows(rows, sortColumn, sort, idField);
+  const orderedRows = sortScope === "client" ? sortLoadedRows(rows, sortColumn, sort, idField) : rows;
   const pageIds = rows.map((row) => stableRowId(row, idField)).filter(Boolean);
   const selectedOnPage = pageIds.filter((id) => selected.has(id)).length;
   const allSelected = pageIds.length > 0 && selectedOnPage === pageIds.length;
 
   const cycleSort = (field: string): void => {
-    setSort((current) => {
+    if (sortScope === "disabled" || sortableFields?.has(field) === false) return;
+    if (onSort) {
+      onSort(field);
+      return;
+    }
+    setLocalSort((current) => {
       if (!current || current.field !== field) return { field, direction: "ascending" };
       if (current.direction === "ascending") return { field, direction: "descending" };
       return null;
@@ -175,7 +190,6 @@ export function RowTable(props: RowTableProps): JSX.Element {
         data-state={active ? "selected" : undefined}
         tabIndex={0}
         aria-selected={active}
-        aria-expanded={active}
         onClick={(event) => {
           const target = event.target;
           if (target instanceof Element && target !== event.currentTarget && target.closest("input,button,a,select,textarea,[role='button'],[role='checkbox']")) return;
@@ -254,7 +268,7 @@ export function RowTable(props: RowTableProps): JSX.Element {
           </TableRow>
         );
         const out: JSX.Element[] = [section];
-        for (const row of sortLoadedRows(bucket, sortColumn, sort, idField)) {
+        for (const row of sortScope === "client" ? sortLoadedRows(bucket, sortColumn, sort, idField) : bucket) {
           out.push(renderRow(row, idx));
           idx += 1;
         }
@@ -285,6 +299,8 @@ export function RowTable(props: RowTableProps): JSX.Element {
                 ? column.label.charAt(0).toUpperCase() + column.label.slice(1)
                 : column.label;
               const SortIcon = direction === "ascending" ? ArrowUp : direction === "descending" ? ArrowDown : ArrowUpDown;
+              const sortDisabled = sortScope === "disabled" || sortableFields?.has(column.field) === false;
+              const sortVerb = sortScope === "server" ? "Sort collection by" : onSort ? "Sort loaded records by" : "Sort by";
               return (
                 <TableHead
                   key={column.field}
@@ -299,8 +315,9 @@ export function RowTable(props: RowTableProps): JSX.Element {
                     variant="ghost"
                     size="sm"
                     className={`h-auto min-h-8 w-full whitespace-normal py-1.5 ${numeric ? "justify-end text-right" : "justify-between text-left"}`}
-                    aria-label={`Sort by ${column.label}`}
-                    title={direction === "ascending" ? "Sort descending" : direction === "descending" ? "Clear sort" : "Sort ascending"}
+                    aria-label={sortDisabled ? `Collection sorting unavailable for ${column.label}` : `${sortVerb} ${column.label}`}
+                    title={sortDisabled ? "This endpoint does not support collection-wide sorting" : direction === "ascending" ? "Sort descending" : direction === "descending" ? "Clear sort" : "Sort ascending"}
+                    disabled={sortDisabled}
                     onClick={() => cycleSort(column.field)}
                     style={{ textAlign: numeric ? "right" : "left" }}
                   >

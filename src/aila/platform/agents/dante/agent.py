@@ -8,6 +8,7 @@ the calling principal inside ``OperationService``.
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -31,6 +32,7 @@ from aila.platform.mcp.icuhub_safety import (
 )
 from aila.platform.operations.models import (
     OperationContext,
+    OperationDescriptor,
     OperationProposal,
     OperationResult,
 )
@@ -437,9 +439,10 @@ _OPERATION_TOOLS: list[dict[str, Any]] = [
         "function": {
             "name": "operation_search",
             "description": (
-                "Search the caller-authorized live operation catalog. Returns bounded "
-                "descriptors plus complete module and origin counts. Discover and "
-                "describe an operation before invoking it."
+                "Search the caller-authorized live operation catalog using lexical, "
+                "semantic, or hybrid relevance. Returns bounded hit cards, match reasons, "
+                "module/origin counts, and explicit catalog health. Discover and describe "
+                "an operation before generic invocation; direct aila_* tools are already described."
             ),
             "parameters": {
                 "type": "object",
@@ -451,6 +454,11 @@ _OPERATION_TOOLS: list[dict[str, Any]] = [
                         "enum": ["module_action", "http", "tool", "mcp", None],
                     },
                     "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+                    "mode": {
+                        "type": "string",
+                        "enum": ["lexical", "semantic", "hybrid"],
+                        "default": "lexical",
+                    },
                 },
                 "required": ["query"],
                 "additionalProperties": False,
@@ -461,7 +469,7 @@ _OPERATION_TOOLS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "operation_describe",
-            "description": "Return the full trusted schema and execution policy for one operation.",
+            "description": "Return the complete input schema, execution policy, and a bounded output-schema index for one operation.",
             "parameters": {
                 "type": "object",
                 "properties": {"operation_id": {"type": "string"}},
@@ -492,6 +500,89 @@ _OPERATION_TOOLS: list[dict[str, Any]] = [
         },
     },
 ]
+
+
+_DIRECT_TOOL_LIMIT = 6
+_DIRECT_SCHEMA_LIMIT = 128 * 1024
+
+
+def _direct_alias(descriptor: OperationDescriptor) -> str:
+    binding = descriptor.binding
+    source = getattr(binding, "tool_name", "") or descriptor.summary or "operation"
+    readable = re.sub(r"[^A-Za-z0-9_]+", "_", source).strip("_").lower() or "operation"
+    digest = hashlib.sha256(descriptor.operation_id.encode("utf-8")).hexdigest()[:12]
+    return f"aila_{readable[:46]}_{digest}"
+
+
+def _direct_tool_definition(descriptor: OperationDescriptor) -> dict[str, Any] | None:
+    alias = _direct_alias(descriptor)
+    schema = copy.deepcopy(descriptor.input_schema)
+    try:
+        schema_size = len(json.dumps(
+            schema, sort_keys=True, separators=(",", ":"), allow_nan=False
+        ).encode("utf-8"))
+    except (TypeError, ValueError) as exc:
+        _log.warning(
+            "dante: direct operation schema is not finite JSON operation_id=%s (%s)",
+            descriptor.operation_id,
+            type(exc).__name__,
+        )
+        return None
+    if len(alias) > 64 or schema_size > _DIRECT_SCHEMA_LIMIT:
+        return None
+    connection = descriptor.connection.display_name if descriptor.connection is not None else ""
+    examples = "; ".join(descriptor.examples[:3])[:1200]
+    description = (
+        f"Authorized operation {descriptor.operation_id}. {descriptor.summary}. "
+        f"Risk: {descriptor.risk}. "
+        + (f"Connection: {connection}. " if connection else "")
+        + (f"Intent examples: {examples}. " if examples else "")
+        + "Already described for this turn; call directly with its complete schema. "
+        "Writes and sensitive operations return proposals without executing."
+    )[:4000]
+    return {
+        "type": "function",
+        "function": {
+            "name": alias,
+            "description": description,
+            "parameters": schema,
+        },
+    }
+
+
+async def _direct_operation_tools(
+    operation_service: OperationService,
+    operation_context: OperationContext,
+    query: str,
+    bound_module_id: str | None,
+) -> tuple[list[dict[str, Any]], dict[str, str], list[str]]:
+    if not query.strip():
+        return [], {}, []
+    search = getattr(operation_service, "search_page", None)
+    if search is None:
+        return [], {}, []
+    try:
+        page = await search(
+            query,
+            context=operation_context,
+            module_id=bound_module_id,
+            limit=_DIRECT_TOOL_LIMIT,
+            mode="lexical",
+        )
+    except (RuntimeError, ValueError, TypeError, KeyError, OSError) as exc:
+        return [], {}, [f"Direct operation discovery unavailable ({type(exc).__name__})"]
+    tools: list[dict[str, Any]] = []
+    aliases: dict[str, str] = {}
+    diagnostics: list[str] = []
+    for descriptor in page.items[:_DIRECT_TOOL_LIMIT]:
+        definition = _direct_tool_definition(descriptor)
+        if definition is None:
+            diagnostics.append(f"Direct projection skipped for {descriptor.operation_id[:200]}")
+            continue
+        alias = definition["function"]["name"]
+        tools.append(definition)
+        aliases[alias] = descriptor.operation_id
+    return tools, aliases, diagnostics
 
 
 _ASK_USER_TOOL: dict[str, Any] = {
@@ -587,11 +678,112 @@ def _operation_result_payload(result: OperationResult) -> dict[str, Any]:
         state = "pending"
     payload["state"] = state
     payload["pending_approval"] = state == "pending_approval"
+    if result.completeness is not None:
+        payload["complete"] = result.completeness.complete
+        payload["incomplete"] = not result.completeness.complete
     return payload
 
 
+def _search_result_projection(page: Any) -> dict[str, Any]:
+    """Project hit cards, never full recursive output schemas, into a prompt."""
+
+    items = []
+    for descriptor in page.items:
+        connection = (
+            descriptor.connection.model_dump(mode="json", exclude_none=True)
+            if descriptor.connection is not None
+            else None
+        )
+        items.append({
+            "operation_id": descriptor.operation_id,
+            "summary": descriptor.summary,
+            "description": descriptor.description[:1000],
+            "origin": descriptor.origin,
+            "module_id": descriptor.module_id,
+            "server_id": descriptor.server_id,
+            "risk": descriptor.risk,
+            "connection": connection,
+            "capability_tags": descriptor.capability_tags[:16],
+            "examples": descriptor.examples[:4],
+            "match_reasons": page.match_reasons.get(descriptor.operation_id, []),
+        })
+    return {
+        "state": "ready",
+        "items": items,
+        "total": page.total,
+        "module_counts": page.module_counts,
+        "origin_counts": page.origin_counts,
+        "next_offset": page.next_offset,
+        "catalog_complete": page.catalog_complete,
+        "catalog_errors": [issue.model_dump(mode="json") for issue in page.catalog_errors],
+        "search_mode": page.search_mode,
+        "semantic_status": page.semantic_status,
+        "embedding_model": page.embedding_model,
+    }
+
+
+def _output_schema_index(schema: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    if schema is None:
+        return None
+    encoded = json.dumps(schema, sort_keys=True, separators=(",", ":"), default=str)
+    properties = schema.get("properties")
+    fields: list[dict[str, Any]] = []
+    if isinstance(properties, Mapping):
+        for name, raw in list(properties.items())[:48]:
+            field: dict[str, Any] = {"name": str(name)[:200]}
+            if isinstance(raw, Mapping):
+                if "type" in raw:
+                    field["type"] = raw["type"]
+                if isinstance(raw.get("description"), str):
+                    field["description"] = raw["description"][:240]
+                if isinstance(raw.get("$ref"), str):
+                    field["ref"] = raw["$ref"][:300]
+            fields.append(field)
+    definitions: list[str] = []
+    for key in ("$defs", "definitions"):
+        raw_definitions = schema.get(key)
+        if isinstance(raw_definitions, Mapping):
+            definitions.extend(str(name)[:200] for name in list(raw_definitions)[:64])
+    return {
+        "top_level_fields": fields,
+        "top_level_fields_omitted": max(0, len(properties) - len(fields)) if isinstance(properties, Mapping) else 0,
+        "required": schema.get("required") if isinstance(schema.get("required"), list) else [],
+        "definitions": sorted(set(definitions)),
+        "byte_count": len(encoded.encode("utf-8")),
+        "complete_schema_included": False,
+        "omission_reason": "Model projection indexes output fields; use the full-fidelity REST describe response for the complete output schema.",
+    }
+
+
+def _describe_result_projection(descriptor: Any) -> dict[str, Any]:
+    return {
+        "state": "ready",
+        "operation_id": descriptor.operation_id,
+        "origin": descriptor.origin,
+        "module_id": descriptor.module_id,
+        "server_id": descriptor.server_id,
+        "summary": descriptor.summary,
+        "description": descriptor.description,
+        "examples": descriptor.examples,
+        "capability_tags": descriptor.capability_tags,
+        "connection": (
+            descriptor.connection.model_dump(mode="json", exclude_none=True)
+            if descriptor.connection is not None else None
+        ),
+        "risk": descriptor.risk,
+        "delivery": descriptor.delivery,
+        "required_role": descriptor.required_role,
+        "grant_required": descriptor.grant_required,
+        "fingerprint": descriptor.fingerprint,
+        "binding": descriptor.binding.model_dump(mode="json"),
+        "input_schema": copy.deepcopy(descriptor.input_schema),
+        "output_schema_index": _output_schema_index(descriptor.output_schema),
+    }
+
+
 def _dante_tool_result(result: Mapping[str, Any]) -> str:
-    """Serialize a redacted typed tool envelope with a hard prompt-size bound."""
+    """Serialize valid bounded JSON; oversized payloads are explicitly incomplete."""
+
     redacted = redact_icuhub_sensitive(dict(result))
     safe = dict(redacted) if isinstance(redacted, Mapping) else {
         "state": "unknown",
@@ -600,15 +792,77 @@ def _dante_tool_result(result: Mapping[str, Any]) -> str:
     encoded = json.dumps(safe, sort_keys=True, separators=(",", ":"), default=str)
     if len(encoded) <= 32 * 1024:
         return encoded
-    truncated: dict[str, Any] = {
+    digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    bounded: dict[str, Any] = {
         "state": safe.get("state", "unknown"),
-        "truncated": True,
-        "text": encoded[:32 * 1024],
+        "complete": False,
+        "incomplete": True,
+        "completeness": {
+            "complete": False,
+            "reason": "agent_projection_limit",
+            "truncated": True,
+            "sha256": digest,
+            "artifacts": safe.get("completeness", {}).get("artifacts", [])
+            if isinstance(safe.get("completeness"), Mapping) else [],
+            "continuation": safe.get("completeness", {}).get("continuation")
+            if isinstance(safe.get("completeness"), Mapping) else None,
+        },
+        "error": {
+            "kind": "projection_limit",
+            "message": "The tool result exceeded the model projection limit; omitted data was not summarized.",
+        },
     }
-    for key in ("total", "module_counts", "origin_counts", "operation_id", "status"):
+    for key in (
+        "total", "module_counts", "origin_counts", "next_offset",
+        "catalog_complete", "catalog_errors", "operation_id", "status",
+        "proposal", "pending_approval",
+    ):
         if key in safe:
-            truncated[key] = safe[key]
-    return json.dumps(truncated, separators=(",", ":"), default=str)
+            bounded[key] = safe[key]
+    if "operation_id" in safe and "input_schema" in safe:
+        bounded["input_schema_omitted"] = True
+    encoded_bounded = json.dumps(bounded, sort_keys=True, separators=(",", ":"), default=str)
+    if len(encoded_bounded) <= 32 * 1024:
+        return encoded_bounded
+    # Proposals can contain a full input schema. Keep only its trusted identity;
+    # the durable server-side proposal remains authoritative for confirmation.
+    if "proposal" in bounded:
+        proposal = bounded["proposal"]
+        if isinstance(proposal, Mapping):
+            descriptor = proposal.get("descriptor")
+            bounded["proposal"] = {
+                "operation_id": descriptor.get("operation_id") if isinstance(descriptor, Mapping) else None,
+                "fingerprint": proposal.get("fingerprint"),
+                "arguments": proposal.get("arguments"),
+                "descriptor_omitted": True,
+            }
+    if len(json.dumps(bounded, default=str)) > 32 * 1024:
+        bounded.pop("proposal", None)
+        bounded["catalog_errors"] = bounded.get("catalog_errors", [])[:4]
+        bounded["proposal_omitted"] = "proposal" in safe
+    encoded_final = json.dumps(bounded, sort_keys=True, separators=(",", ":"), default=str)
+    if len(encoded_final) <= 32 * 1024:
+        return encoded_final
+    return json.dumps({
+        "state": safe.get("state", "unknown"),
+        "status": safe.get("status"),
+        "operation_id": safe.get("operation_id"),
+        "complete": False,
+        "incomplete": True,
+        "completeness": {
+            "complete": False,
+            "reason": "agent_projection_limit",
+            "truncated": True,
+            "sha256": digest,
+            "artifacts": [],
+            "continuation": None,
+        },
+        "error": {
+            "kind": "projection_limit",
+            "message": "The result exceeded the model projection limit; no omitted data was summarized.",
+        },
+    }, sort_keys=True, separators=(",", ":"), default=str)
+
 
 
 def _tool_interruption_reply(
@@ -826,11 +1080,15 @@ class DanteAgent:
             proposals = []
             initial_tool_steps = 0
             system_prompt += (
-                "\n\nGeneric operation tools are available. Search first, describe the "
-                "selected operation, then invoke it with its exact schema. Never invent "
-                "an operation ID or arguments. Awaiting confirmation, requires_ui, "
-                "pending, queued, running, and unknown are not successful completion. "
-                "Never repeat a call after an unknown transport outcome."
+                "\n\nOperation tools are available. Directly named aila_* functions are "
+                "already described for this turn and may be called without redundant "
+                "search/describe. Otherwise search first, describe the selected operation, "
+                "then invoke it with its exact schema. Never invent an operation ID, "
+                "function name, or arguments. Awaiting confirmation, requires_ui, pending, "
+                "queued, running, and unknown are not successful completion. Results marked "
+                "incomplete or complete=false are bounded previews, not complete evidence; "
+                "use only their real artifact or continuation metadata. Never repeat a call "
+                "after an unknown transport outcome."
             )
             if execution_hooks is not None:
                 system_prompt += (
@@ -841,9 +1099,54 @@ class DanteAgent:
                 )
             messages[0]["content"] = system_prompt
 
+        direct_query = query
+        if resume is not None:
+            direct_query = next(
+                (
+                    message.get("content", "")
+                    for message in reversed(messages)
+                    if message.get("role") == "user"
+                    and isinstance(message.get("content"), str)
+                ),
+                "",
+            )
+        direct_tools, direct_aliases, direct_diagnostics = await _direct_operation_tools(
+            operation_service,
+            operation_context,
+            direct_query,
+            bound_module_id,
+        )
+        if resume is None and direct_diagnostics:
+            system_prompt += "\n\nDirect projection diagnostics: " + "; ".join(direct_diagnostics[:6])
+            messages[0]["content"] = system_prompt
+
         seen_proposals = {_proposal_key(proposal) for proposal in proposals}
 
+        async def _invoke_canonical_operation(
+            operation_id: str,
+            raw_arguments: Mapping[str, Any],
+        ) -> str:
+            canonical_input = dict(raw_arguments)
+            assert_safe_agent_arguments(canonical_input, tool_name=operation_id)
+            result = await operation_service.invoke(
+                operation_id,
+                canonical_input,
+                context=operation_context,
+                confirmed=False,
+            )
+            proposal = result.proposal
+            if proposal is not None:
+                key = _proposal_key(proposal)
+                if key not in seen_proposals:
+                    seen_proposals.add(key)
+                    proposals.append(proposal)
+            return _dante_tool_result(_operation_result_payload(result))
+
         async def _execute_operation_tool(name: str, arguments: dict[str, Any]) -> str:
+            if name in direct_aliases:
+                return await _invoke_canonical_operation(
+                    direct_aliases[name], arguments
+                )
             if name == "operation_search":
                 query_text = arguments.get("query")
                 if not isinstance(query_text, str):
@@ -854,6 +1157,7 @@ class DanteAgent:
                 module_id = arguments.get("module_id")
                 origin = arguments.get("origin")
                 raw_limit = arguments.get("limit", 20)
+                mode = arguments.get("mode", "lexical")
                 limit = raw_limit if isinstance(raw_limit, int) and not isinstance(raw_limit, bool) else 20
                 page = await operation_service.search_page(
                     query_text,
@@ -861,10 +1165,9 @@ class DanteAgent:
                     module_id=module_id if isinstance(module_id, str) and module_id else None,
                     origin=origin if origin in ("module_action", "http", "tool", "mcp") else None,
                     limit=max(1, min(50, limit)),
+                    mode=mode if mode in {"lexical", "semantic", "hybrid"} else "lexical",
                 )
-                payload = page.model_dump(mode="json")
-                payload["state"] = "ready"
-                return _dante_tool_result(payload)
+                return _dante_tool_result(_search_result_projection(page))
 
             if name == "operation_describe":
                 operation_id = _clean_str(arguments.get("operation_id"))
@@ -877,9 +1180,7 @@ class DanteAgent:
                     operation_id,
                     context=operation_context,
                 )
-                payload = descriptor.model_dump(mode="json")
-                payload["state"] = "ready"
-                return _dante_tool_result(payload)
+                return _dante_tool_result(_describe_result_projection(descriptor))
 
             if name == "operation_invoke":
                 operation_id = _clean_str(arguments.get("operation_id"))
@@ -892,21 +1193,7 @@ class DanteAgent:
                             "message": "operation_id and object arguments are required",
                         },
                     })
-                canonical_input = dict(raw_arguments)
-                assert_safe_agent_arguments(canonical_input, tool_name=operation_id)
-                result = await operation_service.invoke(
-                    operation_id,
-                    canonical_input,
-                    context=operation_context,
-                    confirmed=False,
-                )
-                proposal = result.proposal
-                if proposal is not None:
-                    key = _proposal_key(proposal)
-                    if key not in seen_proposals:
-                        seen_proposals.add(key)
-                        proposals.append(proposal)
-                return _dante_tool_result(_operation_result_payload(result))
+                return await _invoke_canonical_operation(operation_id, raw_arguments)
 
             return _dante_tool_result({
                 "state": "error",
@@ -915,14 +1202,18 @@ class DanteAgent:
 
         # Treat invocation arguments/results as potentially secret-bearing at the
         # native client logging boundary as well as inside this executor.
+        personal_aliases = {
+            "operation_invoke": "operation_invoke",
+            **direct_aliases,
+        }
         setattr(
             _execute_operation_tool,
             "_aila_icuhub_tool_names",
-            {"operation_invoke": "operation_invoke"},
+            personal_aliases,
         )
         tools = (
-            [*_OPERATION_TOOLS, _ASK_USER_TOOL, _ATTACHMENT_READ_TOOL]
-            if execution_hooks is not None else _OPERATION_TOOLS
+            [*_OPERATION_TOOLS, *direct_tools, _ASK_USER_TOOL, _ATTACHMENT_READ_TOOL]
+            if execution_hooks is not None else [*_OPERATION_TOOLS, *direct_tools]
         )
         execution_kwargs: dict[str, Any] = {}
         if execution_hooks is not None:

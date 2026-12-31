@@ -571,6 +571,7 @@ async def test_oidc_callback_creates_user(auth_client, test_db):
     mock_app.acquire_token_by_authorization_code.return_value = {
         "id_token_claims": {
             "sub": "oidc-sub-12345",
+            "iss": "https://login.microsoftonline.com/test-tenant-id/v2.0",
             "email": "testuser@example.com",
             "name": "Test User",
         },

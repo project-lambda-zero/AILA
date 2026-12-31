@@ -46,6 +46,17 @@ _GATED = [
     (retrieval_eval, "_require_admin"),
     (tasks, "_require_platform_admin"),
 ]
+_SCOPE_COPY_GATED = {
+    admin_teams,
+    admin_dead_letter,
+    admin_workflows,
+    admin_eval,
+    admin_lifecycle,
+    admin_prompts,
+    config,
+    mcp_instances,
+    tasks,
+}
 
 
 def _auth(
@@ -87,6 +98,8 @@ async def test_permanent_team_admin_refused(mod, helper: str) -> None:
     with pytest.raises(HTTPException) as excinfo:
         await _call_gate(mod, helper, ctx)
     assert excinfo.value.status_code == 403
+    if mod in _SCOPE_COPY_GATED:
+        assert "platform administrator without a team scope" in excinfo.value.detail
 
 
 @pytest.mark.parametrize(("mod", "helper"), _GATED)

@@ -16,9 +16,9 @@ import pytest
 # Helpers
 # ---------------------------------------------------------------------------
 
-# KnowledgeEntryRecord.embedding is a pgvector Vector(384) column. A test-only
+# KnowledgeEntryRecord.embedding is a pgvector Vector(1024) column. A test-only
 # zero vector satisfies the schema without pulling in the real embedding model.
-_ZERO_EMBEDDING: list[float] = [0.0] * 384
+_ZERO_EMBEDDING: list[float] = [0.0] * 1024
 
 
 def _insert_knowledge(*, namespace: str, content: str, entry_metadata=None) -> None:

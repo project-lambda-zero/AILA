@@ -554,6 +554,7 @@ async def seeded_llm_log_content(test_db):
     * ``content-seal``  -- paired seal captures both bodies -> source=audit_seal
     * ``content-prev``  -- previews only, no seal            -> source=preview
     * ``content-none``  -- previews null, no seal            -> source=missing
+    * ``content-encrypted`` -- encrypted seal only          -> source=encrypted
     """
     now = _utc_now()
     cost_rows = [
@@ -602,6 +603,21 @@ async def seeded_llm_log_content(test_db):
             status="ok",
             created_at=now,
         ),
+        LLMCostRecord(
+            id="content-encrypted",
+            run_id="run-encrypted",
+            model_id="gpt-4o",
+            task_type="reasoning",
+            team_id=None,
+            prompt_tokens=8,
+            completion_tokens=4,
+            cost_usd=0.02,
+            prompt_preview=None,
+            response_preview=None,
+            duration_ms=50,
+            status="ok",
+            created_at=now,
+        ),
     ]
     seal = AuditSealRecord(
         run_id="run-seal",
@@ -616,10 +632,26 @@ async def seeded_llm_log_content(test_db):
         response_content="FULL RESPONSE BODY captured by the seal",
     )
 
+    encrypted_seal = AuditSealRecord(
+        run_id="run-encrypted",
+        seal_hash="hash-encrypted",
+        input_hash="hash-encrypted-in",
+        output_hash="hash-encrypted-out",
+        model_id="gpt-4o",
+        task_type="reasoning",
+        timestamp=now,
+        content_stored=True,
+        prompt_content=None,
+        response_content=None,
+        prompt_content_encrypted="synthetic-ciphertext-prompt",
+        response_content_encrypted="synthetic-ciphertext-response",
+    )
+
     async with async_session_scope() as session:
         for r in cost_rows:
             session.add(r)
         session.add(seal)
+        session.add(encrypted_seal)
         await session.commit()
 
     return cost_rows
@@ -674,6 +706,24 @@ async def test_content_reports_missing_when_no_seal_and_no_preview(
     assert data["response_content"] is None
     assert data["task_type"] == "routing"
     assert data["config_flag"] == "llm_seal_store_content_routing"
+
+
+@pytest.mark.asyncio
+async def test_content_distinguishes_encrypted_retention_without_exposing_ciphertext(
+    async_client: AsyncClient, admin_token: str, seeded_llm_log_content
+) -> None:
+    resp = await async_client.get(
+        "/admin/llm-log/content-encrypted/content",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+    assert data["source"] == "encrypted"
+    assert data["prompt_content"] is None
+    assert data["response_content"] is None
+    assert data["task_type"] == "reasoning"
+    assert data["config_flag"] == "llm_seal_store_content_reasoning"
+    assert "synthetic-ciphertext" not in resp.text
 
 
 @pytest.mark.asyncio

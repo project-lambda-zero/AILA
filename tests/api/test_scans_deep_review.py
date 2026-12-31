@@ -29,6 +29,7 @@ from aila.platform.contracts._common import utc_now
 from aila.platform.tasks.models import TaskHandle, TaskRecord, TaskStatus
 from aila.storage.database import session_scope
 from aila.storage.db_models import ApiKeyRecord
+from tests.api.test_tasks import team_scoped_operator_token  # noqa: F401
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -75,6 +76,9 @@ async def client_with_taskqueue(test_db):
 
     stub_runtime = MagicMock()
     stub_runtime.config_registry = MagicMock()
+    scan_module = MagicMock()
+    scan_module.scan_submission_track.return_value = "vulnerability"
+    stub_runtime.module_registry.all_with.return_value = [scan_module]
     stub_platform = MagicMock()
     stub_platform.runtime = stub_runtime
 
@@ -94,7 +98,7 @@ async def client_with_taskqueue(test_db):
 @pytest.mark.asyncio
 async def test_submit_scan_202_with_taskqueue(
     client_with_taskqueue: AsyncClient,
-    operator_token: str,
+    team_scoped_operator_token: str,
 ) -> None:
     """POST /analyze with mocked TaskQueue returns 202 with run_id and status=submitted."""
     mock_handle = TaskHandle(task_id="mock-task-001")
@@ -108,7 +112,7 @@ async def test_submit_scan_202_with_taskqueue(
         resp = await client_with_taskqueue.post(
             "/analyze",
             json={"query_text": "scan web01 for vulnerabilities", "targets": ["web01"]},
-            headers={"Authorization": f"Bearer {operator_token}"},
+            headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
         )
 
     assert resp.status_code == 202
@@ -120,13 +124,13 @@ async def test_submit_scan_202_with_taskqueue(
 @pytest.mark.asyncio
 async def test_submit_scan_empty_query_422(
     client_with_taskqueue: AsyncClient,
-    operator_token: str,
+    team_scoped_operator_token: str,
 ) -> None:
     """POST /analyze with empty query_text returns 422 (min_length=1)."""
     resp = await client_with_taskqueue.post(
         "/analyze",
         json={"query_text": ""},
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert resp.status_code == 422
 

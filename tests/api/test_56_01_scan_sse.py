@@ -179,7 +179,7 @@ async def test_scan_sse_event_format_contract(test_db, admin_key_record):
 
 
 @pytest.mark.asyncio
-async def test_scan_sse_403_for_wrong_group(test_db, admin_key_record, reader_token):
+async def test_scan_sse_404_for_wrong_group(test_db, admin_key_record, team_scoped_reader_token):
     """reader cannot see a scan owned by admin group (group_id isolation)."""
     from aila.api.app import create_app
 
@@ -192,7 +192,7 @@ async def test_scan_sse_403_for_wrong_group(test_db, admin_key_record, reader_to
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as c:
         resp = await c.get(
             "/scans/scan-admin-001/events",
-            headers={"Authorization": f"Bearer {reader_token}"},
+            headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
         )
     # reader group != admin group -> TaskRepository returns None -> 404
     assert resp.status_code == 404

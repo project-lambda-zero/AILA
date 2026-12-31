@@ -31,7 +31,7 @@ from aila.platform.runtime import AILAPlatform
 # Current module HTTP baseline: 248 method+path operations across these modules.
 _EXPECTED_MODULE_HTTP_COUNTS = {
     "vulnerability": 12,
-    "vr": 117,
+    "vr": 118,
     "malware": 77,
     "forensics": 41,
     "hello_world": 1,

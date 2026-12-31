@@ -1,6 +1,6 @@
 import type { JSX, ReactNode } from "react";
 
-import { asRecord } from "../../api/parse";
+import { apiErrDetail } from "../../api/parse";
 
 export interface QueryStateProps {
   loading?: boolean;
@@ -10,34 +10,6 @@ export interface QueryStateProps {
   emptyText?: string;
   onRetry?: () => void;
   children?: ReactNode;
-}
-
-function jsonMessage(text: string): string | null {
-  const trimmed = text.trim();
-  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return null;
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    if (typeof parsed === "string") return parsed;
-    const record = asRecord(parsed);
-    const detail = record?.["detail"];
-    const message = record?.["message"];
-    if (typeof detail === "string" && detail.trim()) return detail;
-    if (typeof message === "string" && message.trim()) return message;
-    return "The request failed. Check the request and try again.";
-  } catch {
-    return null;
-  }
-}
-
-function readableError(error: unknown): string {
-  const record = asRecord(error);
-  if (record && typeof record["message"] === "string" && record["message"].trim()) {
-    const message = record["message"];
-    return jsonMessage(message) ?? message;
-  }
-  const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-  if (!raw.trim()) return "The request failed. Check your connection and try again.";
-  return jsonMessage(raw) ?? raw;
 }
 
 /** Consistent, non-focus-stealing async and empty-state presentation. */
@@ -67,7 +39,7 @@ export function QueryState({
     return (
       <div className="ui-query-state ui-query-state--error" role="alert">
         <h3 className="ui-query-state__title">Couldn’t load this content</h3>
-        <p className="ui-query-state__text">{readableError(error)}</p>
+        <p className="ui-query-state__text">{apiErrDetail(error)}</p>
         {onRetry ? (
           <div className="ui-query-state__actions">
             <button className="ui-button" type="button" onClick={onRetry}>Retry</button>

@@ -26,6 +26,7 @@ import {
   useOperations,
   type OperationDescriptor,
   type OperationOrigin,
+  type OperationSearchMode,
   type SessionOperationAction,
 } from "../../api/operations";
 import type { OperationInvocationResponse } from "../../api/sessions";
@@ -204,10 +205,22 @@ function OperationArgumentForm({
           <code className="max-w-full break-all text-xs text-muted-foreground">{descriptor.operation_id}</code>
           {descriptor.required_role ? <FieldDescription>required role: {descriptor.required_role}</FieldDescription> : null}
           {descriptor.grant_required ? <FieldDescription>personal ICUHUB grant and connection binding required</FieldDescription> : null}
+          {(descriptor.capability_tags?.length ?? 0) > 0 ? (
+            <div className="flex flex-wrap gap-1" aria-label="Operation capabilities">
+              {descriptor.capability_tags?.map((capability) => <Badge key={capability} variant="secondary">{capability}</Badge>)}
+            </div>
+          ) : null}
+          {descriptor.connection ? (
+            <FieldDescription>
+              connection: {descriptor.connection.display_name ?? descriptor.connection.slug} · {descriptor.connection.kind}
+              {descriptor.connection.health_status ? ` · ${descriptor.connection.health_status}` : ""}
+              {descriptor.connection.manifest_version ? ` · manifest ${descriptor.connection.manifest_version}` : ""}
+            </FieldDescription>
+          ) : null}
           {descriptor.examples.length > 0 ? (
             <Accordion keepMounted defaultValue={[]}>
               <AccordionItem value="examples" className="border-0">
-                <AccordionTrigger className="py-1">examples</AccordionTrigger>
+                <AccordionTrigger className="py-1">intent examples</AccordionTrigger>
                 <AccordionContent>
                   <ul className="ml-4 list-disc">{descriptor.examples.map((example) => <li key={example}>{example}</li>)}</ul>
                 </AccordionContent>
@@ -280,10 +293,14 @@ export default function OperationCatalog({
   }, [search]);
   const [moduleId, setModuleId] = useState("");
   const [origin, setOrigin] = useState<OperationOrigin | "">("");
+  const [mode, setMode] = useState<OperationSearchMode>("lexical");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
-  const operationsQ = useOperations({ query: settledSearch, moduleId, origin, limit: PAGE_SIZE, offset });
-  const data = operationsQ.data;
+  const operationsQ = useOperations({ query: settledSearch, moduleId, origin, mode, limit: PAGE_SIZE, offset });
+  const queryData = operationsQ.data;
+  const lastSuccessfulDataRef = useRef<typeof queryData>(undefined);
+  if (queryData && !operationsQ.isError) lastSuccessfulDataRef.current = queryData;
+  const data = queryData ?? (operationsQ.isError ? lastSuccessfulDataRef.current : undefined);
   const total = data?.total;
   useEffect(() => {
     if (total === undefined) return;
@@ -294,12 +311,14 @@ export default function OperationCatalog({
     () => Object.entries(data?.module_counts ?? {}).sort(([a], [b]) => a.localeCompare(b)),
     [data?.module_counts],
   );
-  const initialDiscovery = search === "" && settledSearch === "" && moduleId === "" && origin === "";
-  const searchStatus = operationsQ.isFetching
-    ? initialDiscovery ? "discovering operations" : "searching operations"
-    : data
-      ? `${data.items.length} shown · ${data.total} matching operations`
-      : operationsQ.isError ? "operation catalog unavailable" : "discovering operations";
+  const initialLoading = operationsQ.isPending && data === undefined;
+  const searchStatus = initialLoading
+    ? "Loading operation results…"
+    : operationsQ.isFetching
+      ? "Updating operation results…"
+      : data
+        ? `${data.items.length} shown · ${data.total} matching operations`
+        : operationsQ.isError ? "operation catalog unavailable" : "Loading operation results…";
 
   return (
     <OperationDialogShell
@@ -323,7 +342,7 @@ export default function OperationCatalog({
           aria-busy={operationsQ.isFetching}
           className="flex min-w-0 flex-col gap-4"
         >
-          <FieldGroup className="grid gap-3 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)]">
+          <FieldGroup className="grid gap-3 md:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)]">
             <Field>
               <FieldLabel htmlFor="operation-catalog-search">search operations</FieldLabel>
               <div className="relative">
@@ -384,11 +403,46 @@ export default function OperationCatalog({
                 </SelectContent>
               </Select>
             </Field>
+            <Field>
+              <FieldLabel id="operation-catalog-mode-label">discovery</FieldLabel>
+              <Select value={mode} onValueChange={(value: OperationSearchMode | null) => {
+                setMode(value ?? "lexical");
+                setOffset(0);
+              }}>
+                <SelectTrigger aria-labelledby="operation-catalog-mode-label" className="w-full">
+                  <SelectValue>{(value: OperationSearchMode | null) => value ?? "lexical"}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="lexical">lexical</SelectItem>
+                  <SelectItem value="semantic">semantic</SelectItem>
+                  <SelectItem value="hybrid">hybrid</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
           </FieldGroup>
-          <div role="status" aria-live="polite" aria-atomic="true" className="flex items-center gap-2 text-xs text-muted-foreground">
+          <div role="status" aria-live="polite" aria-atomic="true" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             {operationsQ.isFetching ? <Spinner aria-hidden="true" /> : null}
-            {searchStatus}
+            <span>{searchStatus}</span>
+            {data?.search_mode ? <Badge variant="outline">{data.search_mode}</Badge> : null}
+            {data?.semantic_status && data.semantic_status !== "not_requested" ? (
+              <Badge variant={data.semantic_status === "ready" ? "secondary" : "outline"}>
+                semantic {data.semantic_status}{data.embedding_model ? ` · ${data.embedding_model}` : ""}
+              </Badge>
+            ) : null}
+            {data?.catalog_complete === false ? <Badge variant="outline">partial catalog</Badge> : null}
           </div>
+          {(data?.catalog_errors?.length ?? 0) > 0 ? (
+            <Alert variant={data?.catalog_errors?.some((error) => error.kind === "unavailable") ? "destructive" : "default"}>
+              <AlertTitle>Catalog health diagnostics</AlertTitle>
+              <AlertDescription>
+                <ul className="ml-4 list-disc">
+                  {data?.catalog_errors?.map((error) => (
+                    <li key={`${error.source}:${error.kind}`}><strong>{error.source}</strong> · {error.kind}: {error.message}</li>
+                  ))}
+                </ul>
+              </AlertDescription>
+            </Alert>
+          ) : null}
           {operationsQ.isError ? (
             <Alert variant="destructive">
               <AlertTitle>Operation catalog unavailable</AlertTitle>
@@ -410,26 +464,40 @@ export default function OperationCatalog({
           ) : null}
           {data && data.items.length > 0 ? (
             <>
-              <ul className="grid gap-2 pr-2">
+              <ul className="grid min-w-0 max-w-full gap-2 pr-0">
                 {data.items.map((operation) => (
-                  <li key={operation.operation_id}>
-                    <Card size="sm" className="overflow-hidden">
+                  <li key={operation.operation_id} className="min-w-0 max-w-full">
+                    <Card size="sm" className="min-w-0 max-w-full overflow-hidden">
                       <Button
                         type="button"
                         variant="ghost"
-                        className="h-auto w-full flex-col items-stretch justify-start gap-2 whitespace-normal rounded-none p-3 text-left"
+                        className="h-auto min-w-0 w-full max-w-full flex-col items-stretch justify-start gap-2 whitespace-normal rounded-none p-3 text-left"
                         onClick={() => setSelectedId(operation.operation_id)}
                       >
-                        <span className="flex items-start justify-between gap-2">
-                          <strong>{operation.summary}</strong>
+                        <span className="flex min-w-0 items-start justify-between gap-2">
+                          <strong className="min-w-0 break-words">{operation.summary}</strong>
                           <OperationRiskBadge risk={operation.risk} />
                         </span>
-                        <span className="text-muted-foreground">{humanizeOperationDescription(operation.description)}</span>
+                        <span className="min-w-0 break-words text-muted-foreground">{humanizeOperationDescription(operation.description)}</span>
                         <span className="flex flex-wrap gap-2 text-xs uppercase text-muted-foreground">
                           <span>{operation.module_id ? moduleLabel(operation.module_id) : operation.server_id ?? "platform"}</span>
                           <span>{operation.origin}</span>
                           <span>{operation.delivery}</span>
                         </span>
+                        {(operation.capability_tags?.length ?? 0) > 0 ? (
+                          <span className="flex flex-wrap gap-1">
+                            {operation.capability_tags?.map((capability) => <Badge key={capability} variant="outline" className="max-w-full whitespace-normal break-all">{capability}</Badge>)}
+                          </span>
+                        ) : null}
+                        {operation.connection ? (
+                          <span className="min-w-0 break-words text-xs text-muted-foreground">
+                            {operation.connection.display_name ?? operation.connection.slug} · {operation.connection.kind}
+                            {operation.connection.health_status ? ` · ${operation.connection.health_status}` : ""}
+                          </span>
+                        ) : null}
+                        {(data.match_reasons?.[operation.operation_id]?.length ?? 0) > 0 ? (
+                          <span className="min-w-0 break-words text-xs text-muted-foreground">matched: {data.match_reasons?.[operation.operation_id]?.join(" · ")}</span>
+                        ) : null}
                       </Button>
                     </Card>
                   </li>
@@ -453,8 +521,8 @@ export default function OperationCatalog({
                     variant="outline"
                     size="sm"
                     aria-label="next operations page"
-                    disabled={offset + PAGE_SIZE >= data.total || operationsQ.isFetching}
-                    onClick={() => setOffset((current) => current + PAGE_SIZE)}
+                    disabled={data.next_offset === null || (data.next_offset === undefined && offset + PAGE_SIZE >= data.total) || operationsQ.isFetching}
+                    onClick={() => setOffset(data.next_offset ?? offset + PAGE_SIZE)}
                   >
                     Next
                   </Button>

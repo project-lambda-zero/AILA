@@ -11,6 +11,8 @@ const hooks = vi.hoisted(() => ({
   list: { data: [] as unknown[], isLoading: false, isError: false },
   markRead: vi.fn(),
   markAll: vi.fn(),
+  markReadError: false,
+  markAllError: false,
   deleteNotification: vi.fn(),
   deletePending: false,
   filters: [] as Array<{ isRead: boolean | null; enabled: boolean }>,
@@ -22,8 +24,19 @@ vi.mock("../api/notifications", () => ({
     hooks.filters.push({ isRead, enabled });
     return hooks.list;
   },
-  useMarkNotificationRead: () => ({ mutate: hooks.markRead }),
-  useMarkAllNotificationsRead: () => ({ mutate: hooks.markAll, isPending: false }),
+  useMarkNotificationRead: () => ({
+    mutate: hooks.markRead,
+    isPending: false,
+    isError: hooks.markReadError,
+    variables: "notification-1",
+    error: hooks.markReadError ? new Error("synthetic read failure") : null,
+  }),
+  useMarkAllNotificationsRead: () => ({
+    mutate: hooks.markAll,
+    isPending: false,
+    isError: hooks.markAllError,
+    error: hooks.markAllError ? new Error("synthetic mark-all failure") : null,
+  }),
   useDeleteNotification: () => ({ mutate: hooks.deleteNotification, isPending: hooks.deletePending }),
 }));
 
@@ -59,6 +72,8 @@ afterEach(() => {
   vi.clearAllMocks();
   hooks.unreadCount = 1;
   hooks.deletePending = false;
+  hooks.markReadError = false;
+  hooks.markAllError = false;
   hooks.filters = [];
   hooks.list = { data: [], isLoading: false, isError: false };
 });
@@ -155,6 +170,37 @@ describe("NotificationsCenter filtering and status", () => {
     fireEvent.click(screen.getByRole("button", { name: "mark all read" }));
     expect(hooks.markAll).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("button", { name: "Delete notification: Budget exhausted" })).toBeTruthy();
+  });
+
+  it("reports failed read mutations, retries, and preserves keyboard focus", async () => {
+    hooks.list = { data: [criticalNotification], isLoading: false, isError: false };
+    const view = renderCenter();
+    fireEvent.click(screen.getByRole("button", { name: "notifications, 1 unread" }));
+    const markRead = await screen.findByRole("button", { name: "mark read" });
+    markRead.focus();
+    fireEvent.click(markRead);
+    act(() => {
+      hooks.markReadError = true;
+      view.rerender(<CenterFixture />);
+    });
+
+    expect(screen.getByRole("alert").textContent).toContain("Could not mark the notification read");
+    expect(document.activeElement).toBe(markRead);
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(hooks.markRead).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      hooks.markReadError = false;
+      view.rerender(<CenterFixture />);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "mark all read" }));
+    act(() => {
+      hooks.markAllError = true;
+      view.rerender(<CenterFixture />);
+    });
+    expect(screen.getByRole("alert").textContent).toContain("Could not mark all notifications read");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(hooks.markAll).toHaveBeenCalledTimes(2);
   });
 
   it("announces loading without replacing the dialog", async () => {

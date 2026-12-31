@@ -352,7 +352,7 @@ def _resolve_reproducer_allowed_root() -> os.PathLike[str] | None:
     from pathlib import Path
 
     try:
-        raw = _get_fuzz_registry().get(
+        raw = _get_fuzz_registry().get_sync(
             "vr", "fuzz_reproducer_local_root",
         )
     except (RuntimeError, KeyError, ValueError, SQLAlchemyError) as exc:

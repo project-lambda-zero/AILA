@@ -72,6 +72,16 @@ class BGEProvider:
         from aila.platform.services.runtime import run_blocking_io
         return await run_blocking_io(self.encode, text)
 
+    def _encode_batch(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        return self._ensure_model().encode(texts).tolist()
+
+    async def encode_batch(self, texts: list[str]) -> list[list[float]]:
+        """Encode one bounded list with a single offloaded model call."""
+        from aila.platform.services.runtime import run_blocking_io
+        return await run_blocking_io(self._encode_batch, texts)
+
     def _ensure_model(self) -> object:
         if BGEProvider._model is None:
             with BGEProvider._lock:
@@ -112,6 +122,16 @@ class MiniLMProvider:
         """
         from aila.platform.services.runtime import run_blocking_io
         return await run_blocking_io(self.encode, text)
+
+    def _encode_batch(self, texts: list[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        return self._ensure_model().encode(texts).tolist()
+
+    async def encode_batch(self, texts: list[str]) -> list[list[float]]:
+        """Encode one bounded list with a single offloaded model call."""
+        from aila.platform.services.runtime import run_blocking_io
+        return await run_blocking_io(self._encode_batch, texts)
 
     def _ensure_model(self) -> object:
         if MiniLMProvider._model is None:

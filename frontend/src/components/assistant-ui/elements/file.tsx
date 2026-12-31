@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, type FC } from "react";
+import { memo, useState, type FC } from "react";
 import { cva, type VariantProps } from "class-variance-authority";
 import {
   FileIcon,
@@ -12,6 +12,8 @@ import {
   DownloadIcon,
 } from "lucide-react";
 import type { FileMessagePartComponent } from "@assistant-ui/react";
+import { downloadSessionAttachment } from "@/api/sessions";
+import { apiErrDetail } from "@/api/parse";
 import { cn } from "@/lib/utils";
 import { AudioPlayer, VideoPlayer } from "./media-player";
 
@@ -315,6 +317,48 @@ function FilePlayer({
   );
 }
 
+export function SessionFileDownload({ attachmentId, filename }: { attachmentId: string; filename?: string | undefined }) {
+  const [downloading, setDownloading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const download = async () => {
+    if (downloading) return;
+    setDownloading(true);
+    setError(null);
+    try {
+      const attachment = await downloadSessionAttachment(attachmentId, filename ?? "attachment");
+      const safeName = (attachment.filename.split(/[\\/]/).pop() ?? "attachment")
+        .replace(/[<>:"|?*]/g, "-")
+        .replace(/\p{Cc}/gu, "")
+        .trim() || "attachment";
+      const href = URL.createObjectURL(attachment.blob);
+      const anchor = document.createElement("a");
+      anchor.href = href;
+      anchor.download = safeName;
+      anchor.click();
+      window.setTimeout(() => URL.revokeObjectURL(href), 0);
+    } catch (cause) {
+      setError(apiErrDetail(cause));
+    } finally {
+      setDownloading(false);
+    }
+  };
+  return (
+    <span className="inline-flex min-w-0 flex-col items-end gap-1">
+      <button
+        type="button"
+        data-slot="file-download"
+        className="text-muted-foreground hover:bg-accent hover:text-accent-foreground shrink-0 rounded-md p-1 transition-colors disabled:opacity-50"
+        aria-label={`Download ${filename || "attachment"}`}
+        disabled={downloading}
+        onClick={() => void download()}
+      >
+        <DownloadIcon className="size-4" />
+      </button>
+      {error ? <span role="alert" className="text-destructive max-w-56 text-xs break-words">{error}</span> : null}
+    </span>
+  );
+}
+
 const FileImpl: FileMessagePartComponent = (part) => {
   // History from storage can carry fields of the wrong type; render a generic
   // file instead of throwing. Without string data there is nothing to play,
@@ -380,14 +424,16 @@ const FileImpl: FileMessagePartComponent = (part) => {
         <FileName>{filename || getFileLabel(mimeType)}</FileName>
         {bytes !== undefined && <FileSize bytes={bytes} className="text-xs" />}
       </div>
-      {data !== undefined && (
+      {data !== undefined && kind === "id" ? (
+        <SessionFileDownload attachmentId={data} filename={filename} />
+      ) : data !== undefined ? (
         <FileDownload
           data={data}
           mimeType={mimeType}
           {...(filename !== undefined && { filename })}
           {...(sourceType !== undefined && { sourceType })}
         />
-      )}
+      ) : null}
     </FileRoot>
   );
 };

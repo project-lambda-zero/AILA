@@ -11,7 +11,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -33,7 +33,9 @@ import {
   useUnreadNotifications,
   type Notification,
 } from "../api/notifications";
+import { apiErrDetail } from "../api/parse";
 import { moduleLabel } from "./nav";
+import { RelativeTime } from "./pages/badges";
 import { useInertDialogPortal } from "./useDialogFocus";
 
 // First-class alerts center for the console shell. A bell affordance in the
@@ -93,30 +95,16 @@ function classify(n: Notification): Kind {
   return { label: category || "info", ...info };
 }
 
-// Compact relative age ("3m" / "2h" / "5d"), with an absolute date past a
-// month and a raw-string fallback on an unparseable timestamp (never "NaN").
-function relAge(iso: string): string {
-  const time = Date.parse(iso);
-  if (Number.isNaN(time)) return iso;
-  const seconds = Math.max(0, Math.round((Date.now() - time) / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  const days = Math.round(hours / 24);
-  if (days < 30) return `${days}d`;
-  return new Date(time).toLocaleDateString();
-}
-
 function NotificationRow({
   n,
   onRead,
   onDelete,
+  readPending,
 }: {
   n: Notification;
   onRead: (id: string) => void;
   onDelete: (n: Notification) => void;
+  readPending: boolean;
 }) {
   const kind = classify(n);
   return (
@@ -131,13 +119,10 @@ function NotificationRow({
           <Badge variant={kind.variant} className={`tracking-widest uppercase ${kind.className}`}>
             {kind.label}
           </Badge>
-          <time
+          <RelativeTime
+            value={n.created_at}
             className="ml-auto text-xs text-muted-foreground"
-            dateTime={n.created_at}
-            title={n.created_at}
-          >
-            {relAge(n.created_at)}
-          </time>
+          />
         </div>
         <div className={`mt-1 text-sm leading-relaxed font-semibold break-words ${n.is_read ? "text-muted-foreground" : "text-foreground"}`}>
           {n.title}
@@ -165,29 +150,18 @@ function NotificationRow({
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={(event) => {
-                  const row = event.currentTarget.closest<HTMLElement>("[data-notification-row]");
-                  const sibling = row?.nextElementSibling ?? row?.previousElementSibling;
-                  const siblingId = sibling?.getAttribute("data-notification-row");
-                  onRead(n.id);
-                  window.requestAnimationFrame(() => {
-                    const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-notification-row]"));
-                    const nextRow = row?.isConnected
-                      ? row
-                      : rows.find((candidate) => candidate.getAttribute("data-notification-row") === siblingId);
-                    const target = nextRow?.querySelector<HTMLElement>("button")
-                      ?? document.querySelector<HTMLElement>("[aria-label='close notifications']");
-                    target?.focus();
-                  });
-                }}
+                disabled={readPending}
+                aria-busy={readPending}
+                onClick={() => onRead(n.id)}
               >
-                mark read
+                {readPending ? "marking…" : "mark read"}
               </Button>
             ) : null}
             <Button
               type="button"
-              variant="destructive"
+              variant="ghost"
               size="icon"
+              className="text-destructive hover:bg-destructive/10 hover:text-destructive"
               aria-label={`Delete notification: ${n.title}`}
               title={`Delete notification: ${n.title}`}
               onClick={() => onDelete(n)}
@@ -248,6 +222,7 @@ export default function NotificationsCenter() {
         key={notification.id}
         n={notification}
         onRead={(id) => markRead.mutate(id)}
+        readPending={markRead.isPending && markRead.variables === notification.id}
         onDelete={(notification) => {
           deleteInvokerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
           setDeleteError(null);
@@ -278,7 +253,7 @@ export default function NotificationsCenter() {
         >
           <Bell aria-hidden="true" />
           {unreadCount > 0 ? (
-            <Badge aria-hidden="true" className="absolute top-0.5 right-0.5 h-4 min-w-3.5 px-1 text-[10px]">
+            <Badge aria-hidden="true" className="absolute top-0.5 right-0.5 h-4 min-w-3.5 px-1 text-xs">
               {unreadCount > 99 ? "99+" : unreadCount}
             </Badge>
           ) : null}
@@ -303,7 +278,8 @@ export default function NotificationsCenter() {
                 disabled={unreadCount === 0 || markAll.isPending}
                 onClick={() => markAll.mutate()}
               >
-                mark all read
+                {markAll.isPending ? <Spinner role="presentation" aria-hidden="true" /> : null}
+                {markAll.isPending ? "marking all…" : "mark all read"}
               </Button>
               <DialogClose
                 render={<Button ref={closeRef} type="button" variant="ghost" size="icon" />}
@@ -314,6 +290,35 @@ export default function NotificationsCenter() {
               </DialogClose>
             </div>
           </div>
+
+          {markRead.isError ? (
+            <Alert variant="destructive" className="m-3 w-auto">
+              <AlertDescription>Could not mark the notification read. Its unread state was not changed: {apiErrDetail(markRead.error)}</AlertDescription>
+              <AlertAction>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={markRead.isPending || !markRead.variables}
+                  onClick={() => {
+                    if (markRead.variables) markRead.mutate(markRead.variables);
+                  }}
+                >
+                  Retry
+                </Button>
+              </AlertAction>
+            </Alert>
+          ) : null}
+          {markAll.isError ? (
+            <Alert variant="destructive" className="m-3 w-auto">
+              <AlertDescription>Could not mark all notifications read: {apiErrDetail(markAll.error)}</AlertDescription>
+              <AlertAction>
+                <Button type="button" variant="outline" size="sm" disabled={markAll.isPending} onClick={() => markAll.mutate()}>
+                  Retry
+                </Button>
+              </AlertAction>
+            </Alert>
+          ) : null}
 
           <Tabs
             value={tab}

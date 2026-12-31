@@ -71,7 +71,6 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         new_state=review_service.OUTCOME_STATE_APPROVED,
     ))
     resolve = AsyncMock(return_value=SimpleNamespace(grant_id="grant-exact"))
-    monkeypatch.setattr(vr_api, "_load_investigation", AsyncMock(return_value=object()))
     monkeypatch.setattr(vr_api, "UnitOfWork", _Uow)
     monkeypatch.setattr(review_service, "upsert_review", upsert)
     monkeypatch.setattr(review_service, "evaluate_quorum", evaluate)

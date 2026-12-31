@@ -34,6 +34,8 @@ describe("semanticCell lifecycle tones", () => {
     const paused = render(<>{semanticCell("status", "paused")}</>);
     const stalled = render(<>{semanticCell("status", "stalled")}</>);
     expect(paused.container.firstElementChild?.className).toContain("status-info");
+    expect(paused.container.firstElementChild?.className).toContain("type-code");
+    expect(paused.container.firstElementChild?.className).not.toContain("text-[13px]");
     expect(stalled.container.firstElementChild?.className).toContain("status-warn");
   });
 });
@@ -45,11 +47,15 @@ describe("semanticCell timestamp formatting", () => {
     ["2026-12-16 09:23:09", "16 Dec 2026, 09:23:09 UTC"],
     [0, "01 Jan 1970, 00:00:00 UTC"],
   ])("formats %s as a readable UTC timestamp", (value, expected) => {
-    expect(semanticCell("time", value)).toBe(expected);
+    const { container } = render(<>{semanticCell("time", value)}</>);
+    expect(container.textContent).toBe(expected);
+    expect(container.querySelector("time")?.getAttribute("datetime")).toBeTruthy();
   });
 
   it("leaves an invalid timestamp visible instead of fabricating a date", () => {
-    expect(semanticCell("time", "not-a-date")).toBe("not-a-date");
+    const { container } = render(<>{semanticCell("time", "not-a-date")}</>);
+    expect(container.textContent).toBe("not-a-date");
+    expect(container.querySelector("time")).toBeNull();
   });
 });
 

@@ -67,8 +67,8 @@ describe("AutomationScheduleDetail", () => {
         onOpenPage={onOpenPage}
       /></QueryClientProvider>);
 
-      expect(screen.getByText("Schedule tombstoned")).toBeTruthy();
-      expect(screen.getByText(/Tombstoning did not cancel active local or remote work/)).toBeTruthy();
+      expect(screen.getByText("Schedule deleted")).toBeTruthy();
+      expect(screen.getByText(/Deleting the schedule did not cancel active local or remote work/)).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Enable schedule" })).toBeNull();
       expect(await screen.findByText("submitted")).toBeTruthy();
       expect(screen.getByText("2026-12-23T09:00:00Z")).toBeTruthy();

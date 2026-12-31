@@ -159,7 +159,7 @@ export function TurnsPanel({
           </EmptyContent>
         </Empty>
       ) : (
-        <TurnList groups={turnGroups} openTurn={openTurn} setOpenTurn={setOpenTurn} resolvePersona={resolvePersona} showClock />
+        <TurnList groups={turnGroups} openTurn={openTurn} setOpenTurn={setOpenTurn} resolvePersona={resolvePersona} showClock streamId={d?.id ?? caseId} />
       )}
     </Panel>
   );

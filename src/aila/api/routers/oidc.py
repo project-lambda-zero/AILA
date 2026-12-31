@@ -26,6 +26,7 @@ Endpoints (all envelope-wrapped):
 """
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
 import logging
@@ -37,6 +38,7 @@ import httpx
 import jwt
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlmodel import select
 
 from aila.api.auth import (
@@ -207,11 +209,55 @@ def _resolve_issuer(provider: OIDCProviderRecord) -> str:
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Generic OIDC provider missing issuer_url",
             )
-        return provider.issuer_url.rstrip("/")
+        return provider.issuer_url
     raise HTTPException(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         detail=f"Unknown provider_type: {provider.provider_type!r}",
     )
+
+
+def _validated_oidc_issuer(provider: OIDCProviderRecord, claims: dict[str, Any]) -> str:
+    """Return the token issuer after proving it belongs to the selected provider."""
+    issuer = claims.get("iss")
+    if not isinstance(issuer, str) or not issuer:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="OIDC token is missing a valid issuer",
+        )
+
+    provider_type = getattr(provider, "provider_type", "microsoft")
+    if provider_type != "microsoft":
+        expected = _resolve_issuer(provider)
+        if not hmac.compare_digest(issuer, expected):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="OIDC token issuer does not match the selected provider",
+            )
+        return expected
+
+    # Entra ID has two supported issuer spellings. A tenant-specific provider
+    # must match its configured tenant; multi-tenant authority aliases are
+    # bound to the tenant id carried by the already MSAL-validated token.
+    tenant = provider.tenant_id or "common"
+    if tenant in {"common", "organizations", "consumers"}:
+        token_tenant = claims.get("tid")
+        if not isinstance(token_tenant, str) or not token_tenant:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="OIDC token is missing a tenant for issuer validation",
+            )
+        tenant = token_tenant
+    allowed = {
+        f"https://login.microsoftonline.com/{tenant}/v2.0",
+        f"https://sts.windows.net/{tenant}",
+    }
+    normalized = issuer.rstrip("/")
+    if normalized not in allowed:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="OIDC token issuer does not match the selected provider",
+        )
+    return normalized
 
 
 async def _fetch_well_known(issuer: str) -> dict:
@@ -221,7 +267,7 @@ async def _fetch_well_known(issuer: str) -> dict:
     if cached and (now - cached[0]).total_seconds() < _METADATA_TTL_SECONDS:
         return cached[1]
 
-    url = f"{issuer}/.well-known/openid-configuration"
+    url = f"{issuer.rstrip('/')}/.well-known/openid-configuration"
     try:
         async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT_SECONDS) as client:
             resp = await client.get(url)
@@ -581,8 +627,7 @@ async def _verify_id_token(
             signing_key,
             algorithms=[alg],
             audience=provider.client_id,
-            # Skip issuer check for microsoft (v2.0 vs tenant-specific issuer mismatches).
-            options={"verify_iss": False},
+            issuer=issuer,
         )
     except jwt.InvalidTokenError as exc:
         raise HTTPException(
@@ -691,14 +736,62 @@ async def oidc_callback(
     email = claims.get("email") or claims.get("preferred_username")
     name = claims.get("name", "")
 
-    if not oidc_sub:
+    if not isinstance(oidc_sub, str) or not oidc_sub:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="OIDC response missing subject claim")
+    issuer = _validated_oidc_issuer(provider, claims)
 
-    # Look up or auto-provision user (D-15)
+    # OIDC subjects are issuer-local. Resolve the complete persisted identity;
+    # a bare-subject match is considered only for an unambiguous legacy row.
     async with async_session_scope() as session:
-        stmt = select(UserRecord).where(UserRecord.oidc_sub == oidc_sub)
+        stmt = select(UserRecord).where(
+            UserRecord.oidc_provider_id == provider.id,
+            UserRecord.oidc_issuer == issuer,
+            UserRecord.oidc_sub == oidc_sub,
+        )
         result = await session.exec(stmt)
         user: UserRecord | None = result.first()
+        legacy_identity = False
+
+        if user is None:
+            legacy_result = await session.exec(
+                select(UserRecord).where(
+                    UserRecord.oidc_sub == oidc_sub,
+                    UserRecord.oidc_provider_id.is_(None),
+                    UserRecord.oidc_issuer.is_(None),
+                )
+            )
+            legacy_users = list(legacy_result.all())
+            if len(legacy_users) > 1:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=(
+                        "OIDC legacy identity is ambiguous because multiple accounts "
+                        "share this subject. An administrator must resolve the collision."
+                    ),
+                )
+            if legacy_users:
+                bound_result = await session.exec(
+                    select(func.count(UserRecord.id)).where(
+                        UserRecord.oidc_sub == oidc_sub,
+                        UserRecord.oidc_provider_id.is_not(None),
+                    )
+                )
+                bound_identities = bound_result.one()
+                provider_result = await session.exec(
+                    select(func.count()).select_from(OIDCProviderRecord)
+                )
+                provider_count = provider_result.one()
+                if bound_identities or provider_count != 1:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=(
+                            "OIDC legacy identity cannot be safely assigned because "
+                            "multiple providers or identities match this subject. "
+                            "An administrator must bind the identity before sign-in."
+                        ),
+                    )
+                user = legacy_users[0]
+                legacy_identity = True
 
         if user is None:
             # A team-less account would receive an unscoped (TEAM-06) token,
@@ -708,23 +801,27 @@ async def oidc_callback(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail="OIDC sign-in requires a team. Set a default team on this identity provider.",
                 )
-            username = (name or email or oidc_sub).replace(" ", "_").lower()[:64]
+            username_base = (name or email or oidc_sub).replace(" ", "_").lower()[:64]
+            username = username_base
+            username_result = await session.exec(
+                select(UserRecord.id).where(UserRecord.username == username)
+            )
+            if username_result.first() is not None:
+                # A second provider may legitimately present the same subject and
+                # display name. Give that distinct identity its own login name.
+                digest = hashlib.sha256(
+                    f"{provider.id}\0{issuer}\0{oidc_sub}".encode()
+                ).hexdigest()[:12]
+                username = f"{username_base[:51]}-{digest}"
             now = utc_now()
-            # #36: resolve the IdP-issued role from the id_token claims
-            # instead of hardcoding "operator" -- previously every OIDC
-            # sign-in was granted operator regardless of the identity
-            # provider's intent. Accept a scalar ``role`` claim or the
-            # first entry of a ``roles`` list; validate against VALID_ROLES
-            # so a hostile IdP cannot inject an unknown value; fall back to
-            # ``ROLE_OPERATOR`` when the claim is missing or invalid.
             provisioned_role = _resolve_oidc_role(claims)
             user = UserRecord(
                 username=username,
                 email=email,
                 oidc_sub=oidc_sub,
+                oidc_provider_id=provider.id,
+                oidc_issuer=issuer,
                 role=provisioned_role,
-                # #36: bind the auto-provisioned user to the provider's
-                # configured team so it is scoped on first login.
                 team_id=provider.default_team_id,
                 is_active=True,
                 created_at=now,
@@ -736,13 +833,24 @@ async def oidc_callback(
             _log.info(
                 "OIDC user auto-provisioned: %s (provider=%s)", username, provider.provider_name
             )
-        elif not user.is_active:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account is deactivated")
-        elif user.team_id is None and user.role != ROLE_ADMIN:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="This account has no team. Ask an administrator to assign one before signing in with OIDC.",
-            )
+        else:
+            if not user.is_active:
+                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account is deactivated")
+            if user.team_id is None and user.role != ROLE_ADMIN:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="This account has no team. Ask an administrator to assign one before signing in with OIDC.",
+                )
+            if legacy_identity:
+                user.oidc_provider_id = provider.id
+                user.oidc_issuer = issuer
+                session.add(user)
+                await session.commit()
+                await session.refresh(user)
+                _log.info(
+                    "OIDC legacy identity bound to its sole configured provider: %s",
+                    user.id,
+                )
 
         user_id = user.id
         role = user.role

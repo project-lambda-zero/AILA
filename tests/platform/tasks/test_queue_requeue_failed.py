@@ -137,7 +137,8 @@ async def test_requeue_failed_enqueues_and_flips_status(tmp_path, monkeypatch) -
 
 
 @pytest.mark.asyncio
-async def test_redis_failure_message_never_reveals_dsn_credentials() -> None:
+async def test_redis_failure_message_never_reveals_dsn_credentials(monkeypatch) -> None:
+    monkeypatch.delenv("AILA_PLATFORM_REDIS_URL", raising=False)
     secret_url = "redis://queue-user:queue-password@redis.example:6379/0?password=query-secret"
     registry = MagicMock()
     registry.get_sync.return_value = secret_url

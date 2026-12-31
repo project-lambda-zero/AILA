@@ -24,6 +24,21 @@ function DialogHarness(): JSX.Element {
   );
 }
 
+function DirtyDialogHarness({ onCancel }: { onCancel: () => void }): JSX.Element {
+  const [open, setOpen] = useState(false);
+  const [note, setNote] = useState("");
+  return (
+    <>
+      <Button type="button" onClick={() => setOpen(true)}>Open private evidence form</Button>
+      {open ? (
+        <FormBox title="Private evidence" onCancel={() => { onCancel(); setOpen(false); }} onSubmit={() => {}} submitLabel="Save">
+          <Input aria-label="Private note" value={note} onChange={(event) => setNote(event.target.value)} />
+        </FormBox>
+      ) : null}
+    </>
+  );
+}
+
 afterEach(cleanup);
 
 describe("FormBox", () => {
@@ -53,6 +68,49 @@ describe("FormBox", () => {
     await waitFor(() => expect(document.activeElement).toBe(opener));
     expect(opener.closest("[data-base-ui-inert]")).toBeNull();
     expect(prior.inert).toBe(true);
+  });
+
+  it("closes a pristine form through Cancel without a discard prompt", async () => {
+    const user = userEvent.setup();
+    const onCancel = vi.fn();
+    render(<DirtyDialogHarness onCancel={onCancel} />);
+    await user.click(screen.getByRole("button", { name: "Open private evidence form" }));
+    await screen.findByRole("dialog", { name: "Private evidence" });
+    await user.click(screen.getByRole("button", { name: "cancel" }));
+
+    await waitFor(() => expect(onCancel).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Private evidence" })).toBeNull();
+  });
+
+  it("confirms keyboard-first dirty Escape/Cancel, restores the invoking field, and discards exactly once", async () => {
+    const user = userEvent.setup();
+    const onCancel = vi.fn();
+    render(<DirtyDialogHarness onCancel={onCancel} />);
+    const opener = screen.getByRole("button", { name: "Open private evidence form" });
+    await user.click(opener);
+    const note = await screen.findByRole("textbox", { name: "Private note" });
+    await user.tab();
+    expect(note).toHaveFocus();
+    await user.keyboard("chain-of-custody notes");
+    await user.keyboard("{Escape}");
+
+    const prompt = await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" });
+    expect(prompt.textContent).toContain("Private evidence");
+    const continueEditing = screen.getByRole("button", { name: "Continue editing" });
+    await waitFor(() => expect(continueEditing).toHaveFocus());
+    expect((note as HTMLInputElement).value).toBe("chain-of-custody notes");
+    await user.click(continueEditing);
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(note).toHaveFocus();
+    expect(onCancel).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "cancel" }));
+    await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" });
+    await user.click(screen.getByRole("button", { name: "Discard changes" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Private evidence" })).toBeNull());
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(opener).toHaveFocus());
   });
 });
 

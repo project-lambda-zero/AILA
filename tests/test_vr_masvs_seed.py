@@ -25,9 +25,18 @@ This test pins the contract for that string:
 """
 from __future__ import annotations
 
+import pytest_asyncio
+
+from aila.modules.vr.agents.vuln_researcher import seed_prompt_versions
 from aila.modules.vr.masvs.catalog import MASVS_CONTROLS
 from aila.modules.vr.masvs.models import MasvsControl, MasvsLevel
 from aila.modules.vr.masvs.seed import MasvsSeedBuilder
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _seed_prompt_versions(test_db) -> None:
+    """Provide the DB-only MASVS template used by the synchronous builder."""
+    await seed_prompt_versions()
 
 _APK_OVERVIEW = {
     "sha256": (

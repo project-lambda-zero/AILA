@@ -139,6 +139,36 @@ describe("SastAuditResults", () => {
     expect(aggregateRequests).toBe(2);
   });
 
+  it.each([
+    ["missing envelope", null],
+    ["non-array results", { parent_status: "completed", status_counts: {}, results: {} }],
+    ["negative status counts", { parent_status: "completed", status_counts: { running: -1 }, results: [] }],
+    ["malformed result row", { parent_status: "completed", status_counts: {}, results: [{ title: "Missing identifiers" }] }],
+    ["malformed related location", {
+      parent_status: "completed",
+      status_counts: {},
+      results: [{ skill_id: "skill-1", title: "Analysis", phase: "analysis", investigation_id: "inv-1", status: "completed" }],
+      diagnostics: [{
+        id: "diag-1", skill_id: "skill-1", investigation_id: "inv-1", outcome_id: "outcome-1",
+        path: "src/example.ts", severity: "error", code: "E1", message: "Problem", related_locations: [{}],
+      }],
+    }],
+  ])("rejects a %s instead of presenting empty results", async (_label, aggregate) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/vr/investigations") return json([{ id: "sast-parent", kind: "sast_audit" }]);
+      if (path.endsWith("/sast-audit-aggregate")) return json(aggregate);
+      throw new Error(`Unexpected ${path}`);
+    }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={client}><SastAuditResults targetId="source-1" onOpenXray={vi.fn()} /></QueryClientProvider>);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Malformed SAST audit aggregate:");
+    expect(screen.queryByText("No SAST skill results")).toBeNull();
+    expect(screen.queryByRole("table", { name: "SAST prepared skill results" })).toBeNull();
+  });
+
   it("renders a successful zero-result aggregate as an empty state, not an empty table", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: string | URL) => {
       const path = new URL(String(input)).pathname;

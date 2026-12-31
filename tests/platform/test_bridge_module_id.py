@@ -16,7 +16,8 @@ from aila.platform.mcp.factory import make_bridge
 class TestBridgeModuleId:
     def test_vr_module_id_derives_vr_names(self) -> None:
         assert make_bridge("audit_mcp", module_id="vr").name == "vr.audit_mcp_bridge"
-        assert make_bridge("ida_headless", module_id="vr").name == "vr.ida_bridge"
+        assert make_bridge("rea", module_id="vr").name == "vr.rea_bridge"
+        assert make_bridge("reverser_belt", module_id="vr").name == "vr.reverser_belt_bridge"
         assert (
             make_bridge("android_mcp", module_id="vr").name
             == "vr.android_mcp_bridge"
@@ -24,7 +25,8 @@ class TestBridgeModuleId:
 
     def test_vr_module_id_stored(self) -> None:
         assert make_bridge("audit_mcp", module_id="vr").module_id == "vr"
-        assert make_bridge("ida_headless", module_id="vr").module_id == "vr"
+        assert make_bridge("rea", module_id="vr").module_id == "vr"
+        assert make_bridge("reverser_belt", module_id="vr").module_id == "vr"
         assert make_bridge("android_mcp", module_id="vr").module_id == "vr"
 
     def test_malware_module_id_derives_names(self) -> None:
@@ -32,21 +34,18 @@ class TestBridgeModuleId:
             make_bridge("audit_mcp", module_id="malware").name
             == "malware.audit_mcp_bridge"
         )
-        # malware runs the experimental IDA endpoint under the shared
-        # ``ida_bridge`` agent-facing tool name.
+        assert make_bridge("rea", module_id="malware").name == "malware.rea_bridge"
         assert (
-            make_bridge("ida_headless_exp", module_id="malware").name
-            == "malware.ida_bridge"
+            make_bridge("reverser_belt", module_id="malware").name
+            == "malware.reverser_belt_bridge"
         )
 
     def test_malware_module_id_stored(self) -> None:
         assert (
             make_bridge("audit_mcp", module_id="malware").module_id == "malware"
         )
-        assert (
-            make_bridge("ida_headless", module_id="malware").module_id
-            == "malware"
-        )
+        assert make_bridge("rea", module_id="malware").module_id == "malware"
+        assert make_bridge("reverser_belt", module_id="malware").module_id == "malware"
 
     def test_recorder_still_accepted_with_module_id(self) -> None:
         # The recorder kwarg co-exists with the required module_id kwarg.

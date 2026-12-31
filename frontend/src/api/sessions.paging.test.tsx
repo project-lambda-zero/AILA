@@ -3,7 +3,8 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { useSessionMessageHistory, useSessionMessages, useSessions, type SessionListResponse, type SessionMessagesResponse } from "./sessions";
+import { useSessionMessageHistory, useSessionMessages, useSessions, downloadSessionAttachment, type SessionListResponse, type SessionMessagesResponse } from "./sessions";
+import { ApiError } from "./client";
 
 type FetchInput = RequestInfo | URL;
 
@@ -260,5 +261,37 @@ describe("useSessionMessages latest-page delivery", () => {
 
     await waitFor(() => expect(result.current.isError).toBe(true));
     expect(result.current.data).toBeUndefined();
+  });
+});
+
+describe("session attachment downloads", () => {
+  it("uses the authenticated download route and safely decodes the server filename", async () => {
+    const fetchMock = vi.fn(async (_input: FetchInput) => new Response("evidence", {
+      status: 200,
+      headers: {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": "attachment; filename*=UTF-8''case%20notes.pdf",
+      },
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = await downloadSessionAttachment("attachment/1", "fallback.txt");
+    expect(requestUrl(fetchMock.mock.calls[0][0]).pathname).toBe("/sessions/attachments/attachment%2F1/download");
+    expect(await result.blob.text()).toBe("evidence");
+    expect(result.filename).toBe("case notes.pdf");
+    expect(result.mediaType).toBe("application/pdf");
+  });
+
+  it("keeps the fallback for malformed filenames and propagates denied downloads", async () => {
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(new Response(new Blob(["x"]), {
+        status: 200,
+        headers: { "Content-Disposition": "attachment; filename*=UTF-8''%E0%A4%A" },
+      }))
+      .mockResolvedValueOnce(new Response("denied", { status: 403 })));
+    const downloaded = await downloadSessionAttachment("attachment-1", "notes.txt");
+    expect(downloaded.filename).toBe("notes.txt");
+    const denial = downloadSessionAttachment("attachment-2");
+    await expect(denial).rejects.toBeInstanceOf(ApiError);
+    await expect(denial).rejects.toMatchObject({ status: 403 });
   });
 });

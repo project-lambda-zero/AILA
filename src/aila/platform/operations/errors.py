@@ -16,6 +16,7 @@ __all__ = [
     "OperationCatalogError",
     "OperationCatalogUnavailableError",
     "OperationNotFoundError",
+    "OperationSemanticUnavailableError",
     "OperationValidationError",
 ]
 
@@ -55,6 +56,12 @@ class OperationValidationError(ValueError):
     def __init__(self, errors: list[str]):
         super().__init__("Operation arguments failed schema validation")
         self.errors = errors
+
+
+class OperationSemanticUnavailableError(RuntimeError):
+    """Pure semantic search cannot truthfully return a lexical-only ranking."""
+
+    kind = "semantic_unavailable"
 
 
 class OperationCatalogError(RuntimeError):

@@ -29,6 +29,7 @@ from sqlalchemy import text as sa_text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import select
 
+from aila.api.constants import ROLE_OPERATOR
 from aila.api.deps import get_task_queue
 from aila.api.limiter import limiter
 from aila.api.schemas.envelope import DataEnvelope, PaginatedMeta
@@ -37,7 +38,7 @@ from aila.modules.vr.services.outcome_polarity import derive_outcome_polarity
 from aila.modules.vr.services.target_summary import build_target_summary
 from aila.platform.config_base import ModuleConfigReader, _shared_registry
 from aila.platform.contracts import utc_now
-from aila.platform.contracts.auth import AuthContext, require_auth
+from aila.platform.contracts.auth import AuthContext, require_auth, require_role
 from aila.platform.llm.cost_record import LLMCostRecord
 from aila.platform.llm.idempotency_cache import purge_for_investigation
 from aila.platform.services.factory import ServiceFactory
@@ -1051,7 +1052,7 @@ def create_vr_router() -> APIRouter:
     async def create_project(
         request: Request,
         body: VRProjectCreate,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRProjectSummary]:
         from aila.api.deps import get_task_queue
 
@@ -1244,7 +1245,7 @@ def create_vr_router() -> APIRouter:
         payload: str = Form(...),
         target_archive: UploadFile | None = File(default=None),
         patched_archive: UploadFile | None = File(default=None),
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRProjectSummary]:
         import shutil
         from pathlib import Path
@@ -1721,7 +1722,7 @@ def create_vr_router() -> APIRouter:
     async def delete_project(
         request: Request,
         project_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> Response:
         del request
         from aila.platform.services.audit import record_audit_event
@@ -1906,7 +1907,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         finding_id: str,
         body: FindingUpdate,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRFinding]:
         """Enrich a finding in place (project-agnostic, team-scoped).
 
@@ -2047,7 +2048,7 @@ def create_vr_router() -> APIRouter:
         project_id: str,
         finding_id: str,
         body: DisclosureUpdate,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRFinding]:
         del request
         from aila.platform.contracts import utc_now
@@ -2111,7 +2112,7 @@ def create_vr_router() -> APIRouter:
     async def create_workspace(
         request: Request,
         body: VRWorkspaceCreate,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRWorkspaceSummary]:
         del request
         from .db_models import VRWorkspaceRecord
@@ -2232,7 +2233,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         workspace_id: str,
         body: VRWorkspacePatch,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRWorkspaceSummary]:
         del request
         from aila.platform.contracts import utc_now
@@ -2287,7 +2288,7 @@ def create_vr_router() -> APIRouter:
     async def delete_workspace(
         request: Request,
         workspace_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> Response:
         del request
         from .db_models import VRTargetRecord, VRWorkspaceRecord
@@ -2334,7 +2335,7 @@ def create_vr_router() -> APIRouter:
     async def create_target(
         request: Request,
         body: VRTargetCreate,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRTargetSummary]:
         import json as _json
 
@@ -2443,6 +2444,7 @@ def create_vr_router() -> APIRouter:
         workspace_id: str | None = Query(default=None),
         kind: str | None = Query(default=None),
         target_status: str | None = Query(default=None, alias="status"),
+        q: str | None = Query(default=None, max_length=200),
         offset: int = Query(default=0, ge=0),
         limit: int = Query(default=50, ge=1, le=200),
     ) -> DataEnvelope[list[VRTargetSummary]]:
@@ -2464,6 +2466,15 @@ def create_vr_router() -> APIRouter:
             if target_status is not None:
                 base = base.where(VRTargetRecord.status == target_status)
                 count_base = count_base.where(VRTargetRecord.status == target_status)
+            if q is not None and (query := q.strip()):
+                query_filter = sa_or(
+                    VRTargetRecord.id == query,
+                    sa_func.lower(VRTargetRecord.display_name).contains(
+                        query.lower(), autoescape=True,
+                    ),
+                )
+                base = base.where(query_filter)
+                count_base = count_base.where(query_filter)
 
             total = (await uow.session.exec(count_base)).one()
             rows = (await uow.session.exec(
@@ -2522,7 +2533,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         target_id: str,
         body: VRTargetPatch,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRTargetSummary]:
         del request
         import json as _json
@@ -2594,7 +2605,7 @@ def create_vr_router() -> APIRouter:
     async def delete_target(
         request: Request,
         target_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> Response:
         del request
         from .db_models import VRFindingRecord, VRInvestigationRecord, VRTargetRecord
@@ -2689,7 +2700,7 @@ def create_vr_router() -> APIRouter:
     async def enqueue_ranking(
         request: Request,
         target_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[dict]:
         from aila.api.deps import get_task_queue
 
@@ -2734,7 +2745,7 @@ def create_vr_router() -> APIRouter:
     async def enqueue_analyze(
         request: Request,
         target_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[dict]:
         from aila.api.deps import get_task_queue
 
@@ -2781,7 +2792,7 @@ def create_vr_router() -> APIRouter:
     async def resume_target_analysis(
         request: Request,
         target_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[dict]:
         import json as _json
 
@@ -2910,7 +2921,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         target_id: str,
         force: bool = False,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[dict]:
         """Refresh a single target's ingestion artifacts.
 
@@ -3136,7 +3147,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         target_id: str,
         file: UploadFile = File(...),
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[dict]:
         from aila.api.deps import get_task_queue
 
@@ -3474,7 +3485,7 @@ def create_vr_router() -> APIRouter:
         workspace_id: str = Form(..., min_length=1, max_length=64),
         display_name: str = Form(..., min_length=1, max_length=255),
         file: UploadFile = File(...),
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[dict]:
         """Upload an APK as a new ``android_apk`` target (PRD §C-19).
 
@@ -3705,7 +3716,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         target_id: str,
         response: Response,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[MasvsAuditDispatchResponse]:
         """Fan one MASVS audit out into per-control child investigations.
 
@@ -4063,7 +4074,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         target_id: str,
         response: Response,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[ApkStaticAuditDispatchResponse]:
         """Fan one APK static audit out into per-check child investigations.
 
@@ -4403,7 +4414,7 @@ def create_vr_router() -> APIRouter:
                 "by POST /vr/targets/{target_id}/masvs-audit."
             ),
         ),
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> TaskActionResponse:
         """Validate the target / audit pair and enqueue the MASVS report task.
 
@@ -4733,7 +4744,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         target_id: str,
         response: Response,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[SastAuditDispatchResponse]:
         """Create one parent plus all 16 staged SAST skill investigations."""
         import uuid
@@ -5004,7 +5015,7 @@ def create_vr_router() -> APIRouter:
     async def create_investigation(
         request: Request,
         body: VRInvestigationCreate,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRInvestigationSummary]:
         import json as _json
 
@@ -5468,7 +5479,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         investigation_id: str,
         is_favorite: bool = Query(default=None, description="Explicit set; omit to toggle."),
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRInvestigationSummary]:
         del request
 
@@ -5508,7 +5519,7 @@ def create_vr_router() -> APIRouter:
     async def reverify_investigation(
         request: Request,
         investigation_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> dict[str, Any]:
         del request
 
@@ -5588,7 +5599,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         investigation_id: str,
         body: VRNarrativeRequest | None = None,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[dict[str, Any]]:
         """Enqueue the long-form narrative writeup for one investigation.
 
@@ -5665,7 +5676,7 @@ def create_vr_router() -> APIRouter:
         investigation_id: str,
         outcome_id: str,
         body: dict | None = None,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[PromoteOutcomeResponse]:
         del request
 
@@ -5758,7 +5769,7 @@ def create_vr_router() -> APIRouter:
     async def delete_investigation(
         request: Request,
         investigation_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> Response:
         del request
         from .db_models import (
@@ -5890,7 +5901,7 @@ def create_vr_router() -> APIRouter:
     async def pause_investigation(
         request: Request,
         investigation_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRInvestigationSummary]:
         """Operator-initiated pause via cursor SSOT (Phase B).
 
@@ -5982,7 +5993,7 @@ def create_vr_router() -> APIRouter:
     async def cancel_investigation_route(
         request: Request,
         investigation_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRInvestigationSummary]:
         del request
         from aila.platform.services.audit import AuditActor
@@ -6044,7 +6055,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         investigation_id: str,
         icuhub_grant_id: str | None = Body(default=None, embed=True),
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRInvestigationSummary]:
         """Operator-initiated resume via cursor SSOT (Phase B).
 
@@ -6164,7 +6175,7 @@ def create_vr_router() -> APIRouter:
     async def reopen_investigation(
         request: Request,
         investigation_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRInvestigationSummary]:
 
 
@@ -6328,7 +6339,7 @@ def create_vr_router() -> APIRouter:
     async def reset_investigation(
         request: Request,
         investigation_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRInvestigationSummary]:
         del request
 
@@ -6521,7 +6532,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         investigation_id: str,
         body: _ReenqueueBody | None = None,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRInvestigationSummary]:
         from aila.api.deps import get_task_queue
         from aila.platform.services.icuhub import (
@@ -6639,7 +6650,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         investigation_id: str,
         body: VRMessageCreate,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRMessageSummary]:
         del request
         import json as _json
@@ -6784,7 +6795,7 @@ def create_vr_router() -> APIRouter:
     async def request_investigation_report(
         request: Request,
         investigation_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> TaskActionResponse:
         from aila.modules.vr.reporting.tasks import run_vr_investigation_report
 
@@ -6823,7 +6834,7 @@ def create_vr_router() -> APIRouter:
     async def trigger_poc_draft(
         request: Request,
         finding_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[dict]:
         del request
 
@@ -7328,7 +7339,7 @@ def create_vr_router() -> APIRouter:
         investigation_id: str,
         request_id: int,
         body: _LedgerDecisionBody,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[dict]:
         del request
         from aila.platform.services.audit import record_audit_event
@@ -7529,7 +7540,7 @@ def create_vr_router() -> APIRouter:
         investigation_id: str,
         outcome_id: str,
         body: VROutcomeReviewCreate,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VROutcomeReviewSummary]:
         del request
         inv = await _load_investigation(investigation_id, auth)
@@ -8036,7 +8047,7 @@ def create_vr_router() -> APIRouter:
         investigation_id: str,
         branch_id: str,
         body: _ForkBody,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[dict]:
         del request
         from aila.modules.vr.agents.branch_manager import BranchManager
@@ -8064,7 +8075,7 @@ def create_vr_router() -> APIRouter:
         investigation_id: str,
         branch_id: str,
         body: _MergeBody,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[dict]:
         del request
         from aila.modules.vr.agents.branch_manager import BranchManager
@@ -8092,7 +8103,7 @@ def create_vr_router() -> APIRouter:
         investigation_id: str,
         branch_id: str,
         body: _BranchOpBody,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[dict]:
         del request
         from aila.modules.vr.agents.branch_manager import BranchManager
@@ -8115,7 +8126,7 @@ def create_vr_router() -> APIRouter:
         investigation_id: str,
         branch_id: str,
         body: _BranchOpBody,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[dict]:
         del request
         from aila.modules.vr.agents.branch_manager import BranchManager
@@ -8138,7 +8149,7 @@ def create_vr_router() -> APIRouter:
         investigation_id: str,
         branch_id: str,
         body: _BranchOpBody,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[dict]:
         del request
         from aila.modules.vr.agents.branch_manager import BranchManager
@@ -8168,7 +8179,7 @@ def create_vr_router() -> APIRouter:
         investigation_id: str,
         branch_id: str,
         body: _BranchOpBody,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[dict]:
         del request
         from aila.modules.vr.agents.branch_manager import BranchManager
@@ -8199,7 +8210,7 @@ def create_vr_router() -> APIRouter:
     async def create_pattern(
         request: Request,
         body: VRPatternCreate,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRPatternSummary]:
         del request
         from aila.modules.vr.services import PatternStore
@@ -8329,7 +8340,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         pattern_id: str,
         body: VRPatternPatch,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRPatternSummary]:
         del request
         from aila.modules.vr.services import PatternStore, PatternStoreError
@@ -8358,7 +8369,7 @@ def create_vr_router() -> APIRouter:
     async def delete_pattern(
         request: Request,
         pattern_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> Response:
         del request
         from .db_models import VRPatternRecord
@@ -8407,7 +8418,7 @@ def create_vr_router() -> APIRouter:
     async def create_disclosure(
         request: Request,
         body: VRDisclosureSubmissionCreate,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRDisclosureSubmissionSummary]:
         del request
         from aila.modules.vr.disclosure import (
@@ -8507,7 +8518,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         submission_id: str,
         body: VRDisclosureSubmissionPatch,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRDisclosureSubmissionSummary]:
         del request
         from aila.modules.vr.disclosure import (
@@ -8548,7 +8559,7 @@ def create_vr_router() -> APIRouter:
     async def delete_disclosure(
         request: Request,
         submission_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> Response:
         del request
         from .db_models import VRDisclosureSubmissionRecord
@@ -8581,7 +8592,7 @@ def create_vr_router() -> APIRouter:
     async def render_disclosure(
         request: Request,
         submission_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[RenderedSubmission]:
         del request
         from aila.modules.vr.disclosure import (
@@ -8625,7 +8636,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         submission_id: str,
         body: _DisclosureSectionsPatch,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRDisclosureSubmissionSummary]:
         del request
         import json as _json
@@ -8674,7 +8685,7 @@ def create_vr_router() -> APIRouter:
     async def regenerate_disclosure_sections(
         request: Request,
         submission_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRDisclosureSubmissionSummary]:
         del request
         import json as _json
@@ -8756,7 +8767,7 @@ def create_vr_router() -> APIRouter:
     async def create_fuzz_campaign(
         request: Request,
         body: VRFuzzCampaignCreate,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRFuzzCampaignSummary]:
         del request
         from aila.modules.vr.services import FuzzCampaignService, FuzzServiceError
@@ -8845,7 +8856,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         campaign_id: str,
         body: VRFuzzCampaignPatch,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRFuzzCampaignSummary]:
         del request
         from aila.modules.vr.services import FuzzCampaignService, FuzzServiceError
@@ -8891,7 +8902,7 @@ def create_vr_router() -> APIRouter:
                 "completes."
             ),
         ),
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[_LaunchResponse]:
         from aila.api.deps import get_task_queue
         from aila.modules.vr.services import FuzzCampaignService, FuzzServiceError
@@ -8957,7 +8968,7 @@ def create_vr_router() -> APIRouter:
     async def stop_fuzz_campaign(
         request: Request,
         campaign_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRFuzzCampaignSummary]:
         from aila.modules.vr.services import FuzzCampaignService, FuzzServiceError
 
@@ -9001,7 +9012,7 @@ def create_vr_router() -> APIRouter:
     async def delete_fuzz_campaign(
         request: Request,
         campaign_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> Response:
         del request
         from .db_models import VRFuzzCampaignRecord, VRFuzzCrashRecord
@@ -9152,7 +9163,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         proposal_id: str,
         body: FuzzProposalDecideAccept,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[_ProposalAcceptResponse]:
         del request
         from aila.modules.vr.services.proposal_preparer import (
@@ -9192,7 +9203,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         proposal_id: str,
         body: FuzzProposalDecideReject,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRFuzzCampaignProposalSummary]:
         del request
         from aila.modules.vr.services.proposal_preparer import (
@@ -9229,7 +9240,7 @@ def create_vr_router() -> APIRouter:
     async def register_fuzz_crash(
         request: Request,
         body: VRFuzzCrashCreate,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRFuzzCrashSummary]:
         del request
         from aila.modules.vr.services import FuzzCampaignService, FuzzServiceError
@@ -9319,7 +9330,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         crash_id: str,
         body: CrashTriageEvent,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRFuzzCrashSummary]:
         del request
         import json as _json
@@ -9434,7 +9445,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         campaign_id: str,
         body: FuzzTelemetryCreate,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[FuzzTelemetryPoint]:
         del request
         from uuid import uuid4 as _uuid4
@@ -9510,7 +9521,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         investigation_id: str,
         body: VRInvestigationTargetAttach,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[VRInvestigationTargetSummary]:
         del request
         from aila.modules.vr.services import (
@@ -9572,7 +9583,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         investigation_id: str,
         target_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> Response:
         del request
         from aila.modules.vr.services import (
@@ -9621,7 +9632,7 @@ def create_vr_router() -> APIRouter:
         request: Request,
         investigation_id: str,
         body: StrategyBranchSpawn,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[dict]:
         del request
         from aila.modules.vr.agents.branch_manager import (
@@ -9711,7 +9722,7 @@ def create_vr_router() -> APIRouter:
     async def ingest_cve(
         request: Request,
         body: VRCVERecordCreate,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[dict]:
         del request
         from aila.modules.vr.services import CVEService

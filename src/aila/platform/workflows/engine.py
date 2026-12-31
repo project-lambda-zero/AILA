@@ -1191,7 +1191,6 @@ class DurableStateMachine:
                     definition_id=definition.definition_id,
                     version=loaded_state.version + 1,
                 )
-                session.add(new_row)
                 await reopen_run(session, run_id)
                 # Skip the version check + UPDATE below; we just
                 # created a fresh cursor row. write_exited still runs
@@ -1225,6 +1224,8 @@ class DurableStateMachine:
                 error_class=audit_error_class,
                 error_message=audit_error_message,
             )
+            if _cursor_recreated:
+                session.add(new_row)
 
             # Cursor UPDATE with RETURNING (fix 12). Skipped when we
             # just session.add()'d a fresh row above (recovery path).
@@ -1262,14 +1263,15 @@ class DurableStateMachine:
             # We do this inside the same transaction so it commits atomically
             # with the cursor advance. A missing TaskRecord (e.g. during
             # tests) produces 0 rows updated -- that is fine.
-            await session.execute(
-                sa.update(TaskRecord)
-                .where(TaskRecord.id == run_id)  # type: ignore[arg-type]
-                .values(heartbeat_at=_emit_now)
-            )
-
-            await finalize_run(session, run_id, definition, new_state.current)
             try:
+                if _cursor_recreated:
+                    await session.flush()
+                await session.execute(
+                    sa.update(TaskRecord)
+                    .where(TaskRecord.id == run_id)  # type: ignore[arg-type]
+                    .values(heartbeat_at=_emit_now)
+                )
+                await finalize_run(session, run_id, definition, new_state.current)
                 await session.commit()
             except IntegrityError:
                 # #203: only the cursor-recreation branch above stages a

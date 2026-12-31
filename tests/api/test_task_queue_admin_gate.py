@@ -68,7 +68,13 @@ async def test_team_scoped_admin_cannot_operate_the_shared_queue(queue_app) -> N
 @pytest.mark.asyncio
 async def test_god_tier_admin_operates_the_shared_queue(queue_app) -> None:
     app, queue = queue_app
-    god_admin = AuthContext(user_id=f"god-{uuid.uuid4().hex}", role="admin", auth_type="user", team_id=None)
+    god_admin = AuthContext(
+        user_id=f"god-{uuid.uuid4().hex}",
+        role="admin",
+        auth_type="user",
+        team_id=None,
+        is_platform_admin=True,
+    )
 
     assert await _call_queue_endpoints(app, god_admin) == [200, 200, 200]
     assert queue.calls == ["depth", "drain", "requeue:6"]

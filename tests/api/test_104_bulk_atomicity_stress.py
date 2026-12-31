@@ -12,6 +12,8 @@ import pytest
 from httpx import AsyncClient
 from sqlmodel import select
 
+from tests.api.test_tasks import team_scoped_operator_token  # noqa: F401
+
 __all__ = [
     "test_bulk_update_100_valid_ids_atomic_success",
     "test_bulk_update_1_invalid_in_100_full_rollback",
@@ -27,11 +29,17 @@ pytestmark = pytest.mark.asyncio
 
 
 @pytest.fixture(scope="function")
-def seeded_100_findings(test_db, seeded_system):
+def seeded_100_findings(
+    test_db,
+    seeded_system,
+    team_scoped_operator_token,
+    operator_key_record,
+):
     """Seed 100 LatestFindingRecord rows with unique CVE/package combos.
 
-    All rows start with status='open'. Returns the list of committed records
-    with populated .id fields for use in bulk update requests.
+    All rows start with status='open' in the operator's active team. Returns
+    the list of committed records with populated .id fields for use in bulk
+    update requests.
     """
     try:
         from aila.modules.vulnerability.db_models import LatestFindingRecord
@@ -42,6 +50,7 @@ def seeded_100_findings(test_db, seeded_system):
     from aila.platform.contracts._common import utc_now
     from aila.storage.database import session_scope
 
+    seeded_system.team_id = operator_key_record.team_id
     records = []
     for i in range(100):
         records.append(
@@ -49,6 +58,7 @@ def seeded_100_findings(test_db, seeded_system):
                 system_id=seeded_system.id,
                 system_name=seeded_system.name,
                 host=seeded_system.host,
+                team_id=operator_key_record.team_id,
                 cve_id=f"CVE-2024-{i:04d}",
                 package_name=f"pkg-{i:04d}",
                 criticality="HIGH" if i % 2 == 0 else "MEDIUM",
@@ -60,6 +70,7 @@ def seeded_100_findings(test_db, seeded_system):
         )
 
     with session_scope() as session:
+        session.merge(seeded_system)
         for r in records:
             session.add(r)
         session.commit()
@@ -76,7 +87,7 @@ def seeded_100_findings(test_db, seeded_system):
 
 async def test_bulk_update_100_valid_ids_atomic_success(
     async_client: AsyncClient,
-    operator_token: str,
+    team_scoped_operator_token: str,
     seeded_100_findings,
 ) -> None:
     """100 valid IDs all update atomically to 'remediated'.
@@ -91,11 +102,11 @@ async def test_bulk_update_100_valid_ids_atomic_success(
     resp = await async_client.patch(
         "/vulnerability/findings/bulk",
         json={"finding_ids": finding_ids, "status": "remediated"},
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
 
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
-    data = resp.json()
+    data = resp.json()["data"]
     assert data["status"] == "updated"
     assert data["count"] == 100
 
@@ -127,7 +138,7 @@ async def test_bulk_update_100_valid_ids_atomic_success(
 
 async def test_bulk_update_1_invalid_in_100_full_rollback(
     async_client: AsyncClient,
-    operator_token: str,
+    team_scoped_operator_token: str,
     seeded_100_findings,
 ) -> None:
     """99 valid IDs + 1 invalid ID at position #50 causes full rollback.
@@ -148,7 +159,7 @@ async def test_bulk_update_1_invalid_in_100_full_rollback(
     resp = await async_client.patch(
         "/vulnerability/findings/bulk",
         json={"finding_ids": mixed_ids, "status": "deferred"},
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
 
     assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
@@ -185,7 +196,7 @@ async def test_bulk_update_1_invalid_in_100_full_rollback(
 
 async def test_bulk_rollback_error_reports_mismatch(
     async_client: AsyncClient,
-    operator_token: str,
+    team_scoped_operator_token: str,
     seeded_100_findings,
 ) -> None:
     """422 response detail contains expected and matched row counts.
@@ -200,7 +211,7 @@ async def test_bulk_rollback_error_reports_mismatch(
     resp = await async_client.patch(
         "/vulnerability/findings/bulk",
         json={"finding_ids": all_ids, "status": "accepted"},
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
 
     assert resp.status_code == 422

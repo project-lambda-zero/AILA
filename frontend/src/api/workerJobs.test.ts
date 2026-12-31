@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { downloadWorkerArtifact, fetchWorkerResult } from "./workerJobs";
+import { downloadWorkerArtifact, fetchWorkerResult, waitForWorkerTask } from "./workerJobs";
 
 interface RecordedCall {
   method: string;
@@ -72,6 +72,24 @@ describe("worker job API", () => {
     ]);
   });
 
+  it("aborts an in-flight poll chain and clears its retry timer", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const fetchMock = vi.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+      expect(init?.signal).toBe(controller.signal);
+      return taskStatus("queued");
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const pending = waitForWorkerTask("task-1", { signal: controller.signal });
+    const rejection = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort();
+    await rejection;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("waits for queued -> running -> done, then downloads a blob under a safe filename", async () => {
     vi.useFakeTimers();
     const calls: RecordedCall[] = [];
@@ -128,7 +146,7 @@ describe("worker job API", () => {
       return new Response("result unavailable", { status: 500 });
     }));
 
-    await expect(fetchWorkerResult("task-1")).rejects.toMatchObject({ status: 500, message: "result unavailable" });
+    await expect(fetchWorkerResult("task-1")).rejects.toMatchObject({ status: 500, message: "The service could not complete the request (HTTP 500)." });
   });
 
   it("surfaces an artifact endpoint failure without creating a download", async () => {
@@ -138,7 +156,7 @@ describe("worker job API", () => {
       return new Response("artifact unavailable", { status: 404 });
     }));
 
-    await expect(downloadWorkerArtifact("task-1", "report.pdf")).rejects.toMatchObject({ status: 404, message: "artifact unavailable" });
+    await expect(downloadWorkerArtifact("task-1", "report.pdf")).rejects.toMatchObject({ status: 404, message: "The request was rejected (HTTP 404)." });
     expect(click).not.toHaveBeenCalled();
     expect(URL.createObjectURL).not.toHaveBeenCalled();
   });

@@ -25,6 +25,12 @@ __all__ = [
 
 pytestmark = pytest.mark.asyncio
 
+
+@pytest.fixture(autouse=True)
+def _request_body_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise the 10 MiB boundary without allocating the 200 MiB production default."""
+    monkeypatch.setenv("AILA_MAX_REQUEST_BYTES", str(10 * 1024 * 1024))
+
 # ---------------------------------------------------------------------------
 # SQL injection payloads -- classic attack strings
 # ---------------------------------------------------------------------------

@@ -57,6 +57,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   queryClient.clear();
+  window.history.replaceState(null, "", "/");
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -133,7 +135,7 @@ describe("useDataRows data truthfulness", () => {
 
     await waitFor(() => expect(result.current.isError).toBe(true));
 
-    expect(result.current.error?.message).toContain("scope unavailable");
+    expect(result.current.error?.message).toContain("HTTP 503");
     expect(result.current.isLoading).toBe(false);
     expect(result.current.rows).toEqual([]);
   });

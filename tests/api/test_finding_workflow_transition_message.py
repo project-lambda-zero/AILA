@@ -83,7 +83,7 @@ def _req() -> object:
 def _auth() -> AuthContext:
     return AuthContext(
         user_id="u-god",
-        role="operator",
+        role="admin",
         auth_type="user",
         team_id=None,
     )

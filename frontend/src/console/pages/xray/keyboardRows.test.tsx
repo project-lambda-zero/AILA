@@ -128,9 +128,9 @@ describe("X-Ray keyboard-operable record rows", () => {
 
     const row = screen.getByRole("button", { name: /read_function/ });
     expectNativeFocusTarget(row);
-    expect(screen.getByText("read_function").style.fontSize).toBe("13px");
+    expect(screen.getByText("read_function").classList.contains("type-body")).toBe(true);
     expect(row.textContent).toContain("ok");
-    expect(screen.getByText("12ms").style.fontSize).toBe("12px");
+    expect(screen.getByText("12ms").classList.contains("type-metric")).toBe(true);
 
     fireEvent.click(row);
     expect(setDetail).toHaveBeenCalledWith(expect.objectContaining({ title: "read_function" }));

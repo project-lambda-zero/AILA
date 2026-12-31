@@ -180,8 +180,8 @@ describe("global VR fuzz proposal queue", () => {
     const targetId = "123e4567-e89b-42d3-a456-426614174000";
     const targetView = renderConfiguredColumn(target, { id: "proposal-1", target_id: targetId });
     expect(target.kind).toBe("identifier");
-    expect(targetView.container.querySelector("td")?.textContent).toBe("123e4567\u2026");
-    expect(targetView.container.querySelector("td span")?.getAttribute("title")).toBe(targetId);
+    expect(targetView.container.querySelector("td")?.textContent).toBe(targetId);
+    expect(targetView.container.querySelector("td span")?.textContent).toBe(targetId);
 
     const createdView = renderConfiguredColumn(created, { id: "proposal-1", created_at: "2026-01-02T03:04:05Z" });
     expect(created.kind).toBe("time");

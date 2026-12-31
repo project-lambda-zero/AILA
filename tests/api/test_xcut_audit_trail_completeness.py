@@ -21,6 +21,7 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
 from tests.api.session_chat_contract import InlineChatSubmissions
+from tests.api.test_tasks import team_scoped_operator_token  # noqa: F401
 
 from aila.api.constants import (
     AUDIT_ACTION_CONFIG_UPDATE,
@@ -259,7 +260,7 @@ async def test_session_message_produces_audit(audit_client, admin_token, admin_k
 
 
 @pytest.mark.asyncio
-async def test_system_create_produces_audit(audit_client, operator_token, operator_key_record):
+async def test_system_create_produces_audit(audit_client, team_scoped_operator_token, operator_key_record):
     """POST /systems records a system_create audit event."""
     resp = await audit_client.post(
         "/systems",
@@ -269,7 +270,7 @@ async def test_system_create_produces_audit(audit_client, operator_token, operat
             "username": "root",
             "port": 22,
         },
-        headers=_auth_header(operator_token),
+        headers=_auth_header(team_scoped_operator_token),
     )
     assert resp.status_code == 201
 
@@ -282,20 +283,20 @@ async def test_system_create_produces_audit(audit_client, operator_token, operat
 
 
 @pytest.mark.asyncio
-async def test_system_update_produces_audit(audit_client, operator_token, operator_key_record):
+async def test_system_update_produces_audit(audit_client, team_scoped_operator_token, operator_key_record):
     """PUT /systems/{id} records a system_update audit event."""
     # Create system first
     create_resp = await audit_client.post(
         "/systems",
         json={"name": "update-audit-sys", "host": "10.0.0.2", "username": "root", "port": 22},
-        headers=_auth_header(operator_token),
+        headers=_auth_header(team_scoped_operator_token),
     )
     system_id = create_resp.json()["id"]
 
     resp = await audit_client.put(
         f"/systems/{system_id}",
         json={"description": "updated for audit test"},
-        headers=_auth_header(operator_token),
+        headers=_auth_header(team_scoped_operator_token),
     )
     assert resp.status_code == 200
 
@@ -309,19 +310,19 @@ async def test_system_update_produces_audit(audit_client, operator_token, operat
 
 
 @pytest.mark.asyncio
-async def test_system_delete_produces_audit(audit_client, operator_token, operator_key_record):
+async def test_system_delete_produces_audit(audit_client, team_scoped_operator_token, operator_key_record):
     """DELETE /systems/{id} records a system_delete audit event."""
     # Create system to delete
     create_resp = await audit_client.post(
         "/systems",
         json={"name": "delete-audit-sys", "host": "10.0.0.3", "username": "root", "port": 22},
-        headers=_auth_header(operator_token),
+        headers=_auth_header(team_scoped_operator_token),
     )
     system_id = create_resp.json()["id"]
 
     resp = await audit_client.delete(
         f"/systems/{system_id}",
-        headers=_auth_header(operator_token),
+        headers=_auth_header(team_scoped_operator_token),
     )
     assert resp.status_code == 204
 
@@ -338,7 +339,7 @@ async def test_system_delete_produces_audit(audit_client, operator_token, operat
 
 @pytest.mark.asyncio
 async def test_task_cancel_produces_audit(
-    audit_client, operator_token, operator_key_record, monkeypatch
+    audit_client, team_scoped_operator_token, operator_key_record, monkeypatch
 ):
     """POST /tasks/{id}/cancel records a task_cancel audit event when cancel succeeds."""
     from aila.platform.tasks.models import TaskRecord, TaskStatus
@@ -365,6 +366,7 @@ async def test_task_cancel_produces_audit(
         fn_module="test",
         user_id=operator_key_record.id,
         group_id=operator_key_record.role,
+        team_id=operator_key_record.team_id,
     )
     with session_scope() as session:
         session.add(task_record)
@@ -372,7 +374,7 @@ async def test_task_cancel_produces_audit(
 
     resp = await audit_client.post(
         "/tasks/cancel-audit-task/cancel",
-        headers=_auth_header(operator_token),
+        headers=_auth_header(team_scoped_operator_token),
     )
     assert resp.status_code == 200
 
@@ -386,7 +388,7 @@ async def test_task_cancel_produces_audit(
 
 @pytest.mark.asyncio
 async def test_task_resume_produces_audit(
-    audit_client, operator_token, operator_key_record, monkeypatch
+    audit_client, team_scoped_operator_token, operator_key_record, monkeypatch
 ):
     """POST /tasks/{id}/resume records a task_resume audit event when resume succeeds."""
     from aila.platform.tasks.models import TaskRecord, TaskStatus
@@ -413,6 +415,7 @@ async def test_task_resume_produces_audit(
         fn_module="test",
         user_id=operator_key_record.id,
         group_id=operator_key_record.role,
+        team_id=operator_key_record.team_id,
     )
     with session_scope() as session:
         session.add(task_record)
@@ -420,7 +423,7 @@ async def test_task_resume_produces_audit(
 
     resp = await audit_client.post(
         "/tasks/resume-audit-task/resume",
-        headers=_auth_header(operator_token),
+        headers=_auth_header(team_scoped_operator_token),
     )
     assert resp.status_code == 200
 
@@ -436,12 +439,12 @@ async def test_task_resume_produces_audit(
 
 
 @pytest.mark.asyncio
-async def test_tool_invoke_produces_audit(audit_client, operator_token, operator_key_record):
+async def test_tool_invoke_produces_audit(audit_client, team_scoped_operator_token, operator_key_record):
     """POST /tools/{key} records a tool_invoke audit event."""
     resp = await audit_client.post(
         "/tools/test.tool",
         json={"kwargs": {}},
-        headers=_auth_header(operator_token),
+        headers=_auth_header(team_scoped_operator_token),
     )
     assert resp.status_code == 200
 
@@ -454,7 +457,7 @@ async def test_tool_invoke_produces_audit(audit_client, operator_token, operator
 
 
 @pytest.mark.asyncio
-async def test_tool_invoke_async_error_produces_audit(audit_client, operator_token, operator_key_record):
+async def test_tool_invoke_async_error_produces_audit(audit_client, team_scoped_operator_token, operator_key_record):
     """POST /tools/{key} with an async forward() that raises returns the error field and audits it."""
     registry = audit_client._transport.app.state.platform.runtime.tool_registry  # type: ignore[attr-defined]
     failing_tool = MagicMock()
@@ -469,7 +472,7 @@ async def test_tool_invoke_async_error_produces_audit(audit_client, operator_tok
     resp = await audit_client.post(
         "/tools/test.async_failing",
         json={"kwargs": {}},
-        headers=_auth_header(operator_token),
+        headers=_auth_header(team_scoped_operator_token),
     )
     assert resp.status_code == 200
     data = resp.json()["data"]
@@ -509,7 +512,7 @@ async def test_config_update_produces_audit(audit_client, admin_key_record, admi
 
 
 @pytest.mark.asyncio
-async def test_scan_submit_produces_audit(audit_client, operator_token, operator_key_record):
+async def test_scan_submit_produces_audit(audit_client, team_scoped_operator_token, operator_key_record):
     """POST /analyze records a scan_submit audit event."""
     with patch("aila.platform.tasks.queue.TaskQueue") as mock_tq_cls:
         mock_handle = MagicMock()
@@ -519,7 +522,7 @@ async def test_scan_submit_produces_audit(audit_client, operator_token, operator
         resp = await audit_client.post(
             "/analyze",
             json={"query_text": "scan test for audit", "targets": ["web01"]},
-            headers=_auth_header(operator_token),
+            headers=_auth_header(team_scoped_operator_token),
         )
         assert resp.status_code == 202
 
@@ -535,15 +538,22 @@ async def test_scan_submit_produces_audit(audit_client, operator_token, operator
 
 @pytest.mark.asyncio
 async def test_finding_bulk_update_produces_audit(
-    audit_client, operator_token, operator_key_record, seeded_findings,
+    audit_client, team_scoped_operator_token, operator_key_record, seeded_findings,
 ):
     """PATCH /vulnerability/findings/bulk records a finding_bulk_update audit event."""
-    finding_ids = [str(f.id) for f in seeded_findings]
+    finding_ids = [f.id for f in seeded_findings]
+    from aila.storage.database import session_scope  # noqa: PLC0415
+
+    with session_scope() as session:
+        for finding in seeded_findings:
+            finding.team_id = operator_key_record.team_id
+            session.merge(finding)
+        session.commit()
 
     resp = await audit_client.patch(
         "/vulnerability/findings/bulk",
         json={"finding_ids": finding_ids, "status": "remediated"},
-        headers=_auth_header(operator_token),
+        headers=_auth_header(team_scoped_operator_token),
     )
     assert resp.status_code == 200
 

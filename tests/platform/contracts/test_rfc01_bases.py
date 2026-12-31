@@ -87,7 +87,11 @@ def _import_remaining():
     from aila.platform.contracts.target_base import TargetRecordBase
     return [
         (TargetRecordBase, VRTargetRecord, set()),
-        (InvestigationRecordBase, VRInvestigationRecord, set()),
+        (
+            InvestigationRecordBase,
+            VRInvestigationRecord,
+            {"primary_outcome_polarity", "verifier_verdict"},
+        ),
         (MessageRecordBase, VRInvestigationMessageRecord, set()),
         (PatternRecordBase, VRPatternRecord, set()),
         (

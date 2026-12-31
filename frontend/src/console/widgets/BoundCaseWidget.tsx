@@ -17,21 +17,12 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useInvestigations } from "../../api/hooks";
 import { shortCaseId } from "../ids";
 import { moduleLabel } from "../nav";
+import { DateTime } from "../pages/badges";
 import type { WidgetProps } from "./types";
 
-const ROW = "flex items-baseline justify-between gap-2 text-[13px] leading-snug";
+const ROW = "flex items-baseline justify-between gap-2 text-sm leading-snug";
 const KEY = "text-muted-foreground";
 const VALUE = "text-foreground tabular-nums";
-
-function formatTime(iso: string | undefined | null): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  const ss = String(d.getSeconds()).padStart(2, "0");
-  return `${hh}:${mm}:${ss}`;
-}
 
 export default function BoundCaseWidget(props: WidgetProps): JSX.Element {
   const { moduleId, boundId, onUnbind } = props;
@@ -76,7 +67,6 @@ export default function BoundCaseWidget(props: WidgetProps): JSX.Element {
   }
 
   const state = inv.status ?? inv.phase ?? "?";
-  const lastUpdate = formatTime(inv.updated_at);
   const branches = inv.branch_count ?? 0;
 
   return (
@@ -106,13 +96,13 @@ export default function BoundCaseWidget(props: WidgetProps): JSX.Element {
       </div>
       <div className={ROW}>
         <span className={KEY}>state</span>
-        <Badge variant="outline" className="max-w-[70%] font-mono text-[11px] font-normal uppercase">
+        <Badge variant="outline" className="max-w-[70%] font-mono type-label uppercase">
           {state}
         </Badge>
       </div>
       <div className={ROW}>
         <span className={KEY}>last update</span>
-        <span className={VALUE}>{lastUpdate || "--"}</span>
+        {inv.updated_at ? <DateTime value={inv.updated_at} className={VALUE} /> : <span className={VALUE}>--</span>}
       </div>
       <div className={ROW}>
         <span className={KEY}>live branches</span>

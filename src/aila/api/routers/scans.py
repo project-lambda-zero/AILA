@@ -30,6 +30,7 @@ from aila.api.limiter import limiter
 from aila.api.metrics import ACTIVE_SSE
 from aila.api.schemas.scans import ScanCancelResponse
 from aila.api.schemas.tasks import ScanStatusResponse, ScanSubmissionRequest, TaskSubmitResponse
+from aila.api.sse_authorization import authorized_sse_frames
 from aila.platform.contracts.audit import AUDIT_STAGE_SCAN, AUDIT_STATUS_COMPLETED
 from aila.platform.services.audit import record_audit_event
 from aila.platform.services.redis_pool import pool_available
@@ -342,12 +343,11 @@ async def stream_scan_events(
     enforce_sse_cap()
     cursor = resolve_stream_cursor(last_id, request.headers.get("last-event-id"))
 
-    async def _fetch_scan() -> object:
+    async def _scan_visible(current_auth: AuthContext) -> bool:
         async with async_session_scope() as session:
-            return await TaskRepository.get_for_user(session, run_id, auth)
+            return await TaskRepository.get_for_user(session, run_id, current_auth) is not None
 
-    record = await _fetch_scan()
-    if record is None:
+    if not await _scan_visible(auth):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Scan {run_id!r} not found or not accessible -- verify the run_id and your permissions via GET /tasks",
@@ -465,7 +465,12 @@ async def stream_scan_events(
             ACTIVE_SSE.dec()
 
     return StreamingResponse(
-        _sse_generator(),
+        authorized_sse_frames(
+            _sse_generator(),
+            request=request,
+            auth=auth,
+            resource_check=_scan_visible,
+        ),
         media_type=MEDIA_TYPE_SSE,
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )

@@ -140,7 +140,7 @@ describe("OperationCatalog", () => {
     });
     expect(requested).toHaveLength(2);
     expect(requested.filter((url) => url.searchParams.get("query") === "inspect")).toHaveLength(1);
-    expect(screen.getByText("searching operations")).toBeTruthy();
+    expect(screen.getByText("Updating operation results…")).toBeTruthy();
     expect(screen.getByRole("region", { name: "Operation catalog" }).getAttribute("aria-busy")).toBe("true");
     expect(finishSearch).not.toBeNull();
 
@@ -152,6 +152,70 @@ describe("OperationCatalog", () => {
     });
     expect(screen.getByText("1 shown · 1 matching operations")).toBeTruthy();
     expect(screen.queryByText("discovering operations")).toBeNull();
+    expect(screen.getByRole("region", { name: "Operation catalog" }).getAttribute("aria-busy")).toBe("false");
+  });
+
+  it("announces initial and retained-result updates through error and success", async () => {
+    const read = descriptor("http.inspect_target", "Inspect target", "read");
+    const semantic = descriptor("mcp.incidents", "Semantic incidents", "read");
+    let resolveInitial: ((response: Response) => void) | null = null;
+    let rejectSemantic: ((error: Error) => void) | null = null;
+    let resolveSemantic: ((response: Response) => void) | null = null;
+    let semanticAttempts = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
+      if (url.pathname !== "/operations") return json({ detail: "not found" }, 404);
+      if (url.searchParams.get("mode") === "semantic") {
+        semanticAttempts += 1;
+        if (semanticAttempts === 1) {
+          // The ES2022 test lib predates Promise.withResolvers.
+          return new Promise<Response>((_resolve, reject) => {
+            rejectSemantic = reject;
+          });
+        }
+        return new Promise<Response>((resolve) => {
+          resolveSemantic = resolve;
+        });
+      }
+      return new Promise<Response>((resolve) => {
+        resolveInitial = resolve;
+      });
+    }));
+    renderCatalog();
+
+    expect(screen.getByText("Loading operation results…")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Operation catalog" }).getAttribute("aria-busy")).toBe("true");
+    await act(async () => {
+      resolveInitial?.(dataJson({ items: [read], total: 608, module_counts: { new_module: 1 }, origin_counts: { http: 1 } }));
+    });
+    expect(await screen.findByText("1 shown · 608 matching operations")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("combobox", { name: "discovery" }));
+    activateOption(await screen.findByRole("option", { name: "semantic" }));
+    await waitFor(() => expect(rejectSemantic).not.toBeNull());
+    expect(screen.getByText("Updating operation results…")).toBeTruthy();
+    expect((screen.getByRole("button", { name: /Inspect target/ }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByText("No operations match these filters.")).toBeNull();
+
+    await act(async () => {
+      rejectSemantic?.(new Error("Semantic search offline"));
+    });
+    expect(await screen.findByText(/Semantic search offline|The request failed/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Inspect target/ })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "retry operation search" }));
+    await waitFor(() => expect(resolveSemantic).not.toBeNull());
+    expect(screen.getByText("Updating operation results…")).toBeTruthy();
+    await act(async () => {
+      resolveSemantic?.(dataJson({
+        items: [semantic], total: 1, module_counts: {}, origin_counts: { mcp: 1 },
+        search_mode: "semantic", semantic_status: "ready",
+      }));
+    });
+    expect(await screen.findByText("1 shown · 1 matching operations")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Semantic incidents/ })).toBeTruthy();
+    expect(screen.queryByText("Updating operation results…")).toBeNull();
+    expect(screen.queryByText(/Semantic search offline|The request failed/)).toBeNull();
     expect(screen.getByRole("region", { name: "Operation catalog" }).getAttribute("aria-busy")).toBe("false");
   });
 
@@ -408,6 +472,79 @@ describe("OperationCatalog", () => {
       "",
       "Note: Existing data is preserved.",
     ].join("\n"));
+  });
+
+  it("serializes semantic discovery and exposes catalog health, matches, and connection capabilities", async () => {
+    const requested: URL[] = [];
+    const connected = {
+      ...descriptor("mcp.incidents", "Query incidents", "read"),
+      origin: "mcp" as const,
+      capability_tags: ["incident.read", "incident.page"],
+      connection: { kind: "forcepoint_dlp", slug: "soc-dlp", display_name: "SOC DLP", health_status: "ready", manifest_version: "3" },
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
+      if (url.pathname !== "/operations") return json({ detail: "not found" }, 404);
+      requested.push(url);
+      return dataJson({
+        items: [connected], total: 1, module_counts: {}, origin_counts: { mcp: 1 },
+        next_offset: null, catalog_complete: false,
+        catalog_errors: [{ source: "soc-dlp", kind: "unavailable", message: "catalog request timed out" }],
+        search_mode: url.searchParams.get("mode") ?? "lexical",
+        semantic_status: url.searchParams.get("mode") === "semantic" ? "unavailable" : "not_requested",
+        embedding_model: url.searchParams.get("mode") === "semantic" ? "text-embedding-3-small" : null,
+        match_reasons: { "mcp.incidents": ["intent similarity"] },
+      });
+    }));
+    renderCatalog();
+    fireEvent.click(await screen.findByRole("combobox", { name: "discovery" }));
+    activateOption(await screen.findByRole("option", { name: "semantic" }));
+
+    await waitFor(() => expect(requested.some((url) => url.searchParams.get("mode") === "semantic")).toBe(true));
+    expect(await screen.findByText("Catalog health diagnostics")).toBeTruthy();
+    expect(screen.getByText(/catalog request timed out/)).toBeTruthy();
+    expect(screen.getByText(/semantic unavailable/)).toBeTruthy();
+    expect(screen.getByText("matched: intent similarity")).toBeTruthy();
+    expect(screen.getByText("incident.read")).toBeTruthy();
+    expect(screen.getAllByText(/SOC DLP · forcepoint_dlp · ready/).length).toBeGreaterThan(0);
+  });
+
+  it("keeps 100 operation rows bounded inside a scrollable dialog with reachable pagination", async () => {
+    const requested: URL[] = [];
+    const items = Array.from({ length: 100 }, (_, index) => descriptor(`http.operation_${index}`, `Operation ${index}`, "read"));
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input : input.url);
+      if (url.pathname !== "/operations") return json({ detail: "not found" }, 404);
+      requested.push(url);
+      const offset = Number(url.searchParams.get("offset") ?? "0");
+      return dataJson({
+        items, total: 200, module_counts: { new_module: 100 }, origin_counts: { http: 100 },
+        next_offset: offset === 0 ? 100 : null,
+      });
+    }));
+    renderCatalog();
+    expect(await screen.findByText("100 shown · 200 matching operations")).toBeTruthy();
+
+    const viewport = document.querySelector("[data-slot=scroll-area-viewport]") as HTMLElement;
+    const scrollOwner = viewport.parentElement as HTMLElement;
+    expect(scrollOwner.className).toContain("[&>[data-slot=scroll-area-viewport]]:max-h-[inherit]");
+    expect(scrollOwner.classList.contains("overflow-hidden")).toBe(true);
+    expect(scrollOwner.style.maxHeight).toBe("calc(100dvh - 4rem)");
+    const firstOperation = screen.getByRole("button", { name: /Operation 0/ });
+    expect(firstOperation.classList.contains("min-w-0")).toBe(true);
+    expect(firstOperation.classList.contains("max-w-full")).toBe(true);
+
+    Object.defineProperties(viewport, {
+      clientHeight: { configurable: true, value: 600 },
+      scrollHeight: { configurable: true, value: 14_100 },
+    });
+    viewport.scrollTop = 13_500;
+    fireEvent.scroll(viewport);
+    expect(viewport.scrollTop).toBe(13_500);
+    const next = screen.getByRole("button", { name: "next operations page" }) as HTMLButtonElement;
+    expect(next.disabled).toBe(false);
+    fireEvent.click(next);
+    await waitFor(() => expect(requested.some((url) => url.searchParams.get("offset") === "100")).toBe(true));
   });
 
   it("keeps the catalog keyboard-dismissible", async () => {

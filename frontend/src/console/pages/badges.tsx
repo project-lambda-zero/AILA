@@ -3,6 +3,7 @@ import { Check, Info, Minus, Play, TriangleAlert, X, type LucideIcon } from "luc
 
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
+import { formatApiDate, parseApiDate } from "../../api/dates";
 
 /**
  * Shared status / severity badge rendering for DataPage columns and bespoke
@@ -81,6 +82,13 @@ const SEVERITY_TONE: Record<string, Tone> = {
   unknown: "muted",
 };
 
+export const SEVERITY_CONTRACT = [
+  { key: "critical", label: "Critical", tone: "err", icon: "◆" },
+  { key: "high", label: "High", tone: "err", icon: "◆" },
+  { key: "medium", label: "Medium", tone: "warn", icon: "◆" },
+  { key: "low", label: "Low", tone: "info", icon: "◆" },
+] as const satisfies readonly { key: string; label: string; tone: Tone; icon: string }[];
+
 function toneFor(map: Record<string, Tone>, raw: unknown): Tone {
   const key = String(raw ?? "").trim().toLowerCase();
   return map[key] ?? "muted";
@@ -99,7 +107,6 @@ function SemanticBadge({ value, tone, kind }: { value: unknown; tone: Tone; kind
   return (
     <Badge
       variant="outline"
-      aria-label={`${kind}: ${label}`}
       data-badge-kind={kind === "Severity" ? "severity" : kind === "Status" ? "status" : "workflow"}
       className="h-auto gap-1.5 rounded-sm px-2 py-0.5 font-sans text-sm font-normal"
       style={{
@@ -109,6 +116,7 @@ function SemanticBadge({ value, tone, kind }: { value: unknown; tone: Tone; kind
       }}
     >
       <span aria-hidden="true" className="shrink-0 text-xs">{icon}</span>
+      <span className="sr-only">{kind}: </span>
       <span>{label}</span>
     </Badge>
   );
@@ -118,7 +126,7 @@ export function StatusBadge({ value, tone, label }: { value: unknown; tone?: Ton
   const resolvedTone = tone ?? toneFor(STATUS_TONE, value);
   const Icon = TONE_ICON[resolvedTone];
   return (
-    <Badge variant="outline" className={cn("font-mono text-[13px] font-normal", TONE_BADGE_CLASS[resolvedTone])}>
+    <Badge variant="outline" className={cn("type-code", TONE_BADGE_CLASS[resolvedTone])}>
       <Icon aria-hidden="true" />
       {label ?? String(value ?? "")}
     </Badge>
@@ -175,23 +183,39 @@ export function statusRailColor(value: unknown): string | null {
  * shared treatment (status/severity/timestamp/cost) instead of raw text. */
 export type ColumnKind = "status" | "severity" | "time" | "cost" | "boolean" | "identifier";
 
-const TIMESTAMP_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
-
 export function formatTimestamp(value: number | string): string {
-  let source: number | string = value;
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    // A timezone-less ISO datetime is treated as UTC, never as the browser's
-    // local timezone. Explicit offsets are normalized to UTC for comparison.
-    source = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(trimmed)
-      ? `${trimmed.replace(" ", "T")}Z`
-      : trimmed;
-  }
-  const date = new Date(typeof source === "number" ? source * 1000 : source);
-  if (Number.isNaN(date.getTime())) return String(value);
-  const pad = (part: number): string => String(part).padStart(2, "0");
-  return `${pad(date.getUTCDate())} ${TIMESTAMP_MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()}, `
-    + `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}:${pad(date.getUTCSeconds())} UTC`;
+  return formatApiDate(value, "timestamp");
+}
+
+export function DateTime({ value, className }: { value: number | string; className?: string }): ReactNode {
+  const date = parseApiDate(value);
+  if (!date) return <span className={className} title={String(value)}>{String(value)}</span>;
+  return (
+    <time className={className} dateTime={date.toISOString()} title={formatTimestamp(value)}>
+      {formatTimestamp(value)}
+    </time>
+  );
+}
+
+export function RelativeTime({ value, now = Date.now(), className }: {
+  value: number | string;
+  now?: number;
+  className?: string;
+}): ReactNode {
+  const date = parseApiDate(value);
+  if (!date) return <span className={className} title={String(value)}>{String(value)}</span>;
+  const seconds = Math.max(0, Math.floor((now - date.getTime()) / 1000));
+  let label: string;
+  if (seconds < 60) label = `${seconds}s`;
+  else if (seconds < 3600) label = `${Math.floor(seconds / 60)}m`;
+  else if (seconds < 86400) label = `${Math.floor(seconds / 3600)}h`;
+  else if (seconds < 30 * 86400) label = `${Math.floor(seconds / 86400)}d`;
+  else label = formatTimestamp(value);
+  return (
+    <time className={className} dateTime={date.toISOString()} title={formatTimestamp(value)}>
+      {label}
+    </time>
+  );
 }
 
 export function humanizeAction(value: unknown): string {
@@ -228,7 +252,7 @@ export function semanticCell(kind: ColumnKind, value: unknown): ReactNode {
     case "severity":
       return <SeverityBadge value={value} />;
     case "time":
-      return typeof value === "number" || typeof value === "string" ? formatTimestamp(value) : String(value);
+      return typeof value === "number" || typeof value === "string" ? <DateTime value={value} /> : String(value);
     case "cost": {
       const n = typeof value === "number" ? value : Number(value);
       return formatCost(n);
@@ -238,7 +262,7 @@ export function semanticCell(kind: ColumnKind, value: unknown): ReactNode {
     case "identifier": {
       const text = String(value);
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text)) return text;
-      return <span className="font-mono" title={text}>{text.slice(0, 8)}…</span>;
+      return <span className="break-all font-mono [overflow-wrap:anywhere]">{text}</span>;
     }
     default:
       return String(value);

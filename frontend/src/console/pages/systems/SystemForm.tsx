@@ -149,6 +149,9 @@ export default function SystemForm(props: SystemFormProps): JSX.Element {
   const isEdit = props.mode !== "create";
   const editRow = props.mode === "create" ? null : props.mode.edit;
   const [f, setF] = useState<FieldsState>(() => (editRow ? seedFromExisting(editRow) : EMPTY));
+  const initialFields = useRef<FieldsState>(f);
+  const [discardOpen, setDiscardOpen] = useState(false);
+  const continueEditingRef = useRef<HTMLButtonElement>(null);
 
   const create = useCreateSystem();
   const update = useUpdateSystem(editRow?.id ?? null);
@@ -158,8 +161,14 @@ export default function SystemForm(props: SystemFormProps): JSX.Element {
   const err = create.error ?? update.error ?? del.error;
   const errText = err instanceof Error ? err.message : null;
   const closeRef = useRef<HTMLButtonElement>(null);
+  const dirty = (Object.keys(f) as (keyof FieldsState)[]).some((key) => f[key] !== initialFields.current[key]);
   const requestClose = (): void => {
-    if (!busy) props.onClose();
+    if (busy) return;
+    if (dirty) {
+      setDiscardOpen(true);
+      return;
+    }
+    props.onClose();
   };
 
   const set = <K extends keyof FieldsState>(k: K, v: FieldsState[K]): void => {
@@ -217,7 +226,7 @@ export default function SystemForm(props: SystemFormProps): JSX.Element {
   return (
     <Dialog open onOpenChange={(open) => { if (!open) requestClose(); }} disablePointerDismissal={busy}>
       <DialogContent
-        className="systems-dialog systems-dialog--form max-h-[90vh] overflow-auto sm:max-w-3xl"
+        className="systems-dialog systems-dialog--form flex min-h-0 flex-col overflow-hidden max-h-[90vh] max-h-[90dvh] sm:max-w-3xl"
         showCloseButton={false}
         initialFocus={closeRef}
         aria-modal="true"
@@ -233,11 +242,15 @@ export default function SystemForm(props: SystemFormProps): JSX.Element {
         >
           <span aria-hidden="true">{"\u2715"}</span>
         </DialogClose>
-        <div className="systems-wizard">
+        <div className="systems-wizard flex min-h-0 flex-1 flex-col overflow-hidden">
           <WizardShell
+            className="min-w-0 flex-1"
             steps={[{ id: "system", title: stepTitle, purpose: "connection details for an SSH-reachable host." }]}
             current={0}
             issues={issues}
+            dirty={dirty}
+            onCancel={props.onClose}
+            cancelLabel="cancel"
             onBack={requestClose}
             backLabel="cancel"
             onNext={() => {}}
@@ -382,6 +395,28 @@ export default function SystemForm(props: SystemFormProps): JSX.Element {
             </div>
           </WizardShell>
         </div>
+        <AlertDialog open={discardOpen} onOpenChange={setDiscardOpen}>
+          <AlertDialogContent aria-modal="true" initialFocus={continueEditingRef}>
+            <AlertDialogHeader>
+              <AlertDialogTitle>Discard unsaved changes?</AlertDialogTitle>
+              <AlertDialogDescription>
+                Your connection details and credential edits have not been saved. Continue editing to keep them, or discard them and close the form.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel ref={continueEditingRef} onClick={() => setDiscardOpen(false)}>Continue editing</AlertDialogCancel>
+              <AlertDialogAction
+                variant="destructive"
+                onClick={() => {
+                  setDiscardOpen(false);
+                  props.onClose();
+                }}
+              >
+                Discard changes
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       </DialogContent>
     </Dialog>
   );

@@ -4,6 +4,8 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { PAGE_CONFIGS } from "../configs";
+import { expectNoAxeViolations } from "../../../test/axe";
+
 import { RowTable } from "./RowTable";
 import type { RowTableProps } from "./RowTable";
 
@@ -426,5 +428,18 @@ describe("RowTable", () => {
     const tableContainer = container.querySelector('[data-slot="table-container"]');
     expect(tableContainer?.classList.contains("overflow-visible")).toBe(true);
     expect(tableContainer?.classList.contains("overflow-x-auto")).toBe(false);
+  });
+
+  it("keeps focusable detail rows named and selectable without treegrid-only expansion attributes", async () => {
+    const { container } = render(<RowTable {...tableProps({ rows: ROWS.slice(0, 2) })} />);
+    const rows = Array.from(container.querySelectorAll("tbody tr[data-row-id]"));
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.getAttribute("aria-expanded")).toBeNull();
+      expect(row.getAttribute("aria-selected")).toBe("false");
+      expect(row.getAttribute("tabindex")).toBe("0");
+      expect(row.textContent?.trim().length).toBeGreaterThan(0);
+    }
+    await expectNoAxeViolations(container);
   });
 });

@@ -450,7 +450,19 @@ class IcuHubLinkService:
             if link is None:
                 raise IcuHubGrantNotFoundError("No personal ICUHUB link exists")
             if link.status != "active":
-                raise IcuHubGrantInactiveError("ICUHUB grant is not active")
+                result = await session.execute(
+                    select(IcuHubConnectionMetadataRecord)
+                    .where(
+                        IcuHubConnectionMetadataRecord.account_link_id == link.id,
+                        IcuHubConnectionMetadataRecord.user_id == user.id,
+                    )
+                    .order_by(IcuHubConnectionMetadataRecord.slug)
+                )
+                return IcuHubLinkSnapshot(
+                    configured=True,
+                    link=link,
+                    connections=list(result.scalars().all()),
+                )
             principal = self._principal(link)
             try:
                 remote = await self.client.get_grant(link.grant_id)
@@ -463,7 +475,11 @@ class IcuHubLinkService:
                 except IcuHubInvalidationError as cleanup_error:
                     raise exc from cleanup_error
                 raise
-            if remote.client_id != settings.client_id or remote.icuhub_subject != link.icuhub_subject:
+            if (
+                remote.grant_id != link.grant_id
+                or remote.client_id != settings.client_id
+                or remote.icuhub_subject != link.icuhub_subject
+            ):
                 error = IcuHubGrantInactiveError("ICUHUB grant identity changed")
                 committed_principal = await _commit_grant_inactive(
                     session, link, reason="grant_identity_changed"
@@ -484,10 +500,7 @@ class IcuHubLinkService:
                 await session.commit()
                 await icuhub_invalidations.invalidate(principal)
                 return IcuHubLinkSnapshot(configured=True, link=link, connections=[])
-            connections = await self.client.list_connections(principal)
-            selected = set(remote.connection_ids)
-            if any(item.connection_id not in selected for item in connections):
-                raise IcuHubGrantInactiveError("ICUHUB returned a connection outside the grant")
+            connections = list(remote.connections)
             if any(
                 item.owner_user_id is not None
                 and item.owner_user_id != link.icuhub_subject
@@ -555,8 +568,6 @@ class IcuHubLinkService:
             row.manifest_version = item.manifest_version
             row.health_status = item.health_status
             row.last_health_at = item.last_health_at
-            row.enrollment_status = item.enrollment_status
-            row.configured_secrets_json = json.dumps(item.configured_secrets)
             row.last_synced_at = now
             row.updated_at = now
             session.add(row)

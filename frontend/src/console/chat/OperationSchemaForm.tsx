@@ -72,6 +72,13 @@ function mergeAllOf(base: JsonSchema, variant: JsonSchema): JsonSchema {
   };
 }
 
+function mergeVariant(schema: JsonSchema, variant: JsonSchema): JsonSchema {
+  const constraints = { ...schema };
+  delete constraints.anyOf;
+  delete constraints.oneOf;
+  return mergeAllOf(constraints, variant);
+}
+
 export function normalizeSchema(root: JsonSchema, input: JsonSchema, seen = new Set<string>()): NormalizedSchema {
   let schema = input;
   while (schema.$ref) {
@@ -120,7 +127,7 @@ export function normalizeSchema(root: JsonSchema, input: JsonSchema, seen = new 
 
 export function schemaType(schema: JsonSchema): string | undefined {
   if (typeof schema.type === "string") return schema.type;
-  if (schema.properties || schema.additionalProperties !== undefined) return "object";
+  if (schema.properties || schema.required?.length || schema.additionalProperties !== undefined) return "object";
   if (schema.items) return "array";
   return undefined;
 }
@@ -136,20 +143,35 @@ function hasDeclaredDefault(root: JsonSchema, input: JsonSchema): boolean {
   return Object.values(schema.properties ?? {}).some((child) => hasDeclaredDefault(root, child));
 }
 
+function presenceForbiddenProperties(schema: JsonSchema): Set<string> {
+  const forbidden = new Set<string>();
+  const visit = (clause: JsonSchema | undefined): void => {
+    if (!clause) return;
+    for (const name of clause.required ?? []) forbidden.add(name);
+    for (const variant of [...(clause.anyOf ?? []), ...(clause.oneOf ?? [])]) visit(variant);
+  };
+  visit(schema.not);
+  return forbidden;
+}
+
 function defaultValue(root: JsonSchema, input: JsonSchema, required: boolean): unknown {
   const { schema, nullable } = normalizeSchema(root, input);
   if (schema.default !== undefined) return cloneJson(schema.default);
   if (schema.const !== undefined) return cloneJson(schema.const);
   if (schema.enum?.length) return required || schema.enum.length === 1 ? cloneJson(schema.enum[0]) : undefined;
-  if ((schema.anyOf?.length ?? 0) > 1 || (schema.oneOf?.length ?? 0) > 1 || Array.isArray(schema.type)) {
-    return undefined;
+  const variants = schema.anyOf ?? schema.oneOf;
+  if (variants && variants.filter((variant) => variant.type !== "null").length > 1) {
+    return defaultValue(root, mergeVariant(schema, variants.find((variant) => variant.type !== "null")!), required);
   }
+  if (Array.isArray(schema.type)) return undefined;
   const type = schemaType(schema);
   if (type === "object") {
     if (!required && !hasDeclaredDefault(root, schema)) return undefined;
     const output: Record<string, unknown> = {};
+    const forbidden = presenceForbiddenProperties(schema);
     for (const [name, child] of Object.entries(schema.properties ?? {})) {
       const childRequired = schema.required?.includes(name) ?? false;
+      if (!childRequired && forbidden.has(name)) continue;
       if (childRequired || hasDeclaredDefault(root, child)) {
         output[name] = defaultValue(root, child, childRequired);
       }
@@ -221,13 +243,27 @@ export function validateOperationArguments(root: JsonSchema, value: unknown): st
       return;
     }
 
+    if (schema.not) {
+      const before = errors.length;
+      visit(schema.not, current, path, true, true);
+      const matchesForbidden = errors.splice(before).length === 0;
+      if (matchesForbidden) errors.push(`${pathLabel(path)} matches a forbidden combination of fields.`);
+    }
+    if (schema.if) {
+      const before = errors.length;
+      visit(schema.if, current, path, true, true);
+      const conditionMatches = errors.splice(before).length === 0;
+      const branch = conditionMatches ? schema.then : schema.else;
+      if (branch) visit(branch, current, path, true, true);
+    }
+
     const variants = schema.anyOf ?? schema.oneOf;
     if (variants && variants.filter((variant) => variant.type !== "null").length > 1) {
       let matches = 0;
       for (const variant of variants) {
         if (variant.type === "null") continue;
         const before = errors.length;
-        visit(variant, current, path, true, true);
+        visit(mergeVariant(schema, variant), current, path, true, true);
         const candidate = errors.splice(before);
         if (candidate.length === 0) matches += 1;
       }
@@ -259,6 +295,11 @@ export function validateOperationArguments(root: JsonSchema, value: unknown): st
       }
       const object = current as Record<string, unknown>;
       const properties = schema.properties ?? {};
+      for (const name of schema.required ?? []) {
+        if (!(name in properties) && !Object.prototype.hasOwnProperty.call(object, name)) {
+          errors.push(`${pathLabel([...path, name])} is required.`);
+        }
+      }
       for (const [name, child] of Object.entries(properties)) {
         visit(
           child,
@@ -432,8 +473,34 @@ function JsonValueField({ label, value, onChange, description, disabled }: {
   );
 }
 
-function FieldShell({ children, controls }: { children: ReactNode; controls: ReactNode }): JSX.Element {
-  return <>{children}<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">{controls}</div></>;
+function schemaArgumentExamples(schema: JsonSchema, disabled: boolean, onChange: (value: unknown) => void): ReactNode {
+  if (!schema.examples?.length) return null;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <span>schema examples:</span>
+      {schema.examples.map((example, index) => {
+        const serialized = typeof example === "string" ? example : JSON.stringify(example);
+        const label = serialized.length > 48 ? `${serialized.slice(0, 45)}…` : serialized;
+        return (
+          <Button
+            key={index}
+            type="button"
+            variant="outline"
+            size="xs"
+            disabled={disabled}
+            aria-label={`Use schema example ${index + 1}`}
+            onClick={() => onChange(cloneJson(example))}
+          >
+            {label}
+          </Button>
+        );
+      })}
+    </span>
+  );
+}
+
+function FieldShell({ children, controls, examples }: { children: ReactNode; controls: ReactNode; examples?: ReactNode }): JSX.Element {
+  return <>{children}<div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">{controls}{examples}</div></>;
 }
 
 function SchemaField(props: FieldProps): JSX.Element {
@@ -457,12 +524,13 @@ function SchemaField(props: FieldProps): JSX.Element {
   const unsetToggle = !required && onUnset ? (
     <Button type="button" variant="link" size="xs" disabled={disabled} onClick={onUnset}>unset</Button>
   ) : null;
+  const examples = schemaArgumentExamples(schema, disabled, onChange);
 
   if (!required && !present) {
     return (
       <Field className="border-b border-border/60 pb-3">
         <FieldTitle>{label}</FieldTitle>
-        <FieldShell controls={<>
+        <FieldShell examples={examples} controls={<>
           <Button
             type="button"
             variant="outline"
@@ -481,7 +549,7 @@ function SchemaField(props: FieldProps): JSX.Element {
     return (
       <Field className="border-b border-border/60 pb-3">
         <FieldTitle>{label}</FieldTitle>
-        <FieldShell controls={<>{nullToggle}{unsetToggle}</>}>null</FieldShell>
+        <FieldShell examples={examples} controls={<>{nullToggle}{unsetToggle}</>}>null</FieldShell>
       </Field>
     );
   }
@@ -491,7 +559,7 @@ function SchemaField(props: FieldProps): JSX.Element {
       <Field className="border-b border-border/60 pb-3">
         <FieldTitle>{label}</FieldTitle>
         <code>{String(schema.const)}</code>
-        <FieldShell controls={<>{nullToggle}{unsetToggle}</>}><Badge variant="outline">constant</Badge></FieldShell>
+        <FieldShell examples={examples} controls={<>{nullToggle}{unsetToggle}</>}><Badge variant="outline">constant</Badge></FieldShell>
       </Field>
     );
   }
@@ -530,7 +598,7 @@ function SchemaField(props: FieldProps): JSX.Element {
           </SelectContent>
         </Select>
         {schema.description ? <FieldDescription id={descriptionId}>{schema.description}</FieldDescription> : null}
-        <FieldShell controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
+        <FieldShell examples={examples} controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
       </Field>
     );
   }
@@ -550,7 +618,7 @@ function SchemaField(props: FieldProps): JSX.Element {
           {label}
         </FieldLabel>
         {schema.description ? <FieldDescription id={descriptionId}>{schema.description}</FieldDescription> : null}
-        <FieldShell controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
+        <FieldShell examples={examples} controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
       </Field>
     );
   }
@@ -581,7 +649,7 @@ function SchemaField(props: FieldProps): JSX.Element {
           />
           <FieldDescription>{files.length ? `${files.length} file(s) selected` : "No files selected."}</FieldDescription>
           {schema.description ? <FieldDescription id={descriptionId}>{schema.description}</FieldDescription> : null}
-          <FieldShell controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
+          <FieldShell examples={examples} controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
         </Field>
       );
     }
@@ -613,7 +681,7 @@ function SchemaField(props: FieldProps): JSX.Element {
             >remove item</Button>
           </div>
         ))}
-        <FieldShell controls={<>
+        <FieldShell examples={examples} controls={<>
           <Button
             type="button"
             variant="outline"
@@ -692,7 +760,7 @@ function SchemaField(props: FieldProps): JSX.Element {
             }}>remove value</Button>
           </div>
         ))}
-        <FieldShell controls={<>
+        <FieldShell examples={examples} controls={<>
           {dynamicSchema ? <Button type="button" variant="outline" size="xs" disabled={disabled} onClick={() => {
             let index = dynamicKeys.length + 1;
             while (`key_${index}` in object) index += 1;
@@ -719,7 +787,7 @@ function SchemaField(props: FieldProps): JSX.Element {
         />
         <FieldDescription>{isFile(value) ? value.name : "No file selected."}</FieldDescription>
         {schema.description ? <FieldDescription id={descriptionId}>{schema.description}</FieldDescription> : null}
-        <FieldShell controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
+        <FieldShell examples={examples} controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
       </Field>
     );
   }
@@ -763,14 +831,14 @@ function SchemaField(props: FieldProps): JSX.Element {
         )}
         {secure ? <FieldDescription>{OPERATION_SECURE_INPUT_HELP}</FieldDescription> : null}
         {schema.description ? <FieldDescription id={descriptionId}>{schema.description}</FieldDescription> : null}
-        <FieldShell controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
+        <FieldShell examples={examples} controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
       </Field>
     );
   }
 
   return <>
     <JsonValueField label={label} value={value} onChange={onChange} description={schema.description} disabled={disabled} />
-    <FieldShell controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
+    <FieldShell examples={examples} controls={<>{nullToggle}{unsetToggle}</>}>{null}</FieldShell>
   </>;
 }
 

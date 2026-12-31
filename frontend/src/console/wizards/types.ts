@@ -69,6 +69,12 @@ export interface WizardShellProps {
   /** In-flight backend/mutation work: disables the primary control and shows a
    * pending label. */
   busy?: boolean;
+  /** Whether dismissal would discard edits. Dirty cancellation opens a shared
+   * confirmation; pristine cancellation calls onCancel immediately. */
+  dirty?: boolean;
+  /** Explicit styling hook for consumers; never rely on WizardShell's internal
+   * child positions. */
+  className?: string;
   /** Inline backend-error message for the current step; rendered above the
    * footer with a Retry control when `onRetry` is supplied. The wizard stays
    * on the current step -- it never throws the operator back to step one. */
@@ -95,10 +101,17 @@ export type WizardOpen =
 /** A wizard the chat picker + dante can open. `module` scopes the picker;
  * `id` is the stable handle dante references. Every def MUST resolve to a
  * surface that exists end-to-end. */
+export interface WizardCapabilities {
+  /** JWT admin without a team scope; backend authorization remains authoritative. */
+  platformAdmin: boolean;
+}
+
 export interface WizardDef {
   id: string;
   module: string;
   label: string;
   purpose: string;
   open: WizardOpen;
+  /** Hide/deny this entry for callers without platform-admin capability. */
+  platformAdmin?: boolean;
 }

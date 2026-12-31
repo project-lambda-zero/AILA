@@ -7,7 +7,7 @@ import pytest
 from httpx import AsyncClient
 from sqlmodel import select
 
-from aila.api.auth import issue_jwt_token, issue_user_jwt
+from aila.api.auth import issue_user_jwt
 from aila.modules.vr.contracts import InvestigationKind, InvestigationStatus
 from aila.modules.vr.db_models import (
     VRInvestigationBranchRecord,
@@ -19,7 +19,7 @@ from aila.modules.vr.db_models import (
 from aila.modules.vr.sast import SAST_DETECTION_SKILLS, SAST_SKILLS, load_sast_skill
 from aila.platform.uow import UnitOfWork
 from aila.storage.database import async_session_scope
-from aila.storage.db_models import ApiKeyRecord, TeamRecord, UserRecord
+from aila.storage.db_models import TeamRecord, UserRecord
 
 
 def _auth(token: str) -> dict[str, str]:
@@ -263,7 +263,7 @@ async def test_sast_stage_gates_hand_off_architecture_then_all_detector_results(
 
 @pytest.mark.asyncio
 async def test_sast_workbench_projects_evidence_and_reads_confined_source(
-    async_client: AsyncClient, admin_token: str, reader_key_record: ApiKeyRecord, test_db: None, tmp_path,
+    async_client: AsyncClient, admin_token: str, team_scoped_reader_token: str, test_db: None, tmp_path,
 ) -> None:
     del test_db
     source = tmp_path / "repo"
@@ -349,15 +349,8 @@ async def test_sast_workbench_projects_evidence_and_reads_confined_source(
         )).one()
         target.team_id = "another-team"
         await uow.commit()
-    async with UnitOfWork() as uow:
-        scoped_key = await uow.session.get(ApiKeyRecord, reader_key_record.id)
-        assert scoped_key is not None
-        scoped_key.team_id = "admin"
-        await uow.commit()
-    reader_key_record.team_id = "admin"
-    scoped_reader_token, _ = issue_jwt_token(reader_key_record)
     denied = await async_client.get(
         f"/vr/targets/{target_id}/sast-audit-source",
-        params={"audit_id": parent_id, "path": "app.py"}, headers=_auth(scoped_reader_token),
+        params={"audit_id": parent_id, "path": "app.py"}, headers=_auth(team_scoped_reader_token),
     )
     assert denied.status_code == 404
