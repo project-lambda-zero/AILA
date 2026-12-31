@@ -30,6 +30,29 @@ The archives are contiguous and ordered newest to oldest.
 
 ---
 
+## [0.6.175] - 2027-01-01 -- Comprehensive audit and pentest integration corrections
+
+### Added
+
+- RFC-296 documents the standalone ICUHUB integration boundary and declares the optional `external/icuhub` submodule. The source checkout is not required to install, test, or run AILA.
+- Durable chat turn alternatives preserve earlier responses while operators regenerate or select another answer.
+
+### Changed
+
+- Comprehensive audit remediation across the console and API improves accessible navigation, forms, dialogs, tables, workstreams, and module workflows while tightening malformed-response handling, operation execution, MCP behavior, DLP, and durable session handling.
+- LiteLLM integrations are now exact-ID collections with independent per-instance credentials and team scope. Discovery, import, migration, rotation, disconnect, reconnect, target binding, automation, and console prefill select the requested instance without overwriting siblings; non-LiteLLM integrations retain singleton integrity. Migration `191_litellm_collections` backfills existing secret metadata and updates attempt-event constraints.
+
+### Fixed
+
+- Comprehensive security remediation hardens team authorization, OIDC identity binding, SSE revocation and replay, ICUHUB linking and execution, secret handling, and administrative and module route enforcement.
+- Native pentest preflight no longer requires a framework interpreter, while Garak/PyRIT interpreter and Promptfoo Node runtime checks remain enforced.
+- Garak detector outputs use emitted-event ordinals and atomic external-ID idempotency, preventing valid per-probe events from colliding on plan-slot uniqueness while preserving native sequence evidence and stable retry identity.
+
+### Upgrade notes
+
+- Run `alembic upgrade head` to apply the audit migrations and `191_litellm_collections`.
+- Rebuild the frontend and application images, then restart backend and worker processes.
+
 ## [0.6.174] - 2026-12-28 -- Security review reports and VR lifecycle corrections
 
 ### Added
