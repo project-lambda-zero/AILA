@@ -51,13 +51,13 @@ async def test_get_system_scans_not_found(
 
 @pytest.mark.asyncio
 async def test_create_system_reader_forbidden(
-    async_client: AsyncClient, reader_token: str
+    async_client: AsyncClient, team_scoped_reader_token: str
 ) -> None:
     """POST /systems with reader token returns 403 (operator+ required)."""
     resp = await async_client.post(
         "/systems",
         json={"name": "neg-test", "host": "10.0.0.1"},
-        headers={"Authorization": f"Bearer {reader_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
     )
     assert resp.status_code == 403
     detail = resp.json()["detail"]
@@ -137,13 +137,13 @@ async def test_update_system_name_conflict(
 
 @pytest.mark.asyncio
 async def test_update_system_reader_forbidden(
-    async_client: AsyncClient, reader_token: str
+    async_client: AsyncClient, team_scoped_reader_token: str
 ) -> None:
     """PUT /systems/{id} with reader token returns 403."""
     resp = await async_client.put(
         "/systems/1",
         json={"name": "hacked"},
-        headers={"Authorization": f"Bearer {reader_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
     )
     assert resp.status_code == 403
 
@@ -167,11 +167,11 @@ async def test_delete_system_not_found(
 
 @pytest.mark.asyncio
 async def test_delete_system_reader_forbidden(
-    async_client: AsyncClient, reader_token: str
+    async_client: AsyncClient, team_scoped_reader_token: str
 ) -> None:
     """DELETE /systems/{id} with reader token returns 403."""
     resp = await async_client.delete(
         "/systems/1",
-        headers={"Authorization": f"Bearer {reader_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
     )
     assert resp.status_code == 403

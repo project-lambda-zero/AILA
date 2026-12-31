@@ -499,11 +499,13 @@
 .systems-dialog--form {
   max-width: 640px;
   height: min(720px, calc(100vh - 48px));
+  height: min(720px, calc(100dvh - 48px));
 }
 
 .systems-dialog--vocabulary {
   max-width: 560px;
   height: min(640px, calc(100vh - 48px));
+  height: min(640px, calc(100dvh - 48px));
 }
 
 .systems-dialog__close {
@@ -523,6 +525,21 @@
   min-width: 0;
   min-height: 0;
   font-size: 13px;
+}
+
+/* At 400% zoom / short landscape heights, keep the fixed action footer and a
+   positive body scrollport. The dialog's accessible title/description remain
+   available; only repeated visual step chrome is removed. */
+@media (max-height: 400px) {
+  .systems-wizard > div > [data-slot="card-header"] {
+    gap: 4px;
+    padding: 8px 56px 8px 16px !important;
+  }
+
+  .systems-wizard > div > [data-slot="card-header"] [data-slot="card-description"],
+  .systems-wizard > div > [data-slot="card-header"] [role="progressbar"] {
+    display: none;
+  }
 }
 
 /* WizardShell still exposes legacy inline sizing. These scoped rules make its
@@ -754,6 +771,7 @@
     order: 0;
     width: auto;
     max-height: calc(100vh - 200px);
+    max-height: calc(100dvh - 200px);
     overflow: auto;
   }
 }
@@ -784,6 +802,7 @@
   .systems-dialog--form,
   .systems-dialog--vocabulary {
     height: calc(100vh - 24px);
+    height: calc(100dvh - 24px);
   }
 }
 

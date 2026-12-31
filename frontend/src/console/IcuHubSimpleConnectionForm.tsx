@@ -14,6 +14,31 @@ export interface SimpleConnectionDraft {
   secrets: Record<string, string>;
 }
 
+type PluralMessageTemplates = Partial<Record<Intl.LDMLPluralRule, string>> & { other: string };
+
+export interface SimpleConnectionMessages {
+  listMinimum: PluralMessageTemplates;
+  listMaximum: PluralMessageTemplates;
+  selectOption: string;
+}
+
+export interface SimpleConnectionFormatOptions {
+  locale?: string;
+  messages?: SimpleConnectionMessages;
+}
+
+const ENGLISH_CONNECTION_MESSAGES: SimpleConnectionMessages = {
+  listMinimum: {
+    one: "{label} must include at least {count} item.",
+    other: "{label} must include at least {count} items.",
+  },
+  listMaximum: {
+    one: "{label} must include no more than {count} item.",
+    other: "{label} must include no more than {count} items.",
+  },
+  selectOption: "Select {label}",
+};
+
 type FieldKind = "url" | "username" | "email" | "password" | "token" | "clientId" | "clientSecret"
   | "text" | "number" | "boolean" | "enum" | "array";
 type RequiredWhen = NonNullable<JsonSchema["x-required-when"]>;
@@ -383,7 +408,46 @@ function validHttpUrl(value: string): boolean {
   }
 }
 
-function fieldError(field: SimpleField, draft: SimpleConnectionDraft, config: Record<string, unknown>): string | null {
+function listLimitMessage(
+  label: string,
+  count: number,
+  limit: "minimum" | "maximum",
+  locale?: string,
+  messages: SimpleConnectionMessages = ENGLISH_CONNECTION_MESSAGES,
+): string {
+  const category = new Intl.PluralRules(locale).select(count);
+  const templates = limit === "minimum" ? messages.listMinimum : messages.listMaximum;
+  const template = templates[category] ?? templates.other;
+  return template
+    .replaceAll("{label}", label)
+    .replaceAll("{count}", new Intl.NumberFormat(locale).format(count));
+}
+
+function formatGuidance(field: SimpleField): string {
+  const description = field.schema.description?.trim() ?? "";
+  if (!field.schema.pattern) return description;
+  let example = "";
+  try {
+    const pattern = new RegExp(field.schema.pattern);
+    example = field.schema.examples?.find((value): value is string => (
+      typeof value === "string" && value.length > 0 && pattern.test(value)
+    )) ?? "";
+  } catch {
+    // The validation error below reports the invalid schema constraint without
+    // exposing its regular expression or presenting an unverified example.
+  }
+  const exampleGuidance = example ? `For example: ${example}.` : "";
+  return [description, exampleGuidance].filter(Boolean).join(" ")
+    || `Enter ${field.label} exactly as shown in the vendor's connection settings.`;
+}
+
+function fieldError(
+  field: SimpleField,
+  draft: SimpleConnectionDraft,
+  config: Record<string, unknown>,
+  locale?: string,
+  messages?: SimpleConnectionMessages,
+): string | null {
   if (field.hidden) return null;
   const required = isRequired(field, config);
   if (field.secret) {
@@ -398,9 +462,9 @@ function fieldError(field: SimpleField, draft: SimpleConnectionDraft, config: Re
   if (field.kind === "array") {
     if (!Array.isArray(value)) return `${field.label} must be a list.`;
     const minItems = field.schema.minItems ?? (required ? 1 : 0);
-    if (value.length < minItems) return `${field.label} must include at least ${minItems} item${minItems === 1 ? "" : "s"}.`;
+    if (value.length < minItems) return listLimitMessage(field.label, minItems, "minimum", locale, messages);
     if (field.schema.maxItems !== undefined && value.length > field.schema.maxItems) {
-      return `${field.label} must include no more than ${field.schema.maxItems} items.`;
+      return listLimitMessage(field.label, field.schema.maxItems, "maximum", locale, messages);
     }
     const itemSchema = field.itemSchema ?? {};
     for (let itemIndex = 0; itemIndex < value.length; itemIndex += 1) {
@@ -455,9 +519,11 @@ function fieldError(field: SimpleField, draft: SimpleConnectionDraft, config: Re
   }
   if (field.schema.pattern) {
     try {
-      if (!new RegExp(field.schema.pattern).test(value)) return `${field.label} has an invalid format.`;
+      if (!new RegExp(field.schema.pattern).test(value)) {
+        return `${field.label} has an invalid format. ${formatGuidance(field)}`;
+      }
     } catch {
-      return `${field.label} has an invalid format.`;
+      return `${field.label} has an invalid format. ${formatGuidance(field)}`;
     }
   }
   return null;
@@ -494,11 +560,17 @@ export function createSimpleConnectionDraft(manifest: ConnectorManifest): Simple
   return { config: clone(analysis.config), secrets: clone(analysis.secrets) };
 }
 
-export function validateSimpleConnection(manifest: ConnectorManifest, draft: SimpleConnectionDraft): string[] {
+export function validateSimpleConnection(
+  manifest: ConnectorManifest,
+  draft: SimpleConnectionDraft,
+  options: SimpleConnectionFormatOptions = {},
+): string[] {
   const analysis = analyzeManifest(manifest);
   const config = effectiveConfig(analysis, draft);
   if (unavailable(analysis, config)) return [UNAVAILABLE_MESSAGE];
-  return analysis.fields.map((field) => fieldError(field, draft, config)).filter((error): error is string => error !== null);
+  return analysis.fields
+    .map((field) => fieldError(field, draft, config, options.locale, options.messages))
+    .filter((error): error is string => error !== null);
 }
 
 export function buildSimpleConnectionPayload(manifest: ConnectorManifest, draft: SimpleConnectionDraft): {
@@ -544,6 +616,8 @@ export default function IcuHubSimpleConnectionForm(props: {
   value: SimpleConnectionDraft;
   onChange: (value: SimpleConnectionDraft) => void;
   disabled?: boolean;
+  locale?: string;
+  messages?: SimpleConnectionMessages;
 }) {
   const id = useId().replace(/:/g, "");
   const analysis = analyzeManifest(props.manifest);
@@ -576,8 +650,11 @@ export default function IcuHubSimpleConnectionForm(props: {
     <FieldGroup>
       {visibleFields.map((field, index) => {
         const inputId = `${id}-connection-${index}`;
-        const error = fieldError(field, props.value, config);
+        const error = fieldError(field, props.value, config, props.locale, props.messages);
         const errorId = error ? `${inputId}-error` : undefined;
+        const guidance = formatGuidance(field);
+        const guidanceId = guidance ? `${inputId}-guidance` : undefined;
+        const describedBy = [guidanceId, errorId].filter(Boolean).join(" ") || undefined;
         const required = isRequired(field, config);
         const current = field.secret ? props.value.secrets[field.key] ?? "" : valueAt(config, field.path);
         const requiredMarker = required ? <span aria-hidden="true" className="ml-1 font-normal text-destructive">(required)</span> : null;
@@ -586,6 +663,8 @@ export default function IcuHubSimpleConnectionForm(props: {
         if (field.kind === "enum") {
           const options = field.schema.enum ?? [];
           const selected = options.findIndex((option) => Object.is(option, current));
+          const selectPlaceholder = (props.messages?.selectOption ?? ENGLISH_CONNECTION_MESSAGES.selectOption)
+            .replaceAll("{label}", field.label);
           control = (
             <Select
               value={selected < 0 ? null : selected}
@@ -594,10 +673,10 @@ export default function IcuHubSimpleConnectionForm(props: {
                 if (next !== null && next >= 0 && next < options.length) updateConfig(field.path, options[next]);
               }}
             >
-              <SelectTrigger id={inputId} aria-label={field.label} aria-labelledby={`${inputId}-label`} aria-invalid={Boolean(error)} aria-describedby={errorId} className="w-full">
-                <SelectValue placeholder={`Select ${field.label.toLowerCase()}`}>
+              <SelectTrigger id={inputId} aria-label={field.label} aria-labelledby={`${inputId}-label`} aria-invalid={Boolean(error)} aria-describedby={describedBy} className="w-full">
+                <SelectValue placeholder={selectPlaceholder}>
                   {(value: number | null) => value === null || value < 0 || value >= options.length
-                    ? `Select ${field.label.toLowerCase()}`
+                    ? selectPlaceholder
                     : humanize(String(options[value]))}
                 </SelectValue>
               </SelectTrigger>
@@ -614,7 +693,7 @@ export default function IcuHubSimpleConnectionForm(props: {
           const options = itemSchema.enum ?? [];
           if (options.length) {
             control = (
-              <div role="group" aria-labelledby={`${inputId}-label`} aria-describedby={errorId} className="flex flex-wrap gap-3">
+              <div role="group" aria-labelledby={`${inputId}-label`} aria-describedby={describedBy} className="flex flex-wrap gap-3">
                 {options.map((option, optionIndex) => {
                   const optionId = `${inputId}-option-${optionIndex}`;
                   const optionLabel = humanize(String(option));
@@ -699,7 +778,7 @@ export default function IcuHubSimpleConnectionForm(props: {
               checked={current === true}
               disabled={props.disabled}
               aria-invalid={Boolean(error)}
-              aria-describedby={errorId}
+              aria-describedby={describedBy}
               onCheckedChange={(checked) => updateConfig(field.path, checked === true)}
             />
           );
@@ -728,7 +807,7 @@ export default function IcuHubSimpleConnectionForm(props: {
               step={field.schema.type === "integer" ? 1 : undefined}
               pattern={field.schema.pattern}
               aria-invalid={Boolean(error)}
-              aria-describedby={errorId}
+              aria-describedby={describedBy}
               onChange={(event) => {
                 if (field.secret) {
                   props.onChange({
@@ -751,6 +830,7 @@ export default function IcuHubSimpleConnectionForm(props: {
               {field.label}{requiredMarker}
             </FieldLabel>
             {control}
+            {guidance ? <FieldDescription id={guidanceId}>{guidance}</FieldDescription> : null}
             {error ? <FieldDescription id={errorId} className="text-destructive">{error}</FieldDescription> : null}
           </Field>
         );

@@ -50,7 +50,7 @@ describe("VR targets list request states", () => {
     const alert = (await screen.findByText("Could not load vr · targets.")).closest('[role="alert"]');
     expect(alert).not.toBeNull();
     expect(alert?.textContent).toContain("Could not load vr · targets.");
-    expect(alert?.textContent).toContain("targets offline");
+    expect(alert?.textContent).toContain("HTTP 500");
     expect(alert?.textContent).not.toContain('{"detail"');
     const emptyGuidance = PAGE_CONFIGS["vr:targets"].empty ?? "No records.";
     expect(screen.queryByText(emptyGuidance)).toBeNull();

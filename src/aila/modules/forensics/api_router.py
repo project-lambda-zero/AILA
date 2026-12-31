@@ -48,11 +48,12 @@ from sqlalchemy import delete as sa_delete
 from sqlalchemy import func as sa_func
 from sqlmodel import col, select
 
+from aila.api.constants import ROLE_OPERATOR
 from aila.api.schemas.common import PaginatedResponse
 from aila.api.schemas.envelope import DataEnvelope
 from aila.api.schemas.tasks import TaskActionResponse
 from aila.modules.forensics.config_schema import ForensicsConfigSchema
-from aila.platform.contracts.auth import AuthContext, require_auth
+from aila.platform.contracts.auth import AuthContext, require_auth, require_role
 from aila.platform.exceptions import AILAError
 from aila.platform.services.audit import record_audit_event
 from aila.platform.uow import UnitOfWork
@@ -883,7 +884,7 @@ def create_forensics_router() -> APIRouter:
     async def create_project(
         request: Request,
         body: ProjectCreate,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[ProjectSummary]:
         del request
 
@@ -1111,7 +1112,7 @@ def create_forensics_router() -> APIRouter:
     async def trigger_full_analysis(
         request: Request,
         project_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[dict[str, str]]:
         """Kick off the full intake → collection → deep_analysis → ... pipeline
         so artifacts are pre-cached in the DB. Subsequent freeflow-mode
@@ -1188,7 +1189,7 @@ def create_forensics_router() -> APIRouter:
     async def delete_project(
         request: Request,
         project_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> None:
         del request
 
@@ -1331,7 +1332,7 @@ def create_forensics_router() -> APIRouter:
     async def check_readiness(
         request: Request,
         project_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> TaskActionResponse:
         from aila.api.deps import get_task_queue
         from aila.modules.forensics.db_models import ForensicsProjectRecord
@@ -1755,7 +1756,7 @@ def create_forensics_router() -> APIRouter:
         request: Request,
         project_id: str,
         body: InvestigationRequest,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[InvestigationSummary]:
 
         from aila.api.deps import get_task_queue
@@ -1888,7 +1889,7 @@ def create_forensics_router() -> APIRouter:
         project_id: str,
         investigation_id: str,
         body: RerunInvestigationRequest,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[InvestigationSummary]:
         """Start a new investigation enriched with the parent attempt.
 
@@ -2275,7 +2276,7 @@ def create_forensics_router() -> APIRouter:
         request: Request,
         project_id: str,
         investigation_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[InvestigationSummary]:
         """Operator-initiated zombie reap (§49).
 
@@ -2818,7 +2819,7 @@ def create_forensics_router() -> APIRouter:
         request: Request,
         project_id: str,
         writeup_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> Response:
         del request
 
@@ -3393,7 +3394,7 @@ def create_forensics_router() -> APIRouter:
         request: Request,
         project_id: str,
         body: AnalystDirectiveCreate,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[AnalystDirective]:
         del request
 
@@ -3464,7 +3465,7 @@ def create_forensics_router() -> APIRouter:
         request: Request,
         project_id: str,
         directive_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> None:
         del request
 
@@ -3795,7 +3796,7 @@ def create_forensics_router() -> APIRouter:
         request: Request,
         project_id: str,
         investigation_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[dict]:
         """Stop an in-flight investigation immediately.
 
@@ -3910,7 +3911,7 @@ def create_forensics_router() -> APIRouter:
         project_id: str,
         investigation_id: str,
         body: TagInvestigationRequest,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[SolidEvidence]:
         """Persist a solid-evidence row + a verdict-flagged directive.
 
@@ -4131,7 +4132,7 @@ def create_forensics_router() -> APIRouter:
         request: Request,
         project_id: str,
         evidence_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> None:
         del request
 
@@ -4188,7 +4189,7 @@ def create_forensics_router() -> APIRouter:
         request: Request,
         project_id: str,
         body: FindingSuppressionRequest,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> DataEnvelope[FindingSuppression]:
         """Persist a false-positive mark on a heuristic finding.
 
@@ -4379,7 +4380,7 @@ def create_forensics_router() -> APIRouter:
         request: Request,
         project_id: str,
         suppression_id: str,
-        auth: AuthContext = Depends(require_auth),
+        auth: AuthContext = Depends(require_role(ROLE_OPERATOR)),
     ) -> None:
         del request
 

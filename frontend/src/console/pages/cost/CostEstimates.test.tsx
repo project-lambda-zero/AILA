@@ -142,7 +142,7 @@ describe("CostEstimates", () => {
     await user.type(screen.getByLabelText("Completed run ID"), "missing-run");
     await user.type(screen.getByLabelText("Task types performed"), "vr.static_analysis");
     await user.click(screen.getByRole("button", { name: "Estimate human cost" }));
-    expect(await screen.findByText("LLM client unavailable")).toBeInTheDocument();
+    expect(await screen.findByText("The service could not complete the request (HTTP 503).")).toBeInTheDocument();
     expect(screen.queryByText("Human-equivalent cost")).not.toBeInTheDocument();
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });

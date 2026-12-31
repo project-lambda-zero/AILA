@@ -12,6 +12,22 @@ import { H } from "../theme";
 import { PocPanelBody } from "./DraftPoc";
 import { OutcomeReviews } from "./OutcomeReviews";
 
+const QUORUM_PENDING_STATUSES: Record<string, true> = { created: true, pending: true, running: true, paused: true, draft: true, awaiting_review: true, review: true };
+
+export function findingLifecycleStatus(inv: Pick<Investigation, "status" | "outcome_count"> | undefined): string {
+  const status = (inv?.status ?? "").trim().toLowerCase();
+  if (status === "completed") return `Completed · ${inv?.outcome_count ?? 0} outcome${inv?.outcome_count === 1 ? "" : "s"} ratified`;
+  if (["failed", "cancelled", "canceled", "abandoned"].includes(status)) {
+    return `${status === "canceled" ? "Cancelled" : status[0].toUpperCase() + status.slice(1)} · No quorum pending`;
+  }
+  if (status === "stalled") return "Stalled · Recovery required";
+  if (Object.hasOwn(QUORUM_PENDING_STATUSES, status)) {
+    const label = status === "awaiting_review" || status === "review" ? "Review" : status[0].toUpperCase() + status.slice(1);
+    return `${label} · Awaiting quorum`;
+  }
+  return "Status unknown";
+}
+
 // 5 FINDING: FINDING (+ outcome reviews) + REACHABILITY + PROOF OF CONCEPT + CRASH.
 export function FindingView({
   pv,
@@ -66,7 +82,7 @@ export function FindingView({
         {...pv("finding")}
         title="Finding"
         eyebrow="Primary outcome and sibling review"
-        status={(d?.status ?? "").toLowerCase() === "completed" ? `${d?.outcome_count ?? 1} outcome ratified` : "Draft, Awaiting quorum"}
+        status={findingLifecycleStatus(d)}
       >
         {hasFinding ? (
           <div style={css("display:flex;flex-direction:column;gap:12px;")}>

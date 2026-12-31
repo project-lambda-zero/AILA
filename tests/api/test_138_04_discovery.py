@@ -650,6 +650,17 @@ async def test_topology_with_severity_overlay(seeded_network, async_client, admi
             session.add(f)
         await session.commit()
 
+    from types import SimpleNamespace  # noqa: PLC0415
+    from aila.modules.vulnerability.module import VulnerabilityModule  # noqa: PLC0415
+
+    module = VulnerabilityModule()
+    module_registry = SimpleNamespace(
+        first_with=lambda capability: module if capability == "fleet_severity_counts" else None,
+    )
+    async_client._transport.app.state.platform = SimpleNamespace(  # type: ignore[attr-defined]
+        runtime=SimpleNamespace(module_registry=module_registry),
+    )
+
     response = await async_client.get(
         "/topology",
         headers={"Authorization": f"Bearer {admin_token}"},

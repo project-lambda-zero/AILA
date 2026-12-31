@@ -308,11 +308,11 @@ class TestPromptLoading:
     async def test_unknown_strategy_falls_back_to_audit(self, test_db) -> None:
         text = (await _load_prompt("vulnerability_research.discovery_research")).body
         # Falls back to audit prompt for v0.3 v1 (other strategies stub)
-        assert "audit-only investigation" in text
+        assert "You are a generalist auditor." in text
 
     async def test_completely_unknown_family_also_falls_back(self, test_db) -> None:
         text = (await _load_prompt("weird.unknown_family")).body
-        assert "audit-only investigation" in text
+        assert "You are a generalist auditor." in text
 
     async def test_registered_production_version_overrides_file(self, test_db) -> None:
         """A version registered and aliased 'production' for the key is

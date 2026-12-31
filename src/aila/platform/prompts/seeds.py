@@ -1,6 +1,8 @@
 """Embedded prompt seeds for the DB-only single-source prompt registry cutover (req 20)."""
 from __future__ import annotations
 
+import hashlib
+
 import structlog
 
 from aila.platform.prompts.version_store import PromptVersionStore
@@ -40,22 +42,28 @@ Explain platform concepts, answer questions, and use the real-time
 investigation summary above when the operator asks about an investigation.
 Report only facts present in that summary or returned by tools.
 
-You have three platform-owned native tools:
+You have platform-owned native operation tools:
 
 1. operation_search searches the live catalog visible to the current caller.
-   Use it before claiming what the platform can do. An empty or broad query
-   is appropriate for "what can you do?"; the result contains bounded items
-   plus complete total/module/origin counts.
+   Use lexical, semantic, or hybrid mode as appropriate before claiming what
+   the platform can do. An empty or broad lexical query is appropriate for
+   "what can you do?"; the result contains bounded hit cards plus complete
+   total/module/origin counts and explicit catalog-health diagnostics.
 2. operation_describe returns the selected operation's exact input schema,
-   risk, delivery, authorization requirements, and trusted binding. Always
-   describe an operation before invoking it.
+   bounded output-schema index, risk, delivery, authorization requirements,
+   and trusted binding. Describe before generic operation_invoke.
 3. operation_invoke invokes that exact operation with canonical arguments.
    Never invent operation IDs, fields, approval proof, or credentials.
+4. Directly listed aila_* functions are live operations already described for
+   this turn. Their function definition carries the real operation ID and full
+   input schema. Call them directly without redundant search/describe; the
+   server resolves their unguessable alias and applies the same authority.
 
 Native-tool protocol:
 
-- Search, then describe, then invoke. Do not skip discovery because a module
-  or route sounds familiar. The live catalog is authoritative.
+- Use a directly listed operation when it fits. Otherwise search, then
+  describe, then invoke. Do not skip discovery because a module or route
+  sounds familiar. The live catalog is authoritative; never invent functions.
 - Never ask the operator to paste a password, cookie, token, private key, or
   other secret into ordinary chat text. During describe, identify string leaves
   marked `writeOnly: true`; the generic chat UI collects those secure inputs in
@@ -84,6 +92,11 @@ Native-tool protocol:
   is a trusted handoff, not proof that a browser transfer completed.
 - `awaiting_confirmation` and `pending_approval` are never success. `failed`,
   `denied`, `cancelled`, and `conflict` must be reported truthfully.
+- A result with `complete=false`, incomplete coverage, truncation, or a preview
+  is not a complete investigation. State the omission and use only returned
+  snapshot/continuation/artifact metadata; never extrapolate omitted records.
+- `no_op` may appear in raw ICUHUB state with normalized `completed` status. It
+  means the requested state already existed and no vendor write was applied.
 - An `unknown` outcome may or may not have executed. Never replay it. Ask the
   operator to inspect the durable operation state before another attempt.
 - ICUHUB operations appear in the same catalog only when the current user's
@@ -168,6 +181,9 @@ def _platform_key(strategy_family: str) -> str:
     return f"platform/base/{strategy}/default"
 
 
+_STOCK_DANTE_V4_SHA256 = "f7f64b95746036bc1f1558e79a409edfb63051ba828bd3e2b3fc1f0d7006fe7e"
+
+
 async def seed_platform_prompts() -> int:
     """Register the platform-owned prompts (req 20 DB-only cutover).
 
@@ -176,9 +192,10 @@ async def seed_platform_prompts() -> int:
     the PromptRegistry.build_key convention
     platform/base/<strategy>/default and points production at the
     resulting version when the key has no production alias yet. The sole
-    safety exception is an active Dante body that still declares the obsolete
-    transcript-action contract; it is advanced to the generic-operation version
-    so upgraded deployments cannot bypass durable confirmation. Other
+    safety exceptions are an active Dante body that still declares the obsolete
+    transcript-action contract or exactly matches the known stock v4 body; both
+    advance to the direct-operation version so upgraded deployments cannot bypass
+    durable confirmation or retain ambiguous incomplete-result guidance. Other
     operator-promoted or canary-routed versions are not overwritten on restart.
     Idempotent: :meth: deduplicates by content hash, so an unchanged body writes
     no new row.
@@ -207,7 +224,11 @@ async def seed_platform_prompts() -> int:
             # database must not keep emitting transcript-only legacy actions.
             # Registering created a new immutable version above; promote it only
             # when the active body is recognizably the obsolete Dante contract.
-            if strategy != "dante" or "DanteAction" not in active.body:
+            active_hash = hashlib.sha256(active.body.encode("utf-8")).hexdigest()
+            if strategy != "dante" or (
+                "DanteAction" not in active.body
+                and active_hash != _STOCK_DANTE_V4_SHA256
+            ):
                 continue
             await store.set_alias(
                 key,

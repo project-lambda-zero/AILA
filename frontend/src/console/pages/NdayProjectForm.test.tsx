@@ -2,6 +2,7 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { IcuHubConnection } from "../../api/icuhub";
@@ -84,9 +85,12 @@ function setFile(id: string, file: File): void {
 }
 
 async function chooseConnection(role: "vulnerable" | "patched", kind: string): Promise<void> {
+  const user = userEvent.setup();
   const select = screen.getByRole("combobox", { name: `${role} ICUHUB connection` });
-  fireEvent.change(select, { target: { value: `conn-${kind}` } });
-  await waitFor(() => expect(select).toHaveValue(`conn-${kind}`));
+  await user.click(select);
+  const option = await screen.findByRole("option", { name: `${kind}, ${kind}` });
+  await user.click(option);
+  await waitFor(() => expect(select.textContent).toContain(kind));
 }
 
 function selectIcuHub(role: "vulnerable" | "patched"): void {

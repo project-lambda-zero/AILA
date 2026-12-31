@@ -47,6 +47,7 @@ describe("IngestModal", () => {
     render(<IngestModal onClose={onClose} />);
 
     expect(screen.getByRole("dialog", { name: "add operator note" })).toBeTruthy();
+    expect(screen.getByText("Make this note available for retrieval in the selected scope.")).toBeTruthy();
     expect((screen.getByRole("button", { name: "store note" }) as HTMLButtonElement).disabled).toBe(true);
 
     fireEvent.click(screen.getByRole("combobox", { name: "scope" }));
@@ -83,7 +84,10 @@ describe("IngestModal", () => {
       reset,
     };
     render(<IngestModal onClose={onClose} />);
-    expect(screen.getByText(/note created/)).toBeTruthy();
+    expect(screen.getByText(/note stored in the selected scope/i)).toBeTruthy();
+    expect(screen.getByText("Stored namespace")).toBeTruthy();
+    expect(screen.getByText("Eligible agents can retrieve it on later turns.")).toBeTruthy();
+    expect(screen.queryByText(/will retrieve|recall.*next turn/i)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "add another" }));
     expect(reset).toHaveBeenCalledOnce();
     fireEvent.click(screen.getByRole("button", { name: "done" }));

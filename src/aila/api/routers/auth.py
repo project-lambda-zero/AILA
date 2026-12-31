@@ -367,7 +367,10 @@ async def revoke_api_key(
         HTTPException(404): If key_id not found.
         HTTPException(409): If key is already revoked.
     """
+    revoked_team_id: str | None = None
+
     async def _revoke() -> str | None:
+        nonlocal revoked_team_id
         async with async_session_scope(team_context=_admin_team_context(admin)) as session:
             record = await session.get(ApiKeyRecord, key_id)
             if record is None:
@@ -410,6 +413,7 @@ async def revoke_api_key(
                 details={"role": record.role},
             )
             await session.commit()
+            revoked_team_id = getattr(record, "team_id", None)
         return None
 
     result = await _revoke()
@@ -428,6 +432,11 @@ async def revoke_api_key(
     from aila.api.auth_cache import get_auth_cache
 
     await get_auth_cache().invalidate(f"api_key:{key_id}")
+
+    from aila.api.events import notify_stream_revalidation
+
+    for scope_team_id in {revoked_team_id, admin.team_id}:
+        notify_stream_revalidation(key_id, team_id=scope_team_id, reason="api_key_revoked")
 
     return ApiKeyRevokeResponse(key_id=key_id, revoked=True)
 

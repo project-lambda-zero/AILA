@@ -58,6 +58,7 @@ async def _seed_workspace_target(*, slug: str) -> tuple[str, str]:
             slug=slug,
             name=f"ws {slug}",
         ))
+        await uow.session.flush()
         uow.session.add(VRTargetRecord(
             id=target_id,
             workspace_id=workspace_id,
@@ -82,6 +83,7 @@ async def _seed_investigation_with_primary_branch(
             target_id=target_id,
             title="feedback-test investigation",
         ))
+        await uow.session.flush()
         uow.session.add(VRInvestigationBranchRecord(
             investigation_id=investigation_id,
             status=BranchStatus.ACTIVE.value,

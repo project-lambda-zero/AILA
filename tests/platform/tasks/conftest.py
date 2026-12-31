@@ -68,19 +68,18 @@ def redis_cleanup(redis_required: str):
 
 
 def make_sqlite_engine(db_url: str):
-    """Create an SQLite engine with only the TaskRecord table.
+    """Create an SQLite engine with task and submission-identity tables.
 
-    Registering every db_model breaks under SQLite because some Postgres-only
-    columns (TSVECTOR, pgvector Vector, etc.) have no SQLite compiler. The
-    failsafe tests only touch taskrecord, so we create that table in
-    isolation and skip the rest of the metadata.
+    Avoid SQLModel.metadata.create_all because some Postgres-only columns have
+    no SQLite compiler. Queue submission reads UserRecord to distinguish human
+    work from API-key/system work before enqueueing.
     """
-    import aila.platform.tasks.models as _tasks_models  # noqa: F401
+    import aila.platform.tasks.models as _tasks_models
+    from aila.storage.db_models import UserRecord
 
     engine = create_engine(db_url, connect_args={"check_same_thread": False})
-    # Create just the TaskRecord table -- avoid SQLModel.metadata.create_all
-    # which also tries to emit TSVECTOR columns on the knowledge table.
     _tasks_models.TaskRecord.__table__.create(engine, checkfirst=True)
+    UserRecord.__table__.create(engine, checkfirst=True)
     return engine
 
 

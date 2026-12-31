@@ -8,14 +8,14 @@
  * exact task_type list that module owns, so filtering stays server-side.
  */
 import { X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { JSX, KeyboardEvent } from "react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
-import { Field, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import {
   Pagination,
@@ -68,6 +68,14 @@ function splitCommaOr(raw: string): string[] {
     .filter(Boolean);
 }
 
+function localDayBoundary(date: string, daysAfter: number = 0): string | undefined {
+  if (!date) return undefined;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!match) return undefined;
+  const [, year, month, day] = match;
+  return new Date(Number(year), Number(month) - 1, Number(day) + daysAfter).toISOString();
+}
+
 function buildQuery(f: DetailFilters, offset: number): LlmLogQuery {
   const model = splitCommaOr(f.model);
   const status = splitCommaOr(f.status);
@@ -78,8 +86,8 @@ function buildQuery(f: DetailFilters, offset: number): LlmLogQuery {
     task_type: f.taskType.length ? f.taskType : undefined,
     status: status.length ? status : undefined,
     user_id: f.userId || undefined,
-    timestamp_since: f.since ? `${f.since}T00:00:00` : undefined,
-    timestamp_until: f.until ? `${f.until}T23:59:59` : undefined,
+    timestamp_since: localDayBoundary(f.since),
+    timestamp_until: localDayBoundary(f.until, 1),
     cost_usd_min: f.costMin || undefined,
     cost_usd_max: f.costMax || undefined,
   };
@@ -97,9 +105,14 @@ export default function CostDetail(props: CostDetailProps): JSX.Element {
   const [offset, setOffset] = useState<number>(0);
   const [selectedRun, setSelectedRun] = useState<string | null>(null);
   const [moduleSel, setModuleSel] = useState<string>("");
+  const [rangeErrors, setRangeErrors] = useState<{ since?: string; until?: string; costMin?: string; costMax?: string }>({});
+  const sinceRef = useRef<HTMLInputElement>(null);
+  const costMinRef = useRef<HTMLInputElement>(null);
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || "local time";
 
   useEffect(() => {
     setDraft(filters);
+    setRangeErrors({});
     setOffset(0);
   }, [filters]);
 
@@ -145,6 +158,32 @@ export default function CostDetail(props: CostDetailProps): JSX.Element {
   const rangeEnd = offset + items.length;
   const pageSummary = `${rangeStart}–${rangeEnd} of ${fmtInt(total)} · known ${fmtUsd(knownCost)} · configured ${fmtUsd(totalCost)}${legacyTotalText}${unpricedTotalText}${unknownPricingTotalText}`;
 
+  const applyFilters = (): void => {
+    const errors: typeof rangeErrors = {};
+    if (draft.since && draft.until && draft.since > draft.until) {
+      const message = "Start date must be on or before the end date.";
+      errors.since = message;
+      errors.until = message;
+    }
+    if (draft.costMin !== "" && draft.costMax !== "" && Number(draft.costMin) > Number(draft.costMax)) {
+      const message = "Minimum cost must be less than or equal to maximum cost.";
+      errors.costMin = message;
+      errors.costMax = message;
+    }
+    setRangeErrors(errors);
+    if (errors.since) {
+      sinceRef.current?.focus();
+      return;
+    }
+    if (errors.costMin) {
+      costMinRef.current?.focus();
+      return;
+    }
+    onFilters(draft);
+  };
+
+  const clearRangeErrors = (): void => setRangeErrors({});
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       <section className="flex flex-none flex-col overflow-hidden rounded-lg border border-border bg-card">
@@ -158,6 +197,7 @@ export default function CostDetail(props: CostDetailProps): JSX.Element {
               <FieldLabel htmlFor="cost-filter-model">model</FieldLabel>
               <Input id="cost-filter-model" placeholder="claude-*, gpt-4o (comma OR)" value={draft.model}
                 onChange={(event) => setDraft({ ...draft, model: event.target.value })} />
+              <FieldDescription>Comma-separated model IDs. * matches any characters; use \* for a literal asterisk.</FieldDescription>
             </Field>
             <Field>
               <FieldLabel htmlFor="cost-filter-task-type">task_type</FieldLabel>
@@ -197,31 +237,35 @@ export default function CostDetail(props: CostDetailProps): JSX.Element {
             </Field>
             <Field>
               <FieldLabel htmlFor="cost-filter-since">since</FieldLabel>
-              <Input id="cost-filter-since" type="date" value={draft.since}
-                onChange={(event) => setDraft({ ...draft, since: event.target.value })} />
+              <Input ref={sinceRef} id="cost-filter-since" type="date" value={draft.since} aria-invalid={Boolean(rangeErrors.since)} aria-describedby={rangeErrors.since ? "cost-filter-since-error" : undefined}
+                onChange={(event) => { setDraft({ ...draft, since: event.target.value }); clearRangeErrors(); }} />
+              {rangeErrors.since ? <p id="cost-filter-since-error" className="text-xs text-destructive" role="alert">{rangeErrors.since}</p> : null}
             </Field>
             <Field>
               <FieldLabel htmlFor="cost-filter-until">until</FieldLabel>
-              <Input id="cost-filter-until" type="date" value={draft.until}
-                onChange={(event) => setDraft({ ...draft, until: event.target.value })} />
+              <Input id="cost-filter-until" type="date" value={draft.until} aria-invalid={Boolean(rangeErrors.until)} aria-describedby={rangeErrors.until ? "cost-filter-until-error" : undefined}
+                onChange={(event) => { setDraft({ ...draft, until: event.target.value }); clearRangeErrors(); }} />
+              {rangeErrors.until ? <p id="cost-filter-until-error" className="text-xs text-destructive" role="alert">{rangeErrors.until}</p> : null}
             </Field>
             <Field>
               <FieldLabel htmlFor="cost-filter-min">cost min ($)</FieldLabel>
-              <Input id="cost-filter-min" type="number" step="0.0001" min="0" value={draft.costMin}
-                onChange={(event) => setDraft({ ...draft, costMin: event.target.value })} />
+              <Input ref={costMinRef} id="cost-filter-min" type="number" step="0.0001" min="0" value={draft.costMin} aria-invalid={Boolean(rangeErrors.costMin)} aria-describedby={rangeErrors.costMin ? "cost-filter-min-error" : undefined}
+                onChange={(event) => { setDraft({ ...draft, costMin: event.target.value }); clearRangeErrors(); }} />
+              {rangeErrors.costMin ? <p id="cost-filter-min-error" className="text-xs text-destructive" role="alert">{rangeErrors.costMin}</p> : null}
             </Field>
             <Field>
               <FieldLabel htmlFor="cost-filter-max">cost max ($)</FieldLabel>
-              <Input id="cost-filter-max" type="number" step="0.0001" min="0" value={draft.costMax}
-                onChange={(event) => setDraft({ ...draft, costMax: event.target.value })} />
+              <Input id="cost-filter-max" type="number" step="0.0001" min="0" value={draft.costMax} aria-invalid={Boolean(rangeErrors.costMax)} aria-describedby={rangeErrors.costMax ? "cost-filter-max-error" : undefined}
+                onChange={(event) => { setDraft({ ...draft, costMax: event.target.value }); clearRangeErrors(); }} />
+              {rangeErrors.costMax ? <p id="cost-filter-max-error" className="text-xs text-destructive" role="alert">{rangeErrors.costMax}</p> : null}
             </Field>
           </div>
           <div className="flex flex-wrap items-center gap-2 pt-3">
-            <Button onClick={() => onFilters(draft)}>apply</Button>
-            <Button variant="outline" onClick={() => { setModuleSel(""); onFilters(EMPTY_DETAIL_FILTERS); }}>reset</Button>
+            <Button onClick={applyFilters}>apply</Button>
+            <Button variant="outline" onClick={() => { setModuleSel(""); setRangeErrors({}); onFilters(EMPTY_DETAIL_FILTERS); }}>reset</Button>
             <Badge variant="outline">module options: top of {fmtInt(disc.data?.items.length ?? 0)} recent calls</Badge>
             <span className="text-[13px] tracking-[0.03em] text-muted-foreground">
-              module list derived from recent activity (200-row window).
+              module list derived from recent activity (200-row window). Dates use {timeZone}; the end date includes the whole day.
             </span>
           </div>
         </div>

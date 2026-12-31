@@ -47,15 +47,18 @@ def test_platform_claim_verifier_prompts_load_from_registry() -> None:
     assert verdict.count("\n") > 50
 
 
-def test_vr_migrated_prompts_load_from_registry() -> None:
+async def test_vr_migrated_prompts_load_from_registry() -> None:
     from aila.modules.vr.agents.narrative_agent import (
         _load_system_prompt as vr_narrative_prompt,
     )
     from aila.modules.vr.agents.synthesis_agent import (
         _load_system_prompt as vr_synthesis_prompt,
     )
+    from aila.modules.vr.agents.vuln_researcher import seed_prompt_versions
     from aila.modules.vr.apk_static.seed import _load_prompt_template as apk_seed
     from aila.modules.vr.masvs.seed import _load_prompt_template as masvs_seed
+
+    await seed_prompt_versions()
 
     assert vr_narrative_prompt().startswith(
         "You are the narrative writer for the AILA vulnerability-research",
@@ -85,13 +88,19 @@ def test_malware_migrated_prompts_load_from_registry() -> None:
     )
 
 
-def test_rule59_report_writer_prompts_load_from_registry() -> None:
+async def test_rule59_report_writer_prompts_load_from_registry() -> None:
+    from aila.modules.forensics.agents.investigator import (
+        seed_prompt_versions as seed_forensics_prompts,
+    )
     from aila.modules.forensics.workflow.states.collectors.network import (
         _load_commentary_system_prompt,
     )
+    from aila.modules.vr.agents.vuln_researcher import seed_prompt_versions
     from aila.modules.vr.reporting.poc_writer import PocWriter
     from aila.modules.vr.reporting.writer_agent import ReportWriter
 
+    await seed_prompt_versions()
+    await seed_forensics_prompts()
     poc = PocWriter._system_prompt()
     rep = ReportWriter._system_prompt()
     comm = _load_commentary_system_prompt()
@@ -120,10 +129,10 @@ async def test_vr_seed_registers_rule58_migration_keys() -> None:
     await seed_prompt_versions()
 
     expected: tuple[tuple[str, str], ...] = (
-        ("vr/narrative/base", vr_narrative_prompt()),
-        ("vr/synthesis/base", vr_synthesis_prompt()),
-        ("vr/apk_static_seed/base", apk_seed()),
-        ("vr/masvs_seed/base", masvs_seed()),
+        ("vr/base/narrative/default", vr_narrative_prompt()),
+        ("vr/base/synthesis/default", vr_synthesis_prompt()),
+        ("vr/base/apk_static_seed/default", apk_seed()),
+        ("vr/base/masvs_seed/default", masvs_seed()),
     )
     for key, body in expected:
         rec = await _PROMPT_VERSION_STORE.resolve(key, alias="production")
@@ -146,8 +155,8 @@ async def test_malware_seed_registers_rule58_migration_keys() -> None:
     await seed_prompt_versions()
 
     expected: tuple[tuple[str, str], ...] = (
-        ("malware/narrative/base", mw_narrative_prompt()),
-        ("malware/synthesis/base", mw_synthesis_prompt()),
+        ("malware/base/narrative/default", mw_narrative_prompt()),
+        ("malware/base/synthesis/default", mw_synthesis_prompt()),
     )
     for key, body in expected:
         rec = await _PROMPT_VERSION_STORE.resolve(key, alias="production")
@@ -171,10 +180,10 @@ async def test_platform_claim_verifier_prompts_land_via_module_seed() -> None:
 
     await seed_prompt_versions()
     ext = await _PROMPT_VERSION_STORE.resolve(
-        "platform/claim_verifier/extractor", alias="production",
+        "platform/base/claim_verifier_extractor/default", alias="production",
     )
     verd = await _PROMPT_VERSION_STORE.resolve(
-        "platform/claim_verifier/verdict", alias="production",
+        "platform/base/claim_verifier_verdict/default", alias="production",
     )
     assert ext is not None and ext.body == _load_extractor_prompt()
     assert verd is not None and verd.body == _load_verdict_prompt()

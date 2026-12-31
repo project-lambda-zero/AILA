@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { memo, useId, useMemo, useState } from "react";
 import type { JSX } from "react";
 
 import { Badge } from "@/components/ui/badge";
@@ -202,24 +202,33 @@ function RawJsonDisclosure({ value }: { value: unknown }): JSX.Element {
   );
 }
 
-function CollectionToggle({ id, expanded, count, noun, onToggle }: {
+function CollectionToggle({ id, visibleCount, count, step, noun, onChange }: {
   id: string;
-  expanded: boolean;
+  visibleCount: number;
   count: number;
+  step: number;
   noun: string;
-  onToggle: () => void;
+  onChange: (next: number) => void;
 }): JSX.Element {
+  const expanded = visibleCount >= count;
   return (
-    <Button type="button" variant="ghost" size="sm" aria-expanded={expanded} aria-controls={id} onClick={onToggle}>
-      {expanded ? `Show fewer ${noun}` : `Show all ${count} ${noun}`}
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      aria-expanded={expanded}
+      aria-controls={id}
+      onClick={() => onChange(expanded ? Math.min(step, count) : Math.min(count, visibleCount + step))}
+    >
+      {expanded ? `Show fewer ${noun}` : `Show next ${Math.min(step, count - visibleCount)} ${noun} (${count - visibleCount} remaining)`}
     </Button>
   );
 }
 
 function PrimitiveBadges({ values, label }: { values: unknown[]; label: string }): JSX.Element {
-  const [expanded, setExpanded] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(MAX_ITEMS);
   const listId = useId();
-  const shown = expanded ? values : values.slice(0, MAX_ITEMS);
+  const shown = values.slice(0, visibleCount);
   return (
     <div className="min-w-0">
       <span id={listId} className="inline-flex max-w-full flex-wrap gap-1" aria-label={label}>
@@ -234,7 +243,7 @@ function PrimitiveBadges({ values, label }: { values: unknown[]; label: string }
         ))}
       </span>
       {values.length > MAX_ITEMS ? (
-        <CollectionToggle id={listId} expanded={expanded} count={values.length} noun="items" onToggle={() => setExpanded((current) => !current)} />
+        <CollectionToggle id={listId} visibleCount={visibleCount} count={values.length} step={MAX_ITEMS} noun="items" onChange={setVisibleCount} />
       ) : null}
     </div>
   );
@@ -246,9 +255,9 @@ function StructuredList({ values, label, depth, detail }: {
   depth: number;
   detail: boolean;
 }): JSX.Element {
-  const [expanded, setExpanded] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(MAX_ITEMS);
   const listId = useId();
-  const shown = expanded ? values : values.slice(0, MAX_ITEMS);
+  const shown = values.slice(0, visibleCount);
   const listDepth = detail ? depth + 1 : depth;
   return (
     <div className="min-w-0">
@@ -265,7 +274,7 @@ function StructuredList({ values, label, depth, detail }: {
         ))}
       </ol>
       {values.length > MAX_ITEMS ? (
-        <CollectionToggle id={listId} expanded={expanded} count={values.length} noun="items" onToggle={() => setExpanded((current) => !current)} />
+        <CollectionToggle id={listId} visibleCount={visibleCount} count={values.length} step={MAX_ITEMS} noun="items" onChange={setVisibleCount} />
       ) : null}
     </div>
   );
@@ -278,15 +287,15 @@ function RecordTable({ rows, nonObjectItems, label, depth, detail }: {
   depth: number;
   detail: boolean;
 }): JSX.Element {
-  const [allRows, setAllRows] = useState(false);
-  const [allColumns, setAllColumns] = useState(false);
+  const [visibleRowCount, setVisibleRowCount] = useState(detail ? DETAIL_MAX_TABLE_ROWS : MAX_ITEMS);
+  const [visibleColumnCount, setVisibleColumnCount] = useState(detail ? DETAIL_MAX_TABLE_COLUMNS : MAX_TABLE_COLUMNS);
   const tableId = useId();
-  const visibleRecords = rows.map((item) => Object.fromEntries(structuredEntries(item ?? {})));
-  const availableColumns = unionKeys(visibleRecords);
+  const visibleRecords = useMemo(() => rows.map((item) => Object.fromEntries(structuredEntries(item ?? {}))), [rows]);
+  const availableColumns = useMemo(() => unionKeys(visibleRecords), [visibleRecords]);
   const maxColumns = detail ? DETAIL_MAX_TABLE_COLUMNS : MAX_TABLE_COLUMNS;
   const maxRows = detail ? DETAIL_MAX_TABLE_ROWS : MAX_ITEMS;
-  const columns = allColumns ? availableColumns : availableColumns.slice(0, maxColumns);
-  const shown = allRows ? visibleRecords : visibleRecords.slice(0, maxRows);
+  const columns = availableColumns.slice(0, visibleColumnCount);
+  const shown = visibleRecords.slice(0, visibleRowCount);
   const tableLabel = detail ? "Structured records" : label;
   if (columns.length === 0) return <MissingValue>No fields</MissingValue>;
 
@@ -296,7 +305,7 @@ function RecordTable({ rows, nonObjectItems, label, depth, detail }: {
   })));
   const table = (
     <Table id={tableId} aria-label={tableLabel} className="bg-card text-[13px] text-card-foreground">
-      {!detail && !allRows && visibleRecords.length > maxRows ? <TableCaption>{maxRows} / {visibleRecords.length}</TableCaption> : null}
+      {visibleRecords.length > maxRows ? <TableCaption>Showing {shown.length} of {visibleRecords.length} rows</TableCaption> : null}
       <TableHeader>
         <TableRow>
           {columns.map((key) => (
@@ -348,10 +357,10 @@ function RecordTable({ rows, nonObjectItems, label, depth, detail }: {
   const controls = visibleRecords.length > maxRows || availableColumns.length > maxColumns ? (
     <div className="flex flex-wrap gap-1">
       {visibleRecords.length > maxRows ? (
-        <CollectionToggle id={tableId} expanded={allRows} count={visibleRecords.length} noun="rows" onToggle={() => setAllRows((current) => !current)} />
+        <CollectionToggle id={tableId} visibleCount={visibleRowCount} count={visibleRecords.length} step={maxRows} noun="rows" onChange={setVisibleRowCount} />
       ) : null}
       {availableColumns.length > maxColumns ? (
-        <CollectionToggle id={tableId} expanded={allColumns} count={availableColumns.length} noun="fields" onToggle={() => setAllColumns((current) => !current)} />
+        <CollectionToggle id={tableId} visibleCount={visibleColumnCount} count={availableColumns.length} step={maxColumns} noun="fields" onChange={setVisibleColumnCount} />
       ) : null}
     </div>
   ) : null;
@@ -386,10 +395,10 @@ function StructuredFields({ record, label, depth, detail }: {
   depth: number;
   detail: boolean;
 }): JSX.Element {
-  const [expanded, setExpanded] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(MAX_FIELDS);
   const fieldsId = useId();
   const allEntries = structuredEntries(record);
-  const entries = expanded ? allEntries : allEntries.slice(0, MAX_FIELDS);
+  const entries = allEntries.slice(0, visibleCount);
   if (allEntries.length === 0) return <MissingValue>No fields</MissingValue>;
   return (
     <div className="min-w-0">
@@ -427,7 +436,7 @@ function StructuredFields({ record, label, depth, detail }: {
         })}
       </dl>
       {allEntries.length > MAX_FIELDS ? (
-        <CollectionToggle id={fieldsId} expanded={expanded} count={allEntries.length} noun="fields" onToggle={() => setExpanded((current) => !current)} />
+        <CollectionToggle id={fieldsId} visibleCount={visibleCount} count={allEntries.length} step={MAX_FIELDS} noun="fields" onChange={setVisibleCount} />
       ) : null}
     </div>
   );
@@ -439,6 +448,33 @@ interface StructuredDataProps {
   depth?: number;
   /** Detail panels retain their denser chips, row/column notices, and depth cap. */
   detail?: boolean;
+}
+
+const PARSED_JSON_CACHE = new Map<string, Record<string, unknown> | unknown[]>();
+const PARSED_JSON_CACHE_LIMIT = 256;
+
+function parseStructuredJson(value: string): unknown {
+  const cached = PARSED_JSON_CACHE.get(value);
+  if (cached) {
+    // Refresh insertion order so a busy live feed does not evict visible rows.
+    PARSED_JSON_CACHE.delete(value);
+    PARSED_JSON_CACHE.set(value, cached);
+    return cached;
+  }
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (asRecord(parsed) !== null || Array.isArray(parsed)) {
+      if (PARSED_JSON_CACHE.size >= PARSED_JSON_CACHE_LIMIT) {
+        const oldest = PARSED_JSON_CACHE.keys().next().value;
+        if (typeof oldest === "string") PARSED_JSON_CACHE.delete(oldest);
+      }
+      PARSED_JSON_CACHE.set(value, parsed as Record<string, unknown> | unknown[]);
+      return parsed;
+    }
+  } catch {
+    // Malformed JSON-like evidence remains readable source text.
+  }
+  return value;
 }
 
 function StructuredDataView({
@@ -454,12 +490,7 @@ function StructuredDataView({
     const head = value.trimStart();
     if (head.startsWith("{") || head.startsWith("[")) {
       jsonContainer = true;
-      try {
-        const parsed: unknown = JSON.parse(value);
-        if (asRecord(parsed) !== null || Array.isArray(parsed)) renderedValue = parsed;
-      } catch {
-        // Malformed JSON-like evidence remains readable source text.
-      }
+      renderedValue = parseStructuredJson(value);
     }
   }
 
@@ -500,7 +531,7 @@ function StructuredDataView({
   return <StructuredFields record={record ?? {}} label={label} depth={depth} detail={detail} />;
 }
 
-export function StructuredData({
+export const StructuredData = memo(function StructuredData({
   value,
   label = "Structured data",
   depth = 0,
@@ -514,5 +545,5 @@ export function StructuredData({
       <RawJsonDisclosure value={value} />
     </div>
   );
-}
+});
 

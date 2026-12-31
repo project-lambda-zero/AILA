@@ -8,7 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { CRON_PRESETS, WEEKDAY_NAMES, formatFireTime, humanizeCron, nextRuns } from "../pages/cronPreview";
+import { CRON_PRESETS, formatFireTime, humanizeCron, nextRuns, weekdayNames } from "../pages/cronPreview";
 
 export interface ScheduleState {
   presetId: string;
@@ -63,7 +63,7 @@ export function SchedulePicker({
         <Select value={st.presetId} onValueChange={(value) => {
           if (value !== null) onChange({ presetId: value });
         }}>
-          <SelectTrigger id="schedule-preset" aria-label="preset" className="w-full font-mono text-[13px]">
+          <SelectTrigger id="schedule-preset" aria-label="preset" className="w-full font-mono text-sm">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -89,7 +89,7 @@ export function SchedulePicker({
                   const [hours, minutes] = event.target.value.split(":");
                   onChange({ hour: Number(hours) || 0, minute: Number(minutes) || 0 });
                 }}
-                className="font-mono text-[13px]"
+                className="font-mono text-sm"
               />
             </Field>
           ) : null}
@@ -99,11 +99,11 @@ export function SchedulePicker({
               <Select value={String(st.weekday)} onValueChange={(value) => {
                 if (value !== null) onChange({ weekday: Number(value) });
               }}>
-                <SelectTrigger id="schedule-weekday" aria-label="weekday" className="w-full font-mono text-[13px]">
+                <SelectTrigger id="schedule-weekday" aria-label="weekday" className="w-full font-mono text-sm">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {WEEKDAY_NAMES.map((name, index) => (
+                  {weekdayNames().map((name, index) => (
                     <SelectItem key={name} value={String(index)}>
                       {name}
                     </SelectItem>
@@ -125,7 +125,7 @@ export function SchedulePicker({
                   const value = Number(event.target.value);
                   onChange({ dayOfMonth: Number.isFinite(value) ? Math.max(1, Math.min(28, value)) : 1 });
                 }}
-                className="font-mono text-[13px]"
+                className="font-mono text-sm"
               />
             </Field>
           ) : null}
@@ -139,7 +139,7 @@ export function SchedulePicker({
             value={st.customExpr}
             placeholder="0 9 * * 1-5"
             onChange={(event): void => onChange({ customExpr: event.target.value })}
-            className="font-mono text-[13px]"
+            className="font-mono text-sm"
           />
           <FieldDescription>
             the server (croniter) is still the validator. this preview understands the common shapes; anything more exotic still submits and the server will accept or reject it on POST.
@@ -151,7 +151,7 @@ export function SchedulePicker({
           <CardTitle className="text-xs uppercase tracking-[0.14em] text-muted-foreground">resolved schedule</CardTitle>
         </CardHeader>
         <CardContent>
-          <dl className="automation-schedule-preview grid grid-cols-[110px_minmax(0,1fr)] gap-x-3 gap-y-1 text-[13px]">
+          <dl className="automation-schedule-preview grid grid-cols-[110px_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
             <dt className="text-muted-foreground">cron</dt>
             <dd className="min-w-0 break-all font-mono text-foreground">{expr || "—"}</dd>
             <dt className="text-muted-foreground">in plain english</dt>

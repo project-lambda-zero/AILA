@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import os
 from datetime import UTC, datetime
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import pytest_asyncio
@@ -30,6 +30,16 @@ from aila.platform.llm.human_cost import _DEFAULT_HOURLY_RATE, HumanCostEstimate
 from aila.storage.database import async_session_scope
 
 _UTC = UTC
+
+
+@pytest.fixture(autouse=True)
+def _stub_human_cost_prompt():
+    with patch(
+        "aila.platform.llm.human_cost._load_human_cost_prompt",
+        return_value="Estimate human-equivalent effort.",
+    ):
+        yield
+
 
 TEST_DB_URL: str = os.environ.get(
     "AILA_TEST_DATABASE_URL",

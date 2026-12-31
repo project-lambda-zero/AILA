@@ -50,6 +50,7 @@ export function applyTheme(name: string): void {
   root.classList.toggle("dark", mode === "dark");
   root.dataset.theme = slugifyTheme(themeName);
   root.dataset.mode = mode;
+  root.dataset.agThemeMode = mode;
 
   try {
     localStorage.setItem(STORAGE_KEY, themeName);

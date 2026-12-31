@@ -50,6 +50,9 @@ from aila.platform.services.icuhub import (
 from .errors import OperationCatalogDriftError, OperationCatalogUnavailableError
 from .models import (
     McpOperationBinding,
+    OperationCatalogIssue,
+    OperationCompleteness,
+    OperationConnection,
     OperationContext,
     OperationDescriptor,
     OperationError,
@@ -127,6 +130,7 @@ _STATE_ALIASES = {
     "cancelled": "cancelled",
     "canceled": "cancelled",
     "conflict": "conflict",
+    "no_op": "completed",
     "unknown": "unknown",
 }
 _PENDING_STATES = frozenset({"pending", "queued", "running", "pending_approval"})
@@ -177,16 +181,196 @@ def _spec_fingerprint(spec: Mapping[str, Any]) -> str:
     ).hexdigest()
 
 
+def _approved_catalog_hash(specs: list[dict[str, Any]]) -> str:
+    """Match the admin approval pin over the exact callable tool policy."""
+
+    payload = [
+        {
+            "name": str(spec.get("name") or ""),
+            "params": [
+                {
+                    "name": str(param.get("name") or ""),
+                    "type": str(param.get("type") or "any"),
+                    "required": bool(param.get("required")),
+                    **({"default": param["default"]} if "default" in param else {}),
+                }
+                for param in sorted(
+                    spec.get("params") or [],
+                    key=lambda item: str(item.get("name") or ""),
+                )
+                if isinstance(param, Mapping)
+            ],
+            "inputSchema": spec.get("inputSchema") or {},
+            "outputSchema": spec.get("outputSchema"),
+            "annotations": spec.get("annotations") or {},
+            "_meta": spec.get("_meta") or {},
+        }
+        for spec in sorted(specs, key=lambda item: str(item.get("name") or ""))
+    ]
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+_COMPLETENESS_KEYS = frozenset({
+    "coverage",
+    "query_plan",
+    "page",
+    "snapshot_id",
+    "total",
+    "total_count",
+    "total_returned",
+    "next_offset",
+    "artifacts",
+    "continuation",
+    "export_id",
+    "row_count",
+    "byte_count",
+    "sha256",
+    "expires_at",
+})
+
+
+def _completeness_projection(value: Any) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        return {}
+    return {
+        key: copy.deepcopy(value[key])
+        for key in _COMPLETENESS_KEYS
+        if key in value
+    }
+
+
+def _contains_truncation(value: Any, *, depth: int = 0) -> bool:
+    if depth > 8:
+        return False
+    if isinstance(value, Mapping):
+        if value.get("truncated") is True or value.get("complete") is False:
+            return True
+        return any(
+            _contains_truncation(item, depth=depth + 1)
+            for key, item in value.items()
+            if key in {"result", "coverage", "_mcp_structured", "data"}
+        )
+    return False
+
+
 def _bounded(value: Any) -> Any:
     safe = redact_icuhub_sensitive(value)
     encoded = _canonical_json(safe)
     if len(encoded) <= _MAX_RESULT_CHARS:
         return safe
-    return {
+    digest = hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+    result = safe.get("result") if isinstance(safe, Mapping) else None
+    projected_result: dict[str, Any] = {
+        "complete": False,
         "truncated": True,
-        "sha256": hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
-        "preview": encoded[: _MAX_RESULT_CHARS - 256],
+        "sha256": digest,
+        "preview": {
+            "encoding": "canonical_json_prefix",
+            "text": encoded[: 16 * 1024],
+            "complete": False,
+        },
     }
+    projected_result.update(_completeness_projection(result))
+    output: dict[str, Any] = {}
+    if isinstance(safe, Mapping):
+        for key in (
+            "status", "state", "action_id", "correlation_id", "outcome",
+            "recovery", "automatic_replay",
+        ):
+            if key in safe:
+                output[key] = safe[key]
+    output.update({
+        "complete": False,
+        "truncated": True,
+        "sha256": digest,
+        "result": projected_result,
+    })
+    return output
+
+
+def _result_completeness(raw: Mapping[str, Any], data: Any) -> OperationCompleteness | None:
+    if not _contains_truncation(raw) and not _contains_truncation(data):
+        return None
+    result = raw.get("result")
+    result = result if isinstance(result, Mapping) else {}
+    coverage = result.get("coverage")
+    coverage = coverage if isinstance(coverage, Mapping) else {}
+    reason_value = coverage.get("reason")
+    reason = (
+        _safe_text(reason_value, limit=120)
+        if reason_value
+        else "incomplete_coverage" if coverage.get("complete") is False else "result_truncated"
+    )
+    digest = data.get("sha256") if isinstance(data, Mapping) else None
+    if not isinstance(digest, str) and isinstance(result.get("sha256"), str):
+        digest = result["sha256"]
+    artifacts = result.get("artifacts")
+    if not isinstance(artifacts, list) and isinstance(raw.get("artifacts"), list):
+        artifacts = raw["artifacts"]
+    safe_artifacts = [
+        copy.deepcopy(dict(redact_icuhub_sensitive(item)))
+        for item in (artifacts or [])[:8]
+        if isinstance(item, Mapping)
+    ]
+    continuation = result.get("continuation")
+    if not isinstance(continuation, Mapping):
+        continuation = raw.get("continuation")
+    continuation_output = (
+        copy.deepcopy(dict(redact_icuhub_sensitive(continuation)))
+        if isinstance(continuation, Mapping)
+        else None
+    )
+    page = result.get("page")
+    snapshot_id = result.get("snapshot_id")
+    if (
+        continuation_output is None
+        and isinstance(page, Mapping)
+        and isinstance(page.get("next_offset"), int)
+        and isinstance(snapshot_id, str)
+    ):
+        continuation_output = {
+            "operation": "read_incident_page",
+            "snapshot_id": snapshot_id,
+            "offset": page["next_offset"],
+            "limit": page.get("limit"),
+        }
+    if len(_canonical_json(safe_artifacts)) > 16 * 1024:
+        safe_artifacts = []
+    if (
+        continuation_output is not None
+        and len(_canonical_json(continuation_output)) > 16 * 1024
+    ):
+        continuation_output = None
+    if not isinstance(digest, str) or len(digest) != 64 or any(
+        char not in "0123456789abcdef" for char in digest
+    ):
+        digest = None
+    return OperationCompleteness(
+        complete=False,
+        reason=reason,
+        truncated=(
+            reason == "result_truncated"
+            or (isinstance(data, Mapping) and data.get("truncated") is True)
+            or result.get("truncated") is True
+        ),
+        sha256=digest if isinstance(digest, str) else None,
+        artifacts=safe_artifacts,
+        continuation=continuation_output,
+    )
+
+
+def _finalize_raw_result(
+    descriptor: OperationDescriptor,
+    raw: Mapping[str, Any],
+    *,
+    personal: bool,
+) -> OperationResult:
+    result = _result_from_raw(descriptor, raw, personal=personal)
+    completeness = _result_completeness(raw, result.data)
+    if completeness is not None:
+        result = result.model_copy(update={"completeness": completeness})
+    return result
 
 
 def _safe_text(value: Any, *, limit: int) -> str:
@@ -240,6 +424,28 @@ def _schema_for_descriptor(schema: Any) -> dict[str, Any] | None:
     return copy.deepcopy(dict(schema))
 
 
+def _validate_schema_examples(
+    schema: Any,
+    *,
+    tool_name: str,
+    schema_kind: str,
+) -> None:
+    if not isinstance(schema, Mapping) or "examples" not in schema:
+        return
+    examples = schema.get("examples")
+    if not isinstance(examples, list) or len(examples) > 16:
+        raise IcuHubSchemaError(
+            f"MCP tool {tool_name!r} {schema_kind} examples must be a bounded array"
+        )
+    for example in examples:
+        try:
+            validate_with_schema(example, schema)
+        except IcuHubSchemaError as exc:
+            raise IcuHubSchemaError(
+                f"MCP tool {tool_name!r} has an invalid {schema_kind} example"
+            ) from exc
+
+
 def _normalized_specs(raw_specs: Any) -> list[dict[str, Any]]:
     if not isinstance(raw_specs, list):
         raise IcuHubSchemaError("MCP catalog did not return a tools array")
@@ -271,6 +477,8 @@ def _normalized_specs(raw_specs: Any) -> list[dict[str, Any]]:
         if not isinstance(input_schema, Mapping) or input_schema.get("type") != "object":
             raise IcuHubSchemaError(f"MCP tool {name!r} has no object input schema")
         _schema_for_descriptor(spec.get("outputSchema"))
+        _validate_schema_examples(input_schema, tool_name=name, schema_kind="input")
+        _validate_schema_examples(spec.get("outputSchema"), tool_name=name, schema_kind="output")
         try:
             _canonical_json(spec)
         except (TypeError, ValueError) as exc:
@@ -279,21 +487,92 @@ def _normalized_specs(raw_specs: Any) -> list[dict[str, Any]]:
     return normalized
 
 
+def _icuhub_metadata(spec: Mapping[str, Any]) -> Mapping[str, Any]:
+    """Return only the documented namespaced, nonsecret ICUHUB metadata."""
+
+    meta = spec.get("_meta")
+    if not isinstance(meta, Mapping):
+        return {}
+    namespaced = meta.get("icuhub")
+    return namespaced if isinstance(namespaced, Mapping) else {}
+
+
+def _bounded_string_list(value: Any, *, item_limit: int = 500) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    output: list[str] = []
+    for item in value[:64]:
+        if not isinstance(item, str):
+            continue
+        text = _safe_text(item, limit=item_limit).strip()
+        if text and text not in output:
+            output.append(text)
+    return output
+
+
+def _connection_metadata(meta: Mapping[str, Any]) -> OperationConnection | None:
+    raw = meta.get("connection")
+    if not isinstance(raw, Mapping):
+        return None
+    kind = _safe_text(raw.get("kind"), limit=128).strip() if isinstance(raw.get("kind"), str) else ""
+    slug = _safe_text(raw.get("slug"), limit=200).strip() if isinstance(raw.get("slug"), str) else ""
+    if not kind or not slug:
+        return None
+    display_name = _safe_text(raw.get("display_name"), limit=240).strip() if isinstance(raw.get("display_name"), str) else ""
+    manifest_version = _safe_text(raw.get("manifest_version"), limit=80).strip() if isinstance(raw.get("manifest_version"), str) else ""
+    health_status = _safe_text(raw.get("health_status"), limit=80).strip() if isinstance(raw.get("health_status"), str) else ""
+    return OperationConnection(
+        kind=kind,
+        slug=slug,
+        display_name=display_name,
+        manifest_version=manifest_version or None,
+        health_status=health_status or None,
+    )
+
+
+def _intent_examples(meta: Mapping[str, Any]) -> list[str]:
+    raw = meta.get("intent_examples")
+    if not isinstance(raw, list):
+        return []
+    examples: list[str] = []
+    for item in raw[:32]:
+        value = item
+        if isinstance(item, Mapping):
+            value = item.get("intent") or item.get("example")
+        if not isinstance(value, str):
+            continue
+        text = _safe_text(value, limit=500).strip()
+        if text and text not in examples:
+            examples.append(text)
+    return examples
+
+
 def _effect(spec: Mapping[str, Any], *, personal: bool) -> tuple[str, str, str | None, bool]:
     annotations = spec.get("annotations")
     annotations = annotations if isinstance(annotations, Mapping) else {}
     destructive = annotations.get("destructiveHint") is True
-    read_only = annotations.get("readOnlyHint") is True and not destructive
+    replay_safe = annotations.get("readOnlyHint") is True and not destructive
+    declared_risk = _icuhub_metadata(spec).get("risk")
+    sensitive_read = replay_safe and declared_risk == "sensitive"
     if destructive:
         risk, approval = "destructive", "always"
-    elif read_only:
+    elif sensitive_read:
+        # Approval and replay safety are independent: an export can be
+        # idempotent while still requiring an operator's durable confirmation.
+        risk, approval = "sensitive", "always"
+    elif replay_safe:
         risk, approval = "read", "never"
     elif annotations.get("openWorldHint") is True:
         risk, approval = "external", "consequential"
     else:
         risk, approval = "write", "consequential"
-    required_role = ROLE_OPERATOR if not read_only or not personal else None
-    return risk, approval, required_role, read_only
+    required_role = ROLE_OPERATOR if not replay_safe or sensitive_read or not personal else None
+    return risk, approval, required_role, replay_safe
+
+
+def _replay_safe(descriptor: OperationDescriptor) -> bool:
+    value = descriptor.provider_state.get("replay_safe")
+    return value if isinstance(value, bool) else descriptor.risk == "read"
 
 
 def _descriptor(
@@ -307,7 +586,8 @@ def _descriptor(
 ) -> OperationDescriptor:
     tool_name = str(spec["name"])
     personal = principal is not None
-    risk, approval, required_role, read_only = _effect(spec, personal=personal)
+    risk, approval, required_role, replay_safe = _effect(spec, personal=personal)
+    metadata = _icuhub_metadata(spec)
     description = _safe_text(
         spec.get("description") or tool_name,
         limit=_MAX_DESCRIPTION_CHARS,
@@ -331,6 +611,11 @@ def _descriptor(
         server_id=server_id,
         summary=summary,
         description=description,
+        examples=_intent_examples(metadata),
+        capability_tags=_bounded_string_list(
+            metadata.get("capability_tags"), item_limit=80
+        ),
+        connection=_connection_metadata(metadata),
         input_schema=copy.deepcopy(dict(spec["inputSchema"])),
         output_schema=_schema_for_descriptor(spec.get("outputSchema")),
         risk=risk,  # type: ignore[arg-type]
@@ -342,12 +627,16 @@ def _descriptor(
         binding=McpOperationBinding(server_id=server_id, tool_name=tool_name),
         approval=approval,  # type: ignore[arg-type]
         connection_required=personal,
-        idempotency_supported=personal and not read_only,
-        idempotency_required=personal and not read_only,
+        idempotency_supported=personal and not replay_safe,
+        idempotency_required=personal and not replay_safe,
         provider_state={
             "tool_name": tool_name,
             "spec": copy.deepcopy(dict(spec)),
             "spec_fingerprint": spec_fingerprint,
+            "replay_safe": replay_safe,
+            "search_keywords": _bounded_string_list(
+                metadata.get("search_keywords"), item_limit=120
+            ),
             "grant_id": principal.grant_id if principal is not None else None,
             "module_id": module_id,
             "instance_id": instance_id,
@@ -410,7 +699,7 @@ def _result_from_raw(
     except (TypeError, ValueError) as exc:
         return _error(
             descriptor,
-            status="unknown" if descriptor.risk != "read" else "failed",
+            status="unknown" if not _replay_safe(descriptor) else "failed",
             kind="invalid_response",
             message=f"MCP result was not finite JSON ({type(exc).__name__})",
         )
@@ -447,7 +736,7 @@ def _result_from_raw(
             )
         if (
             kind in _UNKNOWN_MUTATION_ERRORS
-            and descriptor.risk != "read"
+            and not _replay_safe(descriptor)
             and raw.get("outcome") != "not_attempted"
         ):
             return _error(
@@ -458,7 +747,7 @@ def _result_from_raw(
                 data=data,
                 details={"outcome": "unknown", "automatic_replay": False},
             )
-        if kind == "invalid_response" and descriptor.risk != "read":
+        if kind == "invalid_response" and not _replay_safe(descriptor):
             return _error(
                 descriptor,
                 status="unknown",
@@ -473,7 +762,7 @@ def _result_from_raw(
             status="denied" if denied else "failed",
             kind=kind,
             message=_raw_error_message(raw, personal=personal),
-            retryable=descriptor.risk == "read" and kind in _RETRYABLE_READ_ERRORS,
+            retryable=_replay_safe(descriptor) and kind in _RETRYABLE_READ_ERRORS,
             data=data,
         )
 
@@ -497,7 +786,7 @@ def _result_from_raw(
             operation_id=descriptor.operation_id,
             data=data,
         )
-    if state == "unknown" or (state is None and descriptor.risk != "read"):
+    if state == "unknown" or (state is None and not _replay_safe(descriptor)):
         return _error(
             descriptor,
             status="unknown",
@@ -506,18 +795,30 @@ def _result_from_raw(
             data=data,
             details={"outcome": "unknown", "automatic_replay": False},
         )
-    if state is None and descriptor.risk == "read":
+    if state is None and _replay_safe(descriptor):
         return OperationResult(
             status="ready", operation_id=descriptor.operation_id, data=data,
         )
     return _error(
         descriptor,
-        status="unknown" if descriptor.risk != "read" else "failed",
+        status="unknown" if not _replay_safe(descriptor) else "failed",
         kind="invalid_response",
         message="MCP operation returned an unsupported result state",
         data=data,
-        details={"outcome": "unknown"} if descriptor.risk != "read" else None,
+        details={"outcome": "unknown"} if not _replay_safe(descriptor) else None,
     )
+
+
+def _catalog_fault_kind(exc: Exception) -> str:
+    return "drift" if isinstance(
+        exc,
+        (
+            IcuHubDeploymentIdentityMismatchError,
+            IcuHubSchemaError,
+            ToolDescriptionMismatchError,
+            OperationCatalogDriftError,
+        ),
+    ) else "unavailable"
 
 
 def _strict_catalog_fault(exc: Exception) -> Exception:
@@ -571,7 +872,7 @@ class McpOperationProvider:
                 team_id=context.team_id,
                 grant_id=context.icuhub_grant_id,
             )
-        except _GRANT_ERRORS:
+        except IcuHubGrantRequiredError:
             return []
         if (
             principal.user_id != context.user_id
@@ -616,17 +917,25 @@ class McpOperationProvider:
         return descriptors
 
     async def _server_configs(self, context: OperationContext) -> list[_ServerConfig]:
-        configs: dict[tuple[str, str], _ServerConfig] = {
-            ("platform", server_id): _ServerConfig(server_id, "platform")
-            for server_id in SERVER_SPECS
-            if server_id.casefold() != ICUHUB_SERVER_ID
-        }
+        # Static REA/reverser-belt/audit/android servers are process-shared,
+        # stateful, and target/path sensitive. They remain available only to
+        # governed module dispatch; the generic operator catalog requires an
+        # approved external instance with an exact schema/tool pin instead.
+        configs: dict[tuple[str, str], _ServerConfig] = {}
         rows = await self._instance_catalog.list_instances(
             include_disabled=False,
             approved_only=True,
         )
         for row in rows:
-            if row.name.casefold() == ICUHUB_SERVER_ID:
+            if getattr(row, "enabled", True) is not True:
+                continue
+            if getattr(row, "approval_state", "approved") != "approved":
+                continue
+            if row.name.casefold() == ICUHUB_SERVER_ID or row.name in SERVER_SPECS:
+                continue
+            if not isinstance(getattr(row, "approved_hash", None), str) or not row.approved_hash:
+                # Approval without a callable-catalog pin is not per-tool
+                # authorization. Legacy rows must be re-approved explicitly.
                 continue
             if row.team_id is not None and row.team_id != context.team_id:
                 # Team-pinned targets require an exact match; operator-approved
@@ -678,6 +987,11 @@ class McpOperationProvider:
             self._pin_instance(bridge, config.instance)
             binding = await self._server_binding(bridge, config)
             specs = _normalized_specs(await bridge.list_tool_specs())
+            approved_hash = getattr(config.instance, "approved_hash", None)
+            if not isinstance(approved_hash, str) or _approved_catalog_hash(specs) != approved_hash:
+                raise OperationCatalogDriftError(
+                    "The approved MCP tool policy changed; reapprove the exact live catalog"
+                )
         finally:
             await self._close(bridge)
         return [
@@ -696,9 +1010,18 @@ class McpOperationProvider:
         config: _ServerConfig,
         *,
         strict: bool,
-    ) -> list[OperationDescriptor]:
+    ) -> tuple[list[OperationDescriptor], OperationCatalogIssue | None]:
         try:
-            return await self._list_bridge(config)
+            return await self._list_bridge(config), None
+        except (OperationCatalogDriftError, OperationCatalogUnavailableError) as exc:
+            if strict:
+                raise
+            kind = "drift" if isinstance(exc, OperationCatalogDriftError) else "unavailable"
+            return [], OperationCatalogIssue(
+                source=f"mcp:{config.server_id}",
+                kind=kind,
+                message=_safe_text(exc, limit=500),
+            )
         except _TRANSPORT_ERRORS as exc:
             if strict:
                 raise _strict_catalog_fault(exc) from exc
@@ -708,27 +1031,54 @@ class McpOperationProvider:
                 config.server_id,
                 type(exc).__name__,
             )
-            return []
+            return [], OperationCatalogIssue(
+                source=f"mcp:{config.server_id}",
+                kind=_catalog_fault_kind(exc),  # type: ignore[arg-type]
+                message=f"Live catalog rejected or unavailable ({type(exc).__name__})",
+            )
 
-    async def list_operations(
+    async def list_operations_with_health(
         self,
         context: OperationContext,
         *,
         strict: bool = False,
-    ) -> list[OperationDescriptor]:
+    ) -> tuple[list[OperationDescriptor], list[OperationCatalogIssue]]:
+        """Return only live authorized tools and every failed source explicitly."""
+
         if not _interactive_user(context):
-            return []
+            return [], []
+        issues: list[OperationCatalogIssue] = []
         try:
             descriptors = await self._list_icuhub(context)
-        except _GRANT_ERRORS:
-            # Only explicit grant absence/inactivity follows the service's
-            # grant_inactive path. Strict backend and catalog faults propagate.
+        except _GRANT_ERRORS as exc:
+            # An unlinked optional account is a genuinely empty personal source;
+            # an inactive/revoked selected grant is an explicit denial instead.
             descriptors = []
+            if not isinstance(exc, IcuHubGrantRequiredError):
+                issues.append(OperationCatalogIssue(
+                    source="mcp:icuhub",
+                    kind="denied",
+                    message="The selected personal grant is inactive, revoked, or replaced",
+                ))
+        except (OperationCatalogDriftError, OperationCatalogUnavailableError) as exc:
+            if strict:
+                raise
+            descriptors = []
+            issues.append(OperationCatalogIssue(
+                source="mcp:icuhub",
+                kind="drift" if isinstance(exc, OperationCatalogDriftError) else "unavailable",
+                message=_safe_text(exc, limit=500),
+            ))
         except _TRANSPORT_ERRORS as exc:
             if strict:
                 raise _strict_catalog_fault(exc) from exc
             _log.info("Personal ICUHUB catalog unavailable (%s)", type(exc).__name__)
             descriptors = []
+            issues.append(OperationCatalogIssue(
+                source="mcp:icuhub",
+                kind=_catalog_fault_kind(exc),  # type: ignore[arg-type]
+                message=f"Personal live catalog rejected or unavailable ({type(exc).__name__})",
+            ))
         if _operator_user(context):
             try:
                 configs = await self._server_configs(context)
@@ -737,13 +1087,31 @@ class McpOperationProvider:
                     raise _strict_catalog_fault(exc) from exc
                 _log.info("Configured MCP instance catalog unavailable (%s)", type(exc).__name__)
                 configs = []
+                issues.append(OperationCatalogIssue(
+                    source="mcp:instances",
+                    kind="unavailable",
+                    message=f"Approved server catalog unavailable ({type(exc).__name__})",
+                ))
             if configs:
                 groups = await asyncio.gather(
                     *(self._try_list_bridge(config, strict=strict) for config in configs),
                 )
-                for group in groups:
+                for group, issue in groups:
                     descriptors.extend(group)
-        return sorted(descriptors, key=lambda item: item.operation_id)
+                    if issue is not None:
+                        issues.append(issue)
+        return sorted(descriptors, key=lambda item: item.operation_id), issues
+
+    async def list_operations(
+        self,
+        context: OperationContext,
+        *,
+        strict: bool = False,
+    ) -> list[OperationDescriptor]:
+        descriptors, _issues = await self.list_operations_with_health(
+            context, strict=strict
+        )
+        return descriptors
 
     async def _resolve_invocation_principal(
         self,
@@ -766,7 +1134,7 @@ class McpOperationProvider:
                 kind="grant_binding_mismatch",
                 message="The approved ICUHUB grant does not match this operation binding",
             )
-        if descriptor.risk != "read" and context_grant_id is None:
+        if not _replay_safe(descriptor) and context_grant_id is None:
             return _error(
                 descriptor,
                 status="conflict",
@@ -837,7 +1205,7 @@ class McpOperationProvider:
                 kind="operator_required",
                 message="An interactive operator user is required for this MCP mutation",
             )
-        read_only = descriptor.risk == "read"
+        read_only = _replay_safe(descriptor)
         if not read_only and not idempotency_namespace.strip():
             return _error(
                 descriptor,
@@ -959,7 +1327,7 @@ class McpOperationProvider:
                 kind="invalid_response",
                 message="ICUHUB returned a non-object result",
             )
-        return _result_from_raw(descriptor, raw, personal=True)
+        return _finalize_raw_result(descriptor, raw, personal=True)
 
     async def _invoke_bridge(
         self,
@@ -1040,6 +1408,14 @@ class McpOperationProvider:
                     message="The MCP server endpoint or transport changed; request fresh approval",
                 )
             specs = _normalized_specs(await bridge.list_tool_specs())
+            approved_hash = getattr(config.instance, "approved_hash", None)
+            if not isinstance(approved_hash, str) or _approved_catalog_hash(specs) != approved_hash:
+                return _error(
+                    descriptor,
+                    status="conflict",
+                    kind="tool_policy_drift",
+                    message="The approved MCP tool policy changed; reauthorize the live catalog",
+                )
             spec = next((item for item in specs if item["name"] == tool_name), None)
             if spec is None:
                 return _error(
@@ -1085,13 +1461,13 @@ class McpOperationProvider:
                 message=f"MCP catalog validation failed: {exc}",
             )
         except _TRANSPORT_ERRORS as exc:
-            unknown = attempted and descriptor.risk != "read"
+            unknown = attempted and not _replay_safe(descriptor)
             return _error(
                 descriptor,
                 status="unknown" if unknown else "failed",
                 kind="upstream_error",
                 message=f"MCP request failed ({type(exc).__name__})",
-                retryable=not attempted and descriptor.risk == "read",
+                retryable=not attempted and _replay_safe(descriptor),
                 details={
                     "outcome": "unknown",
                     "automatic_replay": False,
@@ -1102,7 +1478,7 @@ class McpOperationProvider:
         if not isinstance(raw, Mapping):
             return _error(
                 descriptor,
-                status="failed" if descriptor.risk == "read" else "unknown",
+                status="failed" if _replay_safe(descriptor) else "unknown",
                 kind="invalid_response",
                 message="MCP server returned a non-object result",
             )
@@ -1114,17 +1490,17 @@ class McpOperationProvider:
             and raw.get("is_error") is not True
             and state_name not in _PENDING_STATES
             and state_name not in _TERMINAL_FAILURE_STATES
-            and (state_name is not None or descriptor.risk == "read")
+            and (state_name is not None or _replay_safe(descriptor))
         )
         if should_validate:
             structured = raw.get("_mcp_structured")
             if not isinstance(structured, Mapping):
                 return _error(
                     descriptor,
-                    status="failed" if descriptor.risk == "read" else "unknown",
+                    status="failed" if _replay_safe(descriptor) else "unknown",
                     kind="invalid_response",
                     message="MCP operation omitted schema-required structured content",
-                    details=None if descriptor.risk == "read" else {
+                    details=None if _replay_safe(descriptor) else {
                         "outcome": "unknown",
                         "automatic_replay": False,
                     },
@@ -1138,15 +1514,15 @@ class McpOperationProvider:
             except IcuHubSchemaError as exc:
                 return _error(
                     descriptor,
-                    status="failed" if descriptor.risk == "read" else "unknown",
+                    status="failed" if _replay_safe(descriptor) else "unknown",
                     kind="invalid_response",
                     message=f"MCP structured result failed output-schema validation: {exc}",
-                    details=None if descriptor.risk == "read" else {
+                    details=None if _replay_safe(descriptor) else {
                         "outcome": "unknown",
                         "automatic_replay": False,
                     },
                 )
-        return _result_from_raw(descriptor, raw, personal=False)
+        return _finalize_raw_result(descriptor, raw, personal=False)
 
     async def invoke(
         self,

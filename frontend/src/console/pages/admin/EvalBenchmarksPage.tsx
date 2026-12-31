@@ -3,7 +3,7 @@
  * benchmark, and list the scored runs for a key with their verdict and report.
  * The backend has no benchmark list route, so a registered benchmark's id is
  * surfaced from the register response and from each run row. */
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
 
 import { useEvalRuns, usePromptKeys, useRegisterBenchmark, useStartEvalRun } from "../../../api/admin";
@@ -11,6 +11,7 @@ import type { BenchmarkCase, BenchmarkInfo, EvalRun } from "../../../api/admin";
 import type { ModulePageProps } from "../../contract";
 import { toast } from "../../toast";
 import { StructuredData } from "../../StructuredData";
+import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ActButton } from "../xray/actions";
 import { StatusBadge } from "../badges";
@@ -52,7 +53,17 @@ export default function EvalBenchmarksPage(props: ModulePageProps): JSX.Element 
   const [bKey, setBKey] = useState("");
   const [bName, setBName] = useState("");
   const [cases, setCases] = useState<CaseDraft[]>(() => [blankCase()]);
+  const caseButtonRefs = useRef(new Map<number, HTMLButtonElement>());
+  const addCaseRef = useRef<HTMLButtonElement>(null);
+  const [focusAfterRemove, setFocusAfterRemove] = useState<number | "add" | null>(null);
   const [registered, setRegistered] = useState<BenchmarkInfo | null>(null);
+
+  useEffect(() => {
+    if (focusAfterRemove === null) return;
+    const target = focusAfterRemove === "add" ? addCaseRef.current : caseButtonRefs.current.get(focusAfterRemove);
+    target?.focus();
+    setFocusAfterRemove(null);
+  }, [focusAfterRemove]);
 
   const [rKey, setRKey] = useState("");
   const [rVersion, setRVersion] = useState("");
@@ -68,6 +79,12 @@ export default function EvalBenchmarksPage(props: ModulePageProps): JSX.Element 
 
   const setCase = (id: number, field: keyof Omit<CaseDraft, "id">, value: string): void =>
     setCases((cur) => cur.map((c) => (c.id === id ? { ...c, [field]: value } : c)));
+
+  const removeCase = (index: number, id: number): void => {
+    const successor = cases[index + 1] ?? cases[index - 1];
+    setFocusAfterRemove(successor?.id ?? "add");
+    setCases((cur) => cur.filter((item) => item.id !== id));
+  };
 
   const submitBenchmark = (): void => {
     const payload: BenchmarkCase[] = cases.map((c) => ({
@@ -124,10 +141,10 @@ export default function EvalBenchmarksPage(props: ModulePageProps): JSX.Element 
         </div>
         <div className="flex flex-col gap-2">
           <span className="text-xs font-medium text-muted-foreground">{`cases (${cases.length})`}</span>
-          {cases.map((c) => (
+          {cases.map((c, index) => (
             <div key={c.id} className="grid items-end gap-2 md:grid-cols-2 xl:grid-cols-[repeat(5,minmax(0,1fr))_auto]">
               {CASE_FIELDS.map(([field, label]) => (
-                <Field key={field} label={label}>
+                <Field key={field} label={`${label} (case ${index + 1})`}>
                   <Input
                     type={field === "confidence" ? "number" : "text"}
                     min={field === "confidence" ? 0 : undefined}
@@ -139,12 +156,25 @@ export default function EvalBenchmarksPage(props: ModulePageProps): JSX.Element 
                   />
                 </Field>
               ))}
-              <ActButton label="remove" disabled={cases.length === 1} onClick={() => setCases((cur) => cur.filter((x) => x.id !== c.id))} />
+              <Button
+                ref={(element) => {
+                  if (element) caseButtonRefs.current.set(c.id, element);
+                  else caseButtonRefs.current.delete(c.id);
+                }}
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-label={`Remove case ${index + 1}`}
+                disabled={cases.length === 1}
+                onClick={() => removeCase(index, c.id)}
+              >
+                Remove
+              </Button>
             </div>
           ))}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <ActButton label="+ case" onClick={() => setCases((cur) => [...cur, blankCase()])} />
+          <Button ref={addCaseRef} type="button" variant="outline" size="sm" onClick={() => setCases((cur) => [...cur, blankCase()])}>+ case</Button>
           <span className="flex-1" />
           <ActButton label="register" tone="accent" pending={register.isPending} disabled={!canRegister} onClick={submitBenchmark} />
         </div>

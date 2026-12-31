@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { formatFireTime, humanizeCron, nextRuns, parseCron } from "./cronPreview";
+import { formatFireTime, humanizeCron, nextRuns, parseCron, weekdayNames } from "./cronPreview";
 
 describe("cronPreview", () => {
   it("parses the supported five-field cron dialect and rejects malformed fields", () => {
@@ -16,12 +16,17 @@ describe("cronPreview", () => {
     const from = new Date("2026-12-17T08:00:30Z");
     const runs = nextRuns("0 9 15 * 5", 3, from);
 
-    expect(runs.map(formatFireTime)).toEqual([
-      "2026-12-18 09:00 utc",
-      "2026-12-25 09:00 utc",
-      "2027-01-01 09:00 utc",
+    expect(runs.map((date) => formatFireTime(date, "en-US"))).toEqual([
+      "12/18/2026, 09:00 UTC",
+      "12/25/2026, 09:00 UTC",
+      "01/01/2027, 09:00 UTC",
     ]);
-    expect(humanizeCron("30 10 * * 1-5")).toBe("every weekday at 10:30 utc");
+    expect(humanizeCron("30 10 * * 1-5", { locale: "en-US" })).toBe("every weekday at 10:30 UTC");
     expect(nextRuns("not cron", 1, from)).toEqual([]);
+  });
+
+  it("provides weekday labels through Intl instead of fixed English abbreviations", () => {
+    expect(weekdayNames("en-US")).toEqual(["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]);
+    expect(weekdayNames("fr-FR")[1]).toBe("lun.");
   });
 });

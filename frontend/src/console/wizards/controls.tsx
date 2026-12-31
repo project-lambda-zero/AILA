@@ -2,10 +2,18 @@
  * are the shared typed, key/value, and chip controls used by guided flows. */
 
 import { useState } from "react";
-import type { CSSProperties, JSX, KeyboardEvent } from "react";
+import type { JSX, KeyboardEvent } from "react";
+
+import { Button } from "@/components/ui/button";
+import { FieldDescription } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 
 import type { FieldSpec } from "../pages/FieldForm";
-import { fieldCol, helpText, inputStyle, labelStyle, selectStyle } from "./fields";
+
+const wizardControlClass = "min-h-8 w-full min-w-0 rounded-md border-input bg-background px-2.5 py-1.5 text-sm text-foreground";
+const wizardLabelClass = "text-xs font-medium leading-5 text-foreground";
+const wizardHelpClass = "m-0 max-w-prose text-sm leading-relaxed text-muted-foreground";
 
 export interface KVRow {
   key: string;
@@ -24,9 +32,9 @@ export function kvRowsToObject(rows: KVRow[]): Record<string, unknown> {
 export function FieldError({ fieldId, message }: { fieldId: string; message?: string }): JSX.Element | null {
   if (!message) return null;
   return (
-    <span id={`${fieldId}-error`} style={{ fontSize: 14, lineHeight: 1.4, color: "var(--destructive)" }}>
+    <FieldDescription id={`${fieldId}-error`} className="text-sm text-destructive">
       {message}
-    </span>
+    </FieldDescription>
   );
 }
 
@@ -48,6 +56,7 @@ export function WizardFieldControl({
     id,
     name: field.name,
     required: field.required,
+    autoComplete: field.autoComplete,
     "aria-invalid": Boolean(error),
     "aria-describedby": describedBy,
   };
@@ -55,20 +64,20 @@ export function WizardFieldControl({
   let control: JSX.Element;
   if (field.type === "checkbox") {
     control = (
-      <span style={{ display: "flex", alignItems: "center", gap: 8, minHeight: 40, fontSize: 14, color: "var(--foreground)" }}>
+      <span className="flex min-h-8 items-center gap-2 text-sm text-foreground">
         <input
           {...common}
           type="checkbox"
           checked={Boolean(value)}
           onChange={(event) => onChange(event.target.checked)}
-          style={{ width: 24, height: 24, margin: 0, accentColor: "var(--accent)" }}
+          className="size-6 accent-accent"
         />
         <span>Enabled</span>
       </span>
     );
   } else if (field.type === "select") {
     control = (
-      <select {...common} value={value === undefined || value === null ? "" : String(value)} onChange={(event) => onChange(event.target.value)} style={selectStyle}>
+      <select {...common} value={value === undefined || value === null ? "" : String(value)} onChange={(event) => onChange(event.target.value)} className={wizardControlClass}>
         <option value="">Select…</option>
         {(field.options ?? []).map((option) => (
           <option key={option.value} value={option.value}>{option.label}</option>
@@ -77,7 +86,7 @@ export function WizardFieldControl({
     );
   } else if (field.type === "number") {
     control = (
-      <input
+      <Input
         {...common}
         type="number"
         min={field.min}
@@ -94,58 +103,46 @@ export function WizardFieldControl({
           const numberValue = field.step === 1 ? Number.parseInt(raw, 10) : Number(raw);
           onChange(Number.isFinite(numberValue) ? numberValue : raw);
         }}
-        style={inputStyle}
+        className={wizardControlClass}
       />
     );
   } else if (field.type === "textarea") {
     control = (
-      <textarea
+      <Textarea
         {...common}
         rows={3}
         value={value === undefined || value === null ? "" : String(value)}
         placeholder={field.placeholder}
         onChange={(event) => onChange(event.target.value)}
-        style={{ ...inputStyle, minHeight: 88, resize: "vertical" }}
+        className={`${wizardControlClass} min-h-22 resize-y`}
       />
     );
   } else {
     control = (
-      <input
+      <Input
         {...common}
-        type={field.type === "password" ? "password" : "text"}
+        type={field.type === "password" ? "password" : field.type === "email" ? "email" : "text"}
         value={value === undefined || value === null ? "" : String(value)}
         placeholder={field.placeholder}
         onChange={(event) => onChange(event.target.value)}
-        style={inputStyle}
+        className={wizardControlClass}
       />
     );
   }
 
   return (
-    <div style={fieldCol}>
-      <label htmlFor={id} style={labelStyle}>
+    <div className="flex min-w-0 max-w-full flex-col gap-2">
+      <label htmlFor={id} className={wizardLabelClass}>
         {field.label}{field.required ? " (required)" : ""}
       </label>
       {control}
-      {field.help ? <span id={`${id}-help`} style={helpText}>{field.help}</span> : null}
+      {field.help ? <FieldDescription id={`${id}-help`} className={wizardHelpClass}>{field.help}</FieldDescription> : null}
       <FieldError fieldId={id} message={error} />
     </div>
   );
 }
 
-const removeButton: CSSProperties = {
-  minWidth: 44,
-  minHeight: 40,
-  padding: "6px 12px",
-  border: "1px solid var(--border)",
-  borderRadius: 6,
-  background: "transparent",
-  color: "var(--foreground)",
-  fontFamily: "inherit",
-  fontSize: 14,
-  cursor: "pointer",
-  alignSelf: "end",
-};
+const removeButtonClass = "min-h-10 min-w-11 self-end rounded-md border border-border bg-transparent px-3 py-1.5 text-sm text-foreground";
 
 export function KeyValueEditor({
   rows,
@@ -160,12 +157,12 @@ export function KeyValueEditor({
 }): JSX.Element {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 12, minWidth: 0 }}>
-      {rows.length === 0 ? <span style={helpText}>No entries. Add a pair only when the action needs it.</span> : null}
+      {rows.length === 0 ? <span className={wizardHelpClass}>No entries. Add a pair only when the action needs it.</span> : null}
       {rows.map((row, index) => (
         <div key={index} style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", gap: 8, minWidth: 0, padding: 10, border: "1px solid var(--border)", borderRadius: 6 }}>
-          <label htmlFor={`${idPrefix}-key-${index}`} style={{ ...fieldCol, flex: "1 1 180px", minWidth: "min(180px, 100%)" }}>
-            <span style={labelStyle}>{`Key ${index + 1}`}</span>
-            <input
+          <label htmlFor={`${idPrefix}-key-${index}`} className="flex min-w-0 flex-[1_1_180px] flex-col gap-2">
+            <span className={wizardLabelClass}>{`Key ${index + 1}`}</span>
+            <Input
               id={`${idPrefix}-key-${index}`}
               value={row.key}
               placeholder="Key"
@@ -174,12 +171,12 @@ export function KeyValueEditor({
                 next[index] = { ...next[index], key: event.target.value };
                 onChange(next);
               }}
-              style={inputStyle}
+              className={wizardControlClass}
             />
           </label>
-          <label htmlFor={`${idPrefix}-value-${index}`} style={{ ...fieldCol, flex: "1 1 180px", minWidth: "min(180px, 100%)" }}>
-            <span style={labelStyle}>{`Value ${index + 1}`}</span>
-            <input
+          <label htmlFor={`${idPrefix}-value-${index}`} className="flex min-w-0 flex-[1_1_180px] flex-col gap-2">
+            <span className={wizardLabelClass}>{`Value ${index + 1}`}</span>
+            <Input
               id={`${idPrefix}-value-${index}`}
               value={row.value}
               placeholder="Value"
@@ -188,17 +185,17 @@ export function KeyValueEditor({
                 next[index] = { ...next[index], value: event.target.value };
                 onChange(next);
               }}
-              style={inputStyle}
+              className={wizardControlClass}
             />
           </label>
-          <button type="button" style={removeButton} aria-label={`Remove pair ${index + 1}`} onClick={() => onChange(rows.filter((_, itemIndex) => itemIndex !== index))}>
+          <Button type="button" variant="outline" className={removeButtonClass} aria-label={`Remove pair ${index + 1}`} onClick={() => onChange(rows.filter((_, itemIndex) => itemIndex !== index))}>
             Remove
-          </button>
+          </Button>
         </div>
       ))}
-      <button type="button" style={{ ...removeButton, alignSelf: "flex-start" }} onClick={() => onChange([...rows, { key: "", value: "" }])}>
+      <Button type="button" variant="outline" className={`${removeButtonClass} self-start`} onClick={() => onChange([...rows, { key: "", value: "" }])}>
         {addLabel}
-      </button>
+      </Button>
     </div>
   );
 }
@@ -249,10 +246,10 @@ export function ChipInput({
 
   const describedBy = [help ? `${id}-help` : "", error || externalError ? `${id}-error` : ""].filter(Boolean).join(" ") || undefined;
   return (
-    <div style={fieldCol}>
-      <label htmlFor={id} style={labelStyle}>{label}</label>
-      <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-        <input
+    <div className="flex min-w-0 max-w-full flex-col gap-2">
+      <label htmlFor={id} className={wizardLabelClass}>{label}</label>
+      <div className="flex flex-wrap gap-2">
+        <Input
           id={id}
           value={draft}
           placeholder={placeholder}
@@ -264,11 +261,11 @@ export function ChipInput({
           }}
           onKeyDown={onKeyDown}
           onBlur={commit}
-          style={{ ...inputStyle, flex: "1 1 220px", minWidth: 0 }}
+          className={`${wizardControlClass} min-w-0 flex-[1_1_220px]`}
         />
-        <button type="button" style={removeButton} onClick={commit}>Add</button>
+        <Button type="button" variant="outline" className={removeButtonClass} onClick={commit}>Add</Button>
       </div>
-      {help ? <span id={`${id}-help`} style={helpText}>{help}</span> : null}
+      {help ? <FieldDescription id={`${id}-help`} className={wizardHelpClass}>{help}</FieldDescription> : null}
       <FieldError fieldId={id} message={error ?? externalError} />
       {values.length > 0 ? (
         <ul style={{ display: "flex", flexWrap: "wrap", gap: 8, margin: 0, padding: 0, listStyle: "none" }}>
@@ -279,7 +276,7 @@ export function ChipInput({
                 type="button"
                 aria-label={`Remove ${value}`}
                 onClick={() => onChange(values.filter((_, itemIndex) => itemIndex !== index))}
-                style={{ minWidth: 32, minHeight: 32, padding: 4, border: 0, background: "transparent", color: "var(--foreground)", fontSize: 14, cursor: "pointer" }}
+                className="min-h-8 min-w-8 [@media(any-pointer:coarse)]:min-h-11 [@media(any-pointer:coarse)]:min-w-11"
               >
                 ×
               </button>

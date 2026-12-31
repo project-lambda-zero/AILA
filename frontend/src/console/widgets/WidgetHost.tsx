@@ -5,18 +5,19 @@
  * `useWidgetLayout` and NOT mutated here -- the editor page owns persistence.
  *
  * Geometry follows the live shell custom properties and the focused surface's
- * measured bounds. Resize observation updates each widget's React key so its
- * ConsoleWindow receives a fresh initialRect without preserving stale geometry. */
+ * measured bounds. ConsoleWindow reconciles updated rectangles in place so
+ * widget state and focused controls survive viewport changes. */
 
 import { useEffect, useMemo, useState, type JSX } from "react";
 import { X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { ConsoleWindow, type WindowRect } from "../window";
 import { WIDGET_CATALOG } from "./catalog";
 import { DEFAULT_LAYOUT, useWidgetLayout } from "./useWidgetLayout";
-import type { WidgetLayoutEntry, WidgetSide } from "./types";
+import type { WidgetLayoutEntry, WidgetProps, WidgetSide } from "./types";
 
 interface WidgetHostProps {
   moduleId: string;
@@ -30,6 +31,7 @@ const FALLBACK_CHROME_H = 48;
 const GAP_PAD = 12;
 const MIN_WIDGET_W = 160;
 const STACK_GAP = 10;
+const OMITTED_ACCESS_CLEARANCE = 44;
 
 interface Region {
   x: number;
@@ -105,9 +107,21 @@ export function computeRects(
   entries: WidgetLayoutEntry[],
   viewport: WidgetViewport,
 ): Record<string, WindowRect> {
+  const unrestricted = computeRectsWithClearance(entries, viewport, 0);
+  const hasOmitted = entries.some((entry) => WIDGET_CATALOG[entry.kind] && !unrestricted[entry.id]);
+  return hasOmitted
+    ? computeRectsWithClearance(entries, viewport, OMITTED_ACCESS_CLEARANCE)
+    : unrestricted;
+}
+
+function computeRectsWithClearance(
+  entries: WidgetLayoutEntry[],
+  viewport: WidgetViewport,
+  accessClearance: number,
+): Record<string, WindowRect> {
   const { width: vpW, height: vpH } = viewport;
   const top = Math.max(0, viewport.chromeHeight) + GAP_PAD;
-  const bottomLimit = Math.max(top, vpH - Math.max(0, viewport.statusHeight) - GAP_PAD);
+  const bottomLimit = Math.max(top, vpH - Math.max(0, viewport.statusHeight) - GAP_PAD - accessClearance);
   const workspaceLeft = clamp(viewport.workspaceLeft ?? viewport.navWidth, 0, vpW);
   const workspaceRight = clamp(viewport.workspaceRight ?? vpW, workspaceLeft, vpW);
   const workspaceWidth = Math.max(0, workspaceRight - workspaceLeft);
@@ -218,18 +232,6 @@ export default function WidgetHost(props: WidgetHostProps): JSX.Element | null {
     };
   }, [adv]);
 
-  const geoSig = [
-    viewport.width,
-    viewport.height,
-    viewport.navWidth,
-    viewport.chromeHeight,
-    viewport.statusHeight,
-    viewport.workspaceLeft,
-    viewport.workspaceRight,
-    viewport.contentLeft,
-    viewport.contentRight,
-  ].join(":");
-
   const visible = useMemo(
     () => effective.widgets.filter((e) => !e.hidden && !closed.has(e.id) && !minimized.has(e.id)),
     [effective, closed, minimized],
@@ -239,6 +241,7 @@ export default function WidgetHost(props: WidgetHostProps): JSX.Element | null {
     [visible, fullscreenId],
   );
   const rects = useMemo(() => computeRects(displayed, viewport), [displayed, viewport]);
+  const omitted = useMemo(() => displayed.filter((entry) => !rects[entry.id]), [displayed, rects]);
 
   const minimizedEntries = fullscreenId ? [] : effective.widgets.filter((e) => !e.hidden && !closed.has(e.id) && minimized.has(e.id));
 
@@ -278,6 +281,19 @@ export default function WidgetHost(props: WidgetHostProps): JSX.Element | null {
     setFocusedId(id);
   };
 
+  const widgetProps = (entry: WidgetLayoutEntry): WidgetProps => ({
+    moduleId,
+    boundId,
+    onOpenPage,
+    onUnbind: props.onUnbind,
+    onReviewInChat: () => {
+      handleMinimize(entry.id);
+      window.requestAnimationFrame(() => {
+        document.querySelector<HTMLElement>("[data-testid='workstream-composer'] textarea")?.focus({ preventScroll: true });
+      });
+    },
+  });
+
   return (
     <>
       {displayed.map((entry) => {
@@ -287,7 +303,7 @@ export default function WidgetHost(props: WidgetHostProps): JSX.Element | null {
         if (!rect) return null;
         return (
           <ConsoleWindow
-            key={`${entry.id}:${geoSig}`}
+            key={entry.id}
             id={entry.id}
             title={cat.title}
             kind="floater"
@@ -305,10 +321,57 @@ export default function WidgetHost(props: WidgetHostProps): JSX.Element | null {
                 : undefined
             }
           >
-            {cat.render({ moduleId, boundId, onOpenPage, onUnbind: props.onUnbind })}
+            {cat.render(widgetProps(entry))}
           </ConsoleWindow>
         );
       })}
+      {omitted.length > 0 ? (
+        <Sheet>
+          <SheetTrigger
+            render={<Button type="button" variant="secondary" size="sm" />}
+            className="fixed right-3 bottom-[calc(var(--statusbar-h,0px)+0.75rem)] z-40 pointer-coarse:min-h-11"
+            aria-label={`Open widgets (${omitted.length})`}
+          >
+            Widgets ({omitted.length})
+          </SheetTrigger>
+          <SheetContent
+            side="bottom"
+            className="max-h-[85dvh] w-full gap-3 overflow-y-auto border-t-border bg-background p-4 text-foreground"
+            aria-label="Enabled widgets"
+          >
+            <SheetTitle className="pr-10 text-left text-sm">Enabled widgets</SheetTitle>
+            <p className="m-0 text-xs text-muted-foreground">
+              These widgets do not fit beside the workstream at the current width.
+            </p>
+            <div className="flex flex-col gap-3">
+              {omitted.map((entry) => {
+                const cat = WIDGET_CATALOG[entry.kind];
+                if (!cat) return null;
+                return (
+                  <Card key={entry.id} className="flex min-h-0 flex-col gap-2 p-3" aria-labelledby={`drawer-widget-${entry.id}`}>
+                    <div className="flex items-center gap-2">
+                      <h2 id={`drawer-widget-${entry.id}`} className="flex-1 text-sm font-semibold">{cat.title}</h2>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        className="pointer-coarse:size-11"
+                        aria-label={`close ${cat.title}`}
+                        onClick={() => handleClose(entry.id)}
+                      >
+                        <X aria-hidden="true" />
+                      </Button>
+                    </div>
+                    <div className="flex min-h-0 flex-col">
+                      {cat.render(widgetProps(entry))}
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
+          </SheetContent>
+        </Sheet>
+      ) : null}
       {minimizedEntries.length > 0 ? (
         <div
           className="pointer-events-none fixed right-3 z-41 flex flex-col gap-1.5 overflow-auto"

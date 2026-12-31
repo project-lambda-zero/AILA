@@ -15,6 +15,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import "./styles/workstream-shell.css";
 import { useAuth } from "./api/auth";
+import { useTeamScope } from "./api/admin";
 import { useCostRoi } from "./api/cost";
 import { LiveEventsProvider } from "./api/liveEvents";
 import { usePlatformSchema } from "./api/onboarding";
@@ -22,7 +23,7 @@ import { useSessions } from "./api/sessions";
 import type { BoundInvestigation, ModulePageProps, UserSettingsSection } from "./console/contract";
 import type { WindowState } from "./console/window";
 import { shortCaseId } from "./console/ids";
-import { moduleLabel } from "./console/nav";
+import { canAccessAdminItem, moduleLabel } from "./console/nav";
 import { inertOutside } from "./console/useDialogFocus";
 import LeftRail from "./console/LeftRail";
 import Login from "./console/Login";
@@ -107,6 +108,7 @@ interface ConsoleHistoryState {
 
 function Console() {
   const user = useAuth((state) => state.user);
+  const teamScope = useTeamScope();
   const roiQuery = useCostRoi(1);
   const userId = user?.id ?? "pending";
   const workstreams = useWorkstreams(userId);
@@ -141,7 +143,7 @@ function Console() {
       params.delete("settings");
       const query = params.toString();
       window.history.replaceState(
-        null,
+        window.history.state,
         "",
         `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`,
       );
@@ -391,6 +393,16 @@ function Console() {
   }, [userId, user]);
 
   const isGodTierAdmin = user?.role === "admin" && !user?.team_id;
+  const isAdmin = user?.role === "admin";
+  const isPlatformAdmin = teamScope.isPlatformAdmin || isGodTierAdmin;
+  const selectedScopeTeam = teamScope.teams.find((team) => team.id === teamScope.teamId);
+  const effectiveScopeLabel = teamScope.query.isPending
+    ? "Loading team scope…"
+    : teamScope.query.isError
+      ? "Team scope unavailable"
+      : teamScope.teamId
+        ? (selectedScopeTeam?.name ?? teamScope.teamId)
+        : isPlatformAdmin ? "Platform-wide (all teams)" : "No team selected";
   const onboardingQ = usePlatformSchema(isGodTierAdmin);
   const onboardingOpened = useRef(false);
   useEffect(() => {
@@ -411,7 +423,7 @@ function Console() {
   };
 
   const openWizard = (wizardId: string, opts?: { targetId?: string }): void => {
-    const wizard = resolveWizard(wizardId);
+    const wizard = resolveWizard(wizardId, { platformAdmin: isPlatformAdmin });
     if (!wizard) return;
     if (wizard.open.kind === "intake") openIntakeWindow(wizard.module, opts?.targetId ?? null);
     else openNamedPage(wizard.open.moduleKey, wizard.open.section, wizard.label, null);
@@ -539,6 +551,20 @@ function Console() {
       );
     }
     const entry = resolvePage(page.registryKey);
+    if (page.moduleId === "admin") {
+      const item = (page.section ?? page.registryKey.split(":")[1] ?? page.title)
+        .split(":")[0]
+        .replace(/-/g, " ");
+      if (!canAccessAdminItem(item, { isAdmin, isPlatformAdmin })) {
+        return (
+          <Alert variant="destructive" className="workstream-page-unavailable" role="alert">
+            <AlertDescription>
+              Your current role cannot open this administration page. No administrative data was requested.
+            </AlertDescription>
+          </Alert>
+        );
+      }
+    }
     if (!entry) return (
       <Alert variant="destructive" className="workstream-page-unavailable">
         <AlertDescription>page not available: {page.registryKey}</AlertDescription>
@@ -694,12 +720,24 @@ function Console() {
             <Button
               type="button"
               variant="ghost"
+              size="sm"
+              className={`shell-scope h-auto max-w-[min(38vw,320px)] flex-col items-end gap-0 whitespace-normal px-2 py-1 text-right text-xs ${!teamScope.teamId && isPlatformAdmin ? "border border-primary/50" : ""}`}
+              aria-label={`Effective scope: ${effectiveScopeLabel}. Role: ${user?.role ?? "unknown"}. Open profile settings.`}
+              onClick={openSettings}
+            >
+              <User aria-hidden="true" className="shell-scope__icon" />
+              <span className="shell-scope__label max-w-full truncate">{effectiveScopeLabel}</span>
+              <span className="shell-scope__role text-muted-foreground uppercase">{user?.role ?? "unknown role"}</span>
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
               className="shell-search"
               aria-label="Search"
               onClick={() => setCommandPaletteRequest((request) => request + 1)}
             >
               <Search aria-hidden="true" />
-              SEARCH
+              <span className="shell-search__label">SEARCH</span>
             </Button>
           </div>
         </header>

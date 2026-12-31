@@ -17,6 +17,13 @@
 }
 @font-face {
   font-family: "Monaspace Xenon";
+  src: url("/fonts/MonaspaceXenon-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Monaspace Xenon";
   src: url("/fonts/MonaspaceXenon-SemiBold.woff2") format("woff2");
   font-weight: 600;
   font-style: normal;
@@ -126,8 +133,22 @@
   --font-display: "Apoc Revelations", "Newsreader", ui-serif, Georgia, serif;
   --font-sans: "Familjen Grotesk", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Monaspace Xenon", "Spline Sans Mono", ui-monospace, "SF Mono", Menlo, monospace;
-  --micro-label-font-size: 12px;
-  --micro-label-line-height: 1.4;
+  --type-body-size: 0.875rem;
+  --type-body-line-height: 1.5;
+  --type-compact-size: 0.8125rem;
+  --type-compact-line-height: 1.45;
+  --type-label-size: 0.75rem;
+  --type-label-line-height: 1.4;
+  --type-label-weight: var(--weight-semibold);
+  --type-label-tracking: 0.02em;
+  --type-helper-size: 0.75rem;
+  --type-helper-line-height: 1.5;
+  --type-code-size: 0.8125rem;
+  --type-code-line-height: 1.5;
+  --type-metric-size: 1.4375rem;
+  --type-metric-line-height: 1.2;
+  --micro-label-font-size: var(--type-label-size);
+  --micro-label-line-height: var(--type-label-line-height);
   --micro-label-letter-spacing: 0.08em;
   --micro-label-text-transform: uppercase;
   --drawer-hidden-offset: calc(-100% - 8px);
@@ -199,7 +220,7 @@
   --muted: var(--surface-hover);
   --muted-foreground: var(--text-muted);
   --accent-foreground: var(--text-on-accent);
-  --destructive: var(--status-err);
+  --destructive: var(--status-err-text);
   --input: var(--border);
   --ring: var(--accent-hover);
   --chart-1: var(--accent);
@@ -349,16 +370,18 @@ body,
 body {
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 14px;
-  line-height: 1.5;
+  font-size: var(--type-body-size);
+  line-height: var(--type-body-line-height);
 }
 
 a {
   color: var(--accent-interactive);
-  text-decoration: none;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
-a:hover {
+a:hover,
+a:focus-visible {
   color: var(--accent-hover);
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -378,6 +401,41 @@ kbd,
 samp,
 .technical-value {
   font-family: var(--font-mono);
+}
+
+.type-body {
+  font-size: var(--type-body-size);
+  line-height: var(--type-body-line-height);
+}
+
+.type-compact {
+  font-size: var(--type-compact-size);
+  line-height: var(--type-compact-line-height);
+}
+
+.type-label {
+  font-size: var(--type-label-size);
+  font-weight: var(--type-label-weight);
+  letter-spacing: var(--type-label-tracking);
+  line-height: var(--type-label-line-height);
+}
+
+.type-helper {
+  font-size: var(--type-helper-size);
+  line-height: var(--type-helper-line-height);
+}
+
+.type-code {
+  font-family: var(--font-mono);
+  font-size: var(--type-code-size);
+  font-weight: var(--weight-regular);
+  line-height: var(--type-code-line-height);
+}
+
+.type-metric {
+  font-size: var(--type-metric-size);
+  font-weight: var(--weight-semibold);
+  line-height: var(--type-metric-line-height);
 }
 
 .micro-label {
@@ -1398,7 +1456,9 @@ button:disabled {
   background: var(--surface-page);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 13px;
+  font-size: var(--type-compact-size);
+  container-name: data-page;
+  container-type: inline-size;
 }
 
 .data-mutation-error {
@@ -1440,6 +1500,142 @@ button:disabled {
 
 .data-detail-panel {
   overflow: auto;
+}
+
+@container data-page (max-width: 56.25rem) {
+  .data-page-body.has-detail {
+    display: block;
+  }
+
+  .data-page-body.has-detail .data-list-panel {
+    display: none;
+  }
+
+  .data-detail-panel {
+    display: none;
+    width: 100%;
+    height: 100%;
+    border: 0;
+  }
+
+  .data-page-body.has-detail .data-detail-panel {
+    display: flex;
+  }
+
+  .detail-grid {
+    grid-template-columns: minmax(110px, 160px) minmax(0, 1fr);
+  }
+}
+
+@container data-page (max-width: 37.5rem) {
+  .data-filter-bar {
+    align-items: stretch;
+  }
+
+  .data-filter-label,
+  .data-filter-range {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .data-filter-control {
+    width: 100%;
+  }
+
+  .data-filter-range .data-filter-label {
+    flex: 1 1 140px;
+  }
+
+  .data-pagination {
+    justify-content: space-between;
+    width: 100%;
+    padding: var(--space-2);
+  }
+
+  .data-panel-title {
+    flex-wrap: wrap;
+    flex-basis: auto;
+    min-height: var(--header-h);
+    padding: var(--space-1) var(--space-2);
+  }
+
+  .data-panel-title .data-filter-label {
+    width: auto;
+  }
+
+  .detail-actions,
+  .detail-action-group,
+  .bulk-bar {
+    align-items: stretch;
+  }
+
+  .detail-action-group > button,
+  .detail-actions > button,
+  .bulk-bar > button {
+    flex: 1 1 140px;
+  }
+
+  .detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+    padding: var(--space-3);
+  }
+
+  .detail-identity {
+    flex-basis: 100%;
+    padding: 0;
+  }
+
+  .detail-danger-zone {
+    margin: var(--space-3);
+  }
+}
+
+@container forensics-detail (max-width: 56.25rem) {
+  .forensics-table-detail-body.has-detail {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(240px, 1fr) minmax(240px, 1fr);
+    overflow: auto;
+  }
+
+  .forensics-table-detail-pane {
+    min-height: 240px;
+  }
+
+  .forensics-kv,
+  .forensics-dict-grid {
+    grid-template-columns: minmax(110px, 140px) minmax(0, 1fr);
+  }
+
+  .detail-grid {
+    grid-template-columns: minmax(110px, 160px) minmax(0, 1fr);
+  }
+}
+
+@container forensics-detail (max-width: 37.5rem) {
+  .detail-grid {
+    grid-template-columns: minmax(0, 1fr);
+    padding: var(--space-3);
+  }
+
+  .forensics-kv,
+  .forensics-dict-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .forensics-filter-field {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .forensics-detail-identity,
+  .detail-identity {
+    flex-basis: 100%;
+    padding: 0;
+  }
+
+  .detail-danger-zone {
+    margin: var(--space-3);
+  }
 }
 
 .data-panel-title {
@@ -1783,6 +1979,82 @@ button:disabled {
 .detail-grid > span:nth-child(even) {
   color: var(--text-primary);
   overflow-wrap: anywhere;
+}
+
+/* The mobile detail Sheet is portalled outside the data-page container, so its
+   narrow layout cannot depend on data-page container queries. Apply the
+   single-column, wrapping contract directly to the actual Sheet instead. */
+.data-detail-panel-mobile {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: hidden;
+}
+
+.data-detail-panel-mobile .data-panel-title,
+.data-detail-panel-mobile .detail-identity,
+.data-detail-panel-mobile .detail-actions,
+.data-detail-panel-mobile .detail-action-group,
+.data-detail-panel-mobile .detail-danger-zone,
+.data-detail-panel-mobile .detail-grid {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.data-detail-panel-mobile .detail-identity {
+  flex: 1 1 100%;
+  width: 100%;
+}
+
+.data-detail-panel-mobile .data-panel-heading {
+  flex: 1 1 100%;
+  max-width: 100%;
+  text-overflow: clip;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.data-detail-panel-mobile .detail-identity > p,
+.data-detail-panel-mobile .detail-identity > span {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.data-detail-panel-mobile .detail-identity [data-badge-kind] {
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.data-detail-panel-mobile .detail-identity [data-badge-kind] > span:last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.data-detail-panel-mobile .detail-grid {
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  padding: var(--space-3);
+}
+
+.data-detail-panel-mobile .detail-grid > dt,
+.data-detail-panel-mobile .detail-grid > dd {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.data-detail-panel-mobile .detail-grid dd > * {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.data-detail-panel-mobile .detail-grid dd dl {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* Forensics record tables and detail panels use the shared operational tokens. */
@@ -2873,20 +3145,6 @@ button:disabled {
     width: 100%;
   }
 
-  .data-page-body.has-detail {
-    display: block;
-  }
-
-  .forensics-table-detail-body.has-detail {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(240px, 1fr) minmax(240px, 1fr);
-    overflow: auto;
-  }
-
-  .forensics-table-detail-pane {
-    min-height: 240px;
-  }
-
   .forensics-overview > .forensics-panel,
   .forensics-overview > .forensics-overview-grid {
     flex: 0 0 auto;
@@ -2899,30 +3157,6 @@ button:disabled {
   .forensics-overview-metadata,
   .forensics-overview-grid {
     grid-template-columns: minmax(0, 1fr);
-  }
-
-  .forensics-kv,
-  .forensics-dict-grid {
-    grid-template-columns: minmax(110px, 140px) minmax(0, 1fr);
-  }
-
-  .data-page-body.has-detail .data-list-panel {
-    display: none;
-  }
-
-  .data-detail-panel {
-    display: none;
-    width: 100%;
-    height: 100%;
-    border: 0;
-  }
-
-  .data-page-body.has-detail .data-detail-panel {
-    display: flex;
-  }
-
-  .detail-grid {
-    grid-template-columns: minmax(110px, 160px) minmax(0, 1fr);
   }
 }
 
@@ -2991,81 +3225,6 @@ button:disabled {
     padding: 0 var(--space-2);
   }
 
-  .data-filter-bar {
-    align-items: stretch;
-  }
-
-  .data-filter-label,
-  .data-filter-range {
-    width: 100%;
-    min-width: 0;
-  }
-
-  .data-filter-control {
-    width: 100%;
-  }
-
-  .data-filter-range .data-filter-label {
-    flex: 1 1 140px;
-  }
-
-  .data-pagination {
-    justify-content: space-between;
-    width: 100%;
-    padding: var(--space-2);
-  }
-
-  .data-panel-title {
-    flex-wrap: wrap;
-    flex-basis: auto;
-    min-height: var(--header-h);
-    padding: var(--space-1) var(--space-2);
-  }
-
-  .data-panel-title .data-filter-label {
-    width: auto;
-  }
-
-  .detail-actions,
-  .detail-action-group,
-  .bulk-bar {
-    align-items: stretch;
-  }
-
-  .detail-action-group > button,
-  .detail-actions > button,
-  .bulk-bar > button {
-    flex: 1 1 140px;
-  }
-
-  .detail-grid {
-    grid-template-columns: minmax(0, 1fr);
-    padding: var(--space-3);
-  }
-
-  .forensics-kv,
-  .forensics-dict-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .forensics-filter-field {
-    width: 100%;
-    min-width: 0;
-  }
-
-  .forensics-detail-identity {
-    flex-basis: 100%;
-  }
-
-  .detail-identity {
-    flex-basis: 100%;
-    padding: 0;
-  }
-
-  .detail-danger-zone {
-    margin: var(--space-3);
-  }
-
   .window-footer {
     align-items: stretch;
   }
@@ -3081,7 +3240,7 @@ button:disabled {
   }
 }
 
-@media (pointer: coarse) {
+@media (any-pointer: coarse), (pointer: coarse) {
   :root {
     --control-h: 44px;
     --control-h-lg: 44px;
@@ -3110,6 +3269,23 @@ button:disabled {
 
   .shell-dock__restore {
     min-width: 44px;
+  }
+
+  [data-slot="button"],
+  [data-slot="dialog-close"],
+  [data-slot="sheet-close"],
+  [data-slot="file-download"] {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .aui-thread-scroll-to-bottom,
+  .aui-composer-add-attachment {
+    flex: 0 0 44px;
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+    min-height: 44px;
   }
 
   .rail-row-pin,

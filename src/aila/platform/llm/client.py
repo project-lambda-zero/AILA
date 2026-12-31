@@ -39,6 +39,7 @@ from openai import (
 )
 from pydantic import BaseModel, ValidationError
 
+from ..config import PlatformConfigSchema
 from ..config_base import _shared_registry
 from ..exceptions import AILAError
 from ..mcp.icuhub_safety import (
@@ -711,19 +712,32 @@ def _resolve_retry_budget() -> tuple[int, float, float]:
     for base delay; base <= max delay).
     """
     registry = _shared_registry()
-    max_retries = max(1, int(registry.get_sync("platform", "llm_max_retries")))
-    base = max(0.1, float(registry.get_sync("platform", "llm_retry_base_delay_s")))
-    ceiling = max(base, float(registry.get_sync("platform", "llm_retry_max_delay_s")))
+    fields = PlatformConfigSchema.model_fields
+    max_retries_value = registry.get_sync("platform", "llm_max_retries")
+    base_value = registry.get_sync("platform", "llm_retry_base_delay_s")
+    ceiling_value = registry.get_sync("platform", "llm_retry_max_delay_s")
+    max_retries = max(1, int(
+        fields["llm_max_retries"].default if max_retries_value is None else max_retries_value
+    ))
+    base = max(0.1, float(
+        fields["llm_retry_base_delay_s"].default if base_value is None else base_value
+    ))
+    ceiling = max(base, float(
+        fields["llm_retry_max_delay_s"].default if ceiling_value is None else ceiling_value
+    ))
     return max_retries, base, ceiling
 
 
 def _resolve_structured_json_max_attempts() -> int:
     """Return the chat_structured() correction-loop budget."""
-    return max(1, int(
-        _shared_registry().get_sync(
-            "platform", "llm_structured_json_max_attempts",
-        )
-    ))
+    value = _shared_registry().get_sync(
+        "platform", "llm_structured_json_max_attempts",
+    )
+    if value is None:
+        value = PlatformConfigSchema.model_fields[
+            "llm_structured_json_max_attempts"
+        ].default
+    return max(1, int(value))
 
 
 def _resolve_llm_timeout_seconds() -> float:
@@ -1112,7 +1126,11 @@ class AilaLLMClient:
         if max_tool_steps is not None:
             from dataclasses import replace as _dc_replace
             requested_steps = max(0, min(int(max_tool_steps) - initial_tool_steps, 16))
-            effective_steps = min(routing.max_tool_steps, requested_steps)
+            effective_steps = (
+                requested_steps
+                if routing.max_tool_steps <= 0
+                else min(routing.max_tool_steps, requested_steps)
+            )
             if effective_steps != routing.max_tool_steps:
                 routing = _dc_replace(routing, max_tool_steps=effective_steps)
         elif initial_tool_steps:
@@ -1216,7 +1234,11 @@ class AilaLLMClient:
         if max_tool_steps is not None:
             from dataclasses import replace as _dc_replace
             requested_steps = max(0, min(int(max_tool_steps) - initial_tool_steps, 16))
-            effective_steps = min(routing.max_tool_steps, requested_steps)
+            effective_steps = (
+                requested_steps
+                if routing.max_tool_steps <= 0
+                else min(routing.max_tool_steps, requested_steps)
+            )
             if effective_steps != routing.max_tool_steps:
                 routing = _dc_replace(routing, max_tool_steps=effective_steps)
         elif initial_tool_steps:

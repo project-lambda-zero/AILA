@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { EntriesPanel } from "./EntriesPanel";
@@ -57,6 +58,85 @@ describe("EntriesPanel accessible table", () => {
     fireEvent.keyDown(row, { key: " " });
     expect(row.getAttribute("aria-selected")).toBe("false");
     expect(screen.queryByText("entry detail")).toBeNull();
+  });
+
+  it.each([
+    { name: "Enter", key: "{Enter}" },
+    { name: "Space", key: " " },
+    { name: "pointer", key: null },
+  ])("returns focus to the originating row after closing detail with $name", async ({ key }) => {
+    const user = userEvent.setup();
+    render(<EntriesPanel />);
+    const row = screen.getByText("vr.operator_note.case").closest("tr");
+    if (!row) throw new Error("knowledge entry row not rendered");
+
+    row.focus();
+    await user.keyboard("{Enter}");
+    const close = screen.getByRole("button", { name: "close detail" });
+    const focusSpy = vi.spyOn(row, "focus");
+    if (key === null) {
+      await user.click(close);
+    } else {
+      close.focus();
+      await user.keyboard(key);
+    }
+
+    expect(screen.queryByText("entry detail")).toBeNull();
+    expect(row).toHaveAttribute("aria-selected", "false");
+    expect(row).toHaveFocus();
+    expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true });
+  });
+
+  it("focuses the first available row when pagination removes the originating row", async () => {
+    queryState.current = {
+      data: { items: [entry], total: 50 },
+      isPending: false,
+      isError: false,
+      error: null,
+      refetch: vi.fn(),
+    };
+    const user = userEvent.setup();
+    const view = render(<EntriesPanel />);
+    const originalRow = screen.getByText("vr.operator_note.case").closest("tr");
+    if (!originalRow) throw new Error("knowledge entry row not rendered");
+    originalRow.focus();
+    await user.keyboard("{Enter}");
+
+    await user.click(screen.getByRole("button", { name: "Go to next page" }));
+    const nextEntry = { ...entry, id: "entry-2", namespace: "vr.operator_note.next" };
+    queryState.current = {
+      data: { items: [nextEntry], total: 50 },
+      isPending: false,
+      isError: false,
+      error: null,
+      refetch: vi.fn(),
+    };
+    view.rerender(<EntriesPanel />);
+    await user.click(screen.getByRole("button", { name: "close detail" }));
+
+    const nextRow = screen.getByText("vr.operator_note.next").closest("tr");
+    expect(nextRow).toHaveFocus();
+  });
+
+  it("focuses the named entries region when no row remains for detail focus", async () => {
+    const user = userEvent.setup();
+    const view = render(<EntriesPanel />);
+    const row = screen.getByText("vr.operator_note.case").closest("tr");
+    if (!row) throw new Error("knowledge entry row not rendered");
+    row.focus();
+    await user.keyboard("{Enter}");
+
+    queryState.current = {
+      data: { items: [], total: 0 },
+      isPending: false,
+      isError: false,
+      error: null,
+      refetch: vi.fn(),
+    };
+    view.rerender(<EntriesPanel />);
+    await user.click(screen.getByRole("button", { name: "close detail" }));
+
+    expect(screen.getByRole("region", { name: "Knowledge entries" })).toHaveFocus();
   });
 
   it("keeps pending, error, and empty results distinct and retries errors", () => {

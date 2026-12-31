@@ -15,6 +15,7 @@ vi.mock("../TaskTransitionsDetail", () => ({
 const clients: QueryClient[] = [];
 let fetchMock: ReturnType<typeof vi.fn>;
 let queueDepthFails = false;
+let currentQueued = 3;
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -42,13 +43,14 @@ function renderPage(): void {
 
 beforeEach(() => {
   queueDepthFails = false;
+  currentQueued = 3;
   fetchMock = vi.fn(async (input: unknown, init?: RequestInit) => {
     const path = new URL(String(input)).pathname;
     const method = init?.method ?? "GET";
     if (method === "GET" && path.endsWith("/tasks/queue-depth")) {
       return queueDepthFails
         ? jsonResponse({ detail: "unavailable" }, 503)
-        : jsonResponse({ data: { queued: 3, failed: 99 } });
+        : jsonResponse({ data: { queued: currentQueued, failed: 99 } });
     }
     if (method === "GET" && path.endsWith("/tasks")) {
       return jsonResponse({
@@ -114,13 +116,39 @@ describe("TaskQueuePage destructive-action confirmation", () => {
     expect(await screen.findByText("task transitions for task-1")).toBeTruthy();
   });
 
-  it("keeps the truthful drain confirmation when no current count is available", async () => {
+  it("revalidates a changed count before allowing the destructive confirmation", async () => {
+    renderPage();
+    fireEvent.click(await screen.findByRole("button", { name: "drain" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "drain" });
+    expect(within(dialog).getByText(/Current queue depth: 3 queued tasks/)).toBeTruthy();
+
+    currentQueued = 5;
+    fireEvent.click(within(dialog).getByRole("button", { name: "drain" }));
+    expect(await within(dialog).findByText(/Current queue depth: 5 queued tasks/)).toBeTruthy();
+    expect(fetchMock.mock.calls.some(([input, init]) => (
+      new URL(String(input)).pathname.endsWith("/tasks/drain") && init?.method === "POST"
+    ))).toBe(false);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "drain" }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([input, init]) => (
+      new URL(String(input)).pathname.endsWith("/tasks/drain") && init?.method === "POST"
+    ))).toBe(true));
+  });
+
+  it("keeps drain unavailable during a depth outage and recovers with a fresh count", async () => {
     queueDepthFails = true;
     renderPage();
 
+    expect(await screen.findByRole("alert")).toHaveTextContent("Queue depth unavailable");
+    expect(screen.queryByRole("button", { name: "drain" })).toBeNull();
+    expect(fetchMock.mock.calls.some(([input, init]) => (
+      new URL(String(input)).pathname.endsWith("/tasks/drain") && init?.method === "POST"
+    ))).toBe(false);
+
+    queueDepthFails = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry queue depth" }));
     fireEvent.click(await screen.findByRole("button", { name: "drain" }));
     const dialog = await screen.findByRole("alertdialog", { name: "drain" });
-    expect(within(dialog).getByText(/queued tasks still run/)).toBeTruthy();
-    expect(within(dialog).queryByText(/Current queue depth/)).toBeNull();
+    expect(within(dialog).getByText(/Current queue depth: 3 queued tasks/)).toBeTruthy();
   });
 });

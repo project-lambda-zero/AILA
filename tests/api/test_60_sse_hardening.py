@@ -198,14 +198,13 @@ class TestSseHandlerDisconnectDetection:
                 headers={"Authorization": f"Bearer {token}"},
             )
 
-        # The request completed (did NOT hang on the infinite stream) and
-        # only the synthetic Connected event landed -- the live loop exited
-        # on the first is_disconnected check.
+        # The request completed without consuming the infinite stream. An
+        # already-disconnected ASGI request may cancel response streaming
+        # before the synthetic Connected event is consumed.
         assert resp.status_code == 200
         data_lines = [ln for ln in resp.text.splitlines() if ln.startswith("data:")]
-        assert len(data_lines) == 1, (
-            f"Expected only the Connected event after immediate disconnect, "
-            f"got {len(data_lines)}: {data_lines}"
+        assert data_lines == [], (
+            f"Expected no data lines after immediate disconnect, got {data_lines}"
         )
 
     @pytest.mark.asyncio

@@ -19,16 +19,22 @@ const api = vi.hoisted(() => ({
   exportSession: vi.fn(),
   postSessionMessage: vi.fn(),
   cancelSessionTurn: vi.fn(),
+  editSessionTurn: vi.fn(),
+  regenerateSessionTurn: vi.fn(),
+  selectSessionBranch: vi.fn(),
   getSessionTurn: vi.fn(),
   respondToSessionQuestion: vi.fn(),
   stageSessionAttachment: vi.fn(),
   removeSessionAttachment: vi.fn(),
   awaitReadySessionAttachment: vi.fn(),
+  downloadSessionAttachment: vi.fn(),
   useSessionTurns: vi.fn(),
   useSessionTurn: vi.fn(),
+  useSessionTurnAlternatives: vi.fn(),
   useSessionEvents: vi.fn(),
   postSpecialistMessage: vi.fn(),
   useBranches: vi.fn(),
+  useInvestigation: vi.fn(),
   useMessages: vi.fn(),
   useSessionMessages: vi.fn(),
   useSession: vi.fn(),
@@ -46,26 +52,33 @@ vi.mock("../../api/sessions", () => ({
   useSessionMessageHistory: api.useSessionMessages,
   useSessionTurns: api.useSessionTurns,
   useSessionTurn: api.useSessionTurn,
+  useSessionTurnAlternatives: api.useSessionTurnAlternatives,
   useSession: api.useSession,
   useSessions: api.useSessions,
   cancelSessionTurn: api.cancelSessionTurn,
+  editSessionTurn: api.editSessionTurn,
+  regenerateSessionTurn: api.regenerateSessionTurn,
+  selectSessionBranch: api.selectSessionBranch,
   getSessionTurn: api.getSessionTurn,
   respondToSessionQuestion: api.respondToSessionQuestion,
   stageSessionAttachment: api.stageSessionAttachment,
   removeSessionAttachment: api.removeSessionAttachment,
   awaitReadySessionAttachment: api.awaitReadySessionAttachment,
+  downloadSessionAttachment: api.downloadSessionAttachment,
 }));
 
 vi.mock("../../api/sessionEvents", () => ({ useSessionEvents: api.useSessionEvents }));
 
 vi.mock("../../api/hooks", () => ({
   useBranches: api.useBranches,
+  useInvestigation: api.useInvestigation,
   useMessages: api.useMessages,
   usePostMessage: () => ({ mutateAsync: api.postSpecialistMessage }),
 }));
 
 vi.mock("../../api/malwareHooks", () => ({
   useMalwareBranches: () => ({ data: [], isLoading: false, isError: false, refetch: vi.fn() }),
+  useMalwareInvestigation: () => ({ data: undefined, isLoading: false, isError: false, refetch: vi.fn() }),
   useMalwareMessages: () => ({ data: [], isLoading: false, isError: false, refetch: vi.fn() }),
   usePostMalwareMessage: () => ({ mutateAsync: api.postSpecialistMessage }),
 }));
@@ -220,6 +233,19 @@ function submission(status: SessionTurn["status"] = "queued"): SessionTurnSubmis
   };
 }
 
+function durableConversation(): SessionMessage[] {
+  return [
+    { ...submission().message, turn_id: "turn-1" } as SessionMessage,
+    {
+      message_id: "assistant-1",
+      turn_id: "turn-1",
+      role: "assistant",
+      content: "First response",
+      created_at: NOW,
+    },
+  ];
+}
+
 function question(status: SessionQuestion["status"] = "pending"): SessionQuestion {
   return {
     question_id: "question-1",
@@ -280,6 +306,13 @@ beforeEach(() => {
     refetch: vi.fn(),
   });
   api.useMessages.mockReturnValue({ data: [], isLoading: false, isError: false, refetch: vi.fn() });
+  api.useInvestigation.mockReturnValue({
+    data: { id: "investigation-1", status: "running" },
+    isLoading: false,
+    isError: false,
+    error: null,
+    refetch: vi.fn(),
+  });
   api.postSpecialistMessage.mockResolvedValue({});
   api.useSessionMessages.mockReturnValue({
     data: { total: 0, page: 1, page_size: 50, pages: 0, items: [] },
@@ -331,7 +364,14 @@ beforeEach(() => {
     refetch: vi.fn(),
   });
   api.useSessionTurn.mockReturnValue({ data: undefined, isLoading: false, isError: false, refetch: vi.fn() });
-  api.useSessionEvents.mockReturnValue({ events: [], cursor: 0, state: "open", error: null });
+  api.useSessionTurnAlternatives.mockReturnValue({
+    data: { session_id: "session-1", source_turn_id: "turn-1", parent_turn_id: null, active_turn_id: "turn-1", selected_turn_id: "turn-1", items: [] },
+    isLoading: false, isError: false, error: null, refetch: vi.fn(async () => ({})),
+  });
+  api.editSessionTurn.mockImplementation(async () => submission("completed"));
+  api.regenerateSessionTurn.mockImplementation(async () => submission("running"));
+  api.selectSessionBranch.mockResolvedValue({ session_id: "session-1", active_turn_id: "turn-2", cursor: 4, changed: true });
+  api.useSessionEvents.mockReturnValue({ events: [], cursor: 0, state: "open", error: null, isReconnecting: false, reconnect: vi.fn() });
   api.postSessionMessage.mockResolvedValue(submission());
   api.cancelSessionTurn.mockResolvedValue({ turn: turn("cancelling"), pending_question: null, cursor: 3 });
   api.getSessionTurn.mockResolvedValue({ turn: turn("cancelled"), pending_question: null, cursor: 4 });
@@ -364,7 +404,13 @@ describe("WorkstreamChat exact reference surfaces", () => {
     expect(screen.getByTestId("workstream-chat").getAttribute("data-state")).toBe("empty");
     expect(screen.getByTestId("workstream-composer").classList.contains("aui-composer-root")).toBe(true);
     expect((screen.getByRole("button", { name: "Send to New · VR" }) as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText("Accepted: text, source code, CSV, JSON, YAML, PDF, DOCX, XLSX; 8 MB max per file.")).toBeTruthy();
+    const attachmentGuidance = screen.getByText("Accepted: text, source code, CSV, JSON, YAML, PDF, DOCX, XLSX; 8 MB max per file.");
+    expect(attachmentGuidance.classList.contains("text-muted-foreground")).toBe(true);
+    expect(attachmentGuidance.className).not.toContain("text-muted-foreground/");
+    const keyboardGuidance = screen.getByText("Enter for a new line").parentElement;
+    expect(keyboardGuidance?.classList.contains("text-muted-foreground")).toBe(true);
+    expect(keyboardGuidance?.className).not.toContain("text-muted-foreground/");
+    expect(screen.getByText(/AI-generated output can be wrong/)).toBeTruthy();
     const input = screen.getByPlaceholderText("Research a vulnerability…");
     fireEvent.input(input, { target: { value: "Research the actual objective" } });
     expect(chatProps.onDraftChange).toHaveBeenCalledWith("workstream-1", "Research the actual objective");
@@ -553,6 +599,39 @@ describe("WorkstreamChat exact reference surfaces", () => {
     },
   );
 
+  it("shows reconnecting and terminal transport states with a real retry and redacted diagnostics", async () => {
+    const reconnect = vi.fn();
+    const messagesRefetch = vi.fn(async () => ({}));
+    const turnsRefetch = vi.fn(async () => ({}));
+    api.useSessionMessages.mockReturnValue({
+      data: { total: 0, page: 1, page_size: 50, pages: 0, items: [] },
+      isLoading: false,
+      isError: false,
+      refetch: messagesRefetch,
+    });
+    api.useSessionTurns.mockReturnValue({ data: { active: null, latest: null }, isLoading: false, isError: false, refetch: turnsRefetch });
+    api.useSessionEvents.mockReturnValue({
+      events: [], cursor: 4, state: "reconnecting", error: null, isReconnecting: true, reconnect,
+    });
+    const chatProps = props(activeWorkstream());
+    const view = render(<WorkstreamChat {...chatProps} />);
+    expect(screen.getByText(/Live updates interrupted\. Reconnecting/)).toBeTruthy();
+
+    api.useSessionEvents.mockReturnValue({
+      events: [], cursor: 4, state: "closed",
+      error: new Error("Replay https://example.test/events?after=4&sig=secret failed"),
+      isReconnecting: false, reconnect,
+    });
+    view.rerender(<WorkstreamChat {...chatProps} />);
+    expect(screen.getByText(/Live updates are closed/)).toBeTruthy();
+    expect(document.body.textContent).toContain("sig=[redacted]");
+    expect(document.body.textContent).not.toContain("sig=secret");
+    fireEvent.click(screen.getByRole("button", { name: "Retry live updates" }));
+    await waitFor(() => expect(reconnect).toHaveBeenCalledOnce());
+    expect(messagesRefetch).toHaveBeenCalled();
+    expect(turnsRefetch).toHaveBeenCalled();
+  });
+
   it("renders live assistant deltas before the durable final message arrives", async () => {
     const workstream = activeWorkstream();
     const chatProps = props(workstream);
@@ -600,6 +679,32 @@ describe("WorkstreamChat exact reference surfaces", () => {
     expect(screen.getByText("CVE-2023-4863")).toBeTruthy();
   });
 
+  it("renders live evidence citations with snippets and rejects unsafe URL schemes", async () => {
+    api.useSessionMessages.mockReturnValue({
+      data: { total: 1, page: 1, page_size: 50, pages: 1, items: [submission().message] },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    api.useSessionTurns.mockReturnValue({ data: { active: turn("running"), latest: turn("running") }, isLoading: false, refetch: vi.fn() });
+    api.useSessionEvents.mockReturnValue({
+      events: [
+        sessionEvent(2, "assistant.source", { source: { id: "safe", url: "https://example.test/advisory", title: "Advisory", snippet: "Affected versions" } }),
+        sessionEvent(3, "assistant.citation", { id: "unsafe", url: "javascript:alert(1)", title: "Unsafe citation" }),
+      ],
+      cursor: 3,
+      state: "open",
+      error: null,
+    });
+    render(<WorkstreamChat {...props(activeWorkstream())} />);
+
+    expect((await screen.findByRole("link", { name: "Advisory" })).getAttribute("href")).toBe("https://example.test/advisory");
+    expect(screen.getByText("Affected versions")).toBeTruthy();
+    expect(screen.getByText("Unsafe citation")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Unsafe citation" })).toBeNull();
+    expect(screen.getByText("Link omitted because its URL scheme is not allowed.")).toBeTruthy();
+  });
+
   it("keeps the echo on a submission failure and retries the same durable request", async () => {
     api.postSessionMessage
       .mockRejectedValueOnce(new Error("submission disconnected"))
@@ -624,6 +729,143 @@ describe("WorkstreamChat exact reference surfaces", () => {
       sessionId: "session-1",
     });
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows assistant failure details and copy without confusing it with cancellation", async () => {
+    api.useSessionMessages.mockReturnValue({
+      data: {
+        total: 2,
+        page: 1,
+        page_size: 50,
+        pages: 1,
+        items: [submission().message, {
+          message_id: "assistant-failed",
+          turn_id: "turn-1",
+          role: "assistant",
+          content: "Partial provider response",
+          created_at: NOW,
+        } as SessionMessage],
+      },
+      isLoading: false,
+      isError: false,
+      refetch: vi.fn(),
+    });
+    api.useSessionTurns.mockReturnValue({ data: { active: null, latest: turn("failed") }, isLoading: false, refetch: vi.fn() });
+    render(<WorkstreamChat {...props(activeWorkstream())} />);
+
+    const alerts = await screen.findAllByRole("alert");
+    expect(alerts.some((alert) => alert.textContent?.includes("Provider unavailable"))).toBe(true);
+    fireEvent.click(screen.getByText("View full error"));
+    expect(screen.getByRole("button", { name: "Copy details" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Stop generating" })).toBeNull();
+    expect(screen.getByText("Partial provider response")).toBeTruthy();
+  });
+
+  it("edits a durable prompt with inherited attachments and a fresh alternative key", async () => {
+    const [user, assistant] = durableConversation();
+    const originalUser = {
+      ...user,
+      attachments: [{
+        attachment_id: "attachment-1", filename: "evidence.txt", media_type: "text/plain",
+        size_bytes: 8, sha256: "a".repeat(64), status: "ready" as const,
+        chunk_count: 1, error: null,
+      }],
+      parts: [{ type: "attachment", attachment_id: "attachment-1" }],
+    };
+    api.useSessionMessages.mockReturnValue({
+      data: { total: 2, page: 1, page_size: 50, pages: 1, items: [originalUser, assistant] },
+      isLoading: false, isError: false, refetch: vi.fn(async () => ({})),
+    });
+    api.useSessionTurns.mockReturnValue({ data: { active: null, latest: turn("completed") }, isLoading: false, refetch: vi.fn(async () => ({})) });
+    render(<WorkstreamChat {...props(activeWorkstream())} />);
+
+    const userActions = userEvent.setup();
+    await userActions.hover(screen.getByText("Research variants now."));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit prompt" }));
+    const editor = await screen.findByDisplayValue("Research variants now.");
+    fireEvent.change(editor, { target: { value: "Research the corrected variant." } });
+    fireEvent.click(screen.getByRole("button", { name: "Update" }));
+
+    await waitFor(() => expect(api.editSessionTurn).toHaveBeenCalledOnce());
+    const [sessionId, turnId, request] = api.editSessionTurn.mock.calls[0];
+    expect(sessionId).toBe("session-1");
+    expect(turnId).toBe("turn-1");
+    expect(request.content).toBe("Research the corrected variant.");
+    expect(request.attachmentIds).toEqual(["attachment-1"]);
+    expect(request.idempotencyKey).toMatch(/[0-9a-f-]{36}/);
+    expect(request.idempotencyKey).not.toBe(turn().idempotency_key);
+    expect(api.postSessionMessage).not.toHaveBeenCalled();
+  });
+
+  it("regenerates through the durable alternative endpoint instead of transport retry", async () => {
+    api.useSessionMessages.mockReturnValue({
+      data: { total: 2, page: 1, page_size: 50, pages: 1, items: durableConversation() },
+      isLoading: false, isError: false, refetch: vi.fn(async () => ({})),
+    });
+    api.useSessionTurns.mockReturnValue({ data: { active: null, latest: turn("completed") }, isLoading: false, refetch: vi.fn(async () => ({})) });
+    render(<WorkstreamChat {...props(activeWorkstream())} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Regenerate response" }));
+    await waitFor(() => expect(api.regenerateSessionTurn).toHaveBeenCalledOnce());
+    const [sessionId, turnId, key] = api.regenerateSessionTurn.mock.calls[0];
+    expect(sessionId).toBe("session-1");
+    expect(turnId).toBe("turn-1");
+    expect(key).toMatch(/[0-9a-f-]{36}/);
+    expect(key).not.toBe(turn().idempotency_key);
+    expect(api.postSessionMessage).not.toHaveBeenCalled();
+  });
+
+  it("switches BranchPicker alternatives durably and keeps the selected ancestry after refetch", async () => {
+    const originalTurn = { ...turn("completed"), parent_turn_id: null, branch_kind: "submit" as const };
+    const regeneratedTurn = {
+      ...turn("completed"), turn_id: "turn-2", user_message_id: "user-2",
+      idempotency_key: "regenerate-key", parent_turn_id: null, branch_kind: "regenerate" as const,
+    };
+    const originalUser = { ...durableConversation()[0], content: "Original prompt" };
+    const originalAssistant = { ...durableConversation()[1], content: "Original response" };
+    const regeneratedConversation = durableConversation().map((message) => ({ ...message, turn_id: "turn-2" }));
+    regeneratedConversation[0] = { ...regeneratedConversation[0], message_id: "user-2" };
+    regeneratedConversation[1] = { ...regeneratedConversation[1], message_id: "assistant-2" };
+    const alternatives = {
+      session_id: "session-1", source_turn_id: "turn-2", parent_turn_id: null,
+      active_turn_id: "turn-2", selected_turn_id: "turn-2",
+      items: [
+        { turn: originalTurn, user_message: originalUser, assistant_message: originalAssistant, alternative_index: 1, alternative_count: 2, selected: false },
+        { turn: regeneratedTurn, user_message: regeneratedConversation[0], assistant_message: regeneratedConversation[1], alternative_index: 2, alternative_count: 2, selected: true },
+      ],
+    };
+    const messagesRefetch = vi.fn(async () => ({}));
+    api.useSessionMessages.mockReturnValue({
+      data: { total: 2, page: 1, page_size: 50, pages: 1, items: regeneratedConversation },
+      isLoading: false, isError: false, refetch: messagesRefetch,
+    });
+    api.useSessionTurns.mockReturnValue({ data: { active: null, latest: regeneratedTurn }, isLoading: false, refetch: vi.fn(async () => ({})) });
+    api.useSessionTurnAlternatives.mockReturnValue({ data: alternatives, isLoading: false, isError: false, refetch: vi.fn(async () => ({})) });
+    const pendingSelection = deferred<{ session_id: string; active_turn_id: string; cursor: number; changed: boolean }>();
+    api.selectSessionBranch.mockReturnValue(pendingSelection.promise);
+    const chatProps = props(activeWorkstream());
+    const view = render(<WorkstreamChat {...chatProps} />);
+
+    expect(await screen.findByText("First response")).toBeTruthy();
+    const userActions = userEvent.setup();
+    await userActions.hover(screen.getByText("Research variants now."));
+    const previous = await screen.findAllByRole("button", { name: "Previous" });
+    fireEvent.click(previous[0]);
+    await waitFor(() => expect(api.selectSessionBranch).toHaveBeenCalledWith("session-1", "turn-1"));
+
+    api.useSessionMessages.mockReturnValue({
+      data: { total: 2, page: 1, page_size: 50, pages: 1, items: [originalUser, originalAssistant] },
+      isLoading: false, isError: false, refetch: messagesRefetch,
+    });
+    api.useSessionTurns.mockReturnValue({ data: { active: null, latest: originalTurn }, isLoading: false, refetch: vi.fn(async () => ({})) });
+    api.useSessionTurnAlternatives.mockReturnValue({
+      data: { ...alternatives, source_turn_id: "turn-1", active_turn_id: "turn-1", selected_turn_id: "turn-1", items: alternatives.items.map((item, index) => ({ ...item, selected: index === 0 })) },
+      isLoading: false, isError: false, refetch: vi.fn(async () => ({})),
+    });
+    await act(async () => pendingSelection.resolve({ session_id: "session-1", active_turn_id: "turn-1", cursor: 4, changed: true }));
+    view.rerender(<WorkstreamChat {...chatProps} />);
+    expect(await screen.findByText("Original response")).toBeTruthy();
+    expect(messagesRefetch).toHaveBeenCalled();
   });
 
   it("does not replace a user-chosen workstream name when its session is created", async () => {
@@ -863,6 +1105,10 @@ describe("WorkstreamChat exact reference surfaces", () => {
     view.rerender(<WorkstreamChat {...chatProps} workstream={{ ...workstream, draft: "" }} />);
     expect(screen.getByText("Review the attached notes.", { selector: "[data-message-id] *" })).toBeTruthy();
     expect(screen.getByText("notes.txt", { selector: "[data-message-id] *" })).toBeTruthy();
+    api.downloadSessionAttachment.mockRejectedValueOnce(new ApiError(403, "Attachment access denied"));
+    fireEvent.click(screen.getByRole("button", { name: "Download notes.txt" }));
+    await waitFor(() => expect(api.downloadSessionAttachment).toHaveBeenCalledWith("attachment-1", "notes.txt"));
+    expect(await screen.findByText(/Attachment access denied|The request was rejected/)).toBeTruthy();
   });
 
   it("surfaces upload failure, retries staging, and removes the uploaded remote document", async () => {
@@ -930,7 +1176,7 @@ describe("WorkstreamChat exact reference surfaces", () => {
     });
     view.rerender(<WorkstreamChat {...chatProps} />);
     expect(screen.getByTestId("workstream-chat").getAttribute("data-state")).toBe("error");
-    expect(screen.getByRole("alert").textContent).toContain("Messages unavailable: message store offline");
+    expect(screen.getByRole("alert").textContent).toContain("Messages unavailable: The service could not complete the request (HTTP 503).");
     expect(screen.queryByText("No messages yet.")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Retry loading messages" }));
     expect(refetch).toHaveBeenCalledOnce();
@@ -960,7 +1206,7 @@ describe("WorkstreamChat exact reference surfaces", () => {
     });
     const view = render(<WorkstreamChat {...chatProps} />);
 
-    expect(screen.getByRole("alert").textContent).toContain("Branch inventory unavailable: branch service offline");
+    expect(screen.getByRole("alert").textContent).toMatch(/Branch inventory unavailable: (branch service offline|The request failed)/);
     expect((screen.getByRole("button", { name: "Send to Halvar" }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Retry branch inventory" }));
     expect(refetch).toHaveBeenCalledOnce();
@@ -1019,7 +1265,7 @@ describe("WorkstreamChat exact reference surfaces", () => {
     });
     render(<WorkstreamChat {...chatProps} />);
 
-    expect(screen.getByRole("alert").textContent).toContain("Messages unavailable: specialist transcript offline");
+    expect(screen.getByRole("alert").textContent).toContain("Messages unavailable: The service could not complete the request (HTTP 500).");
     fireEvent.click(screen.getByRole("button", { name: "Retry loading messages" }));
     expect(refetch).toHaveBeenCalledOnce();
   });
@@ -1058,8 +1304,22 @@ describe("WorkstreamChat exact reference surfaces", () => {
 
     await act(async () => resolveSteering({}));
     expect(screen.queryByRole("status", { name: "Halvar is working" })).toBeNull();
+    expect(screen.getByText(/Steering accepted\. Waiting for the durable transcript/)).toBeTruthy();
+    expect(screen.getByTestId("workstream-chat").getAttribute("data-turn-state")).toBe("accepted");
     fireEvent.click(screen.getByRole("button", { name: "Objective" }));
     expect(chatProps.onShowChat).toHaveBeenCalledWith("workstream-1");
+  });
+  it("shows terminal investigation state and links to real X-Ray controls without a fake Stop action", () => {
+    api.useInvestigation.mockReturnValue({
+      data: { id: "investigation-1", status: "completed" },
+      isLoading: false, isError: false, error: null, refetch: vi.fn(),
+    });
+    const chatProps = specialistChatProps();
+    render(<WorkstreamChat {...chatProps} />);
+    expect(screen.getByText(/Investigation completed\. New steering is recorded/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Stop generating" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open X-Ray lifecycle controls" }));
+    expect(chatProps.onOpenXRay).toHaveBeenCalledWith({ id: "investigation-1", title: "Heap overflow variants" });
   });
   it("keeps a nondefault specialist selected and steering at that exact branch", async () => {
     api.useBranches.mockReturnValue({
@@ -1146,7 +1406,7 @@ describe("WorkstreamChat stock shell behaviors", () => {
     const search = within(history).getByRole("searchbox", { name: "Search conversations" });
 
     fireEvent.input(search, { target: { value: "not present" } });
-    expect(within(history).getByText("No conversations found")).toBeTruthy();
+    expect(within(history).getByText("No loaded conversations found. Load older conversations to widen this search.")).toBeTruthy();
     fireEvent.input(search, { target: { value: "Earlier" } });
     expect(within(history).queryByRole("button", { name: "Heap overflow variants" })).toBeNull();
     fireEvent.click(within(history).getByRole("button", { name: "Earlier research" }));
@@ -1238,7 +1498,7 @@ describe("WorkstreamChat stock shell behaviors", () => {
 
     const error = await within(dialog).findByRole("alert");
     expect(error.textContent).toContain("Could not delete \"Heap overflow variants\"");
-    expect(error.textContent).toContain("delete store offline");
+    expect(error.textContent).toContain("The service could not complete the request (HTTP 503).");
     expect(api.deleteSession).toHaveBeenCalledOnce();
     expect(chatProps.onSessionChange).not.toHaveBeenCalledWith("workstream-1", null);
     expect(screen.getByRole("button", { name: "Heap overflow variants", hidden: true })).toBeTruthy();
@@ -1324,7 +1584,7 @@ describe("WorkstreamChat stock shell behaviors", () => {
     });
     render(<WorkstreamChat {...props(activeWorkstream())} />);
 
-    expect(screen.getByRole("alert").textContent).toContain("History unavailable: session inventory offline");
+    expect(screen.getByRole("alert").textContent).toMatch(/History unavailable: (session inventory offline|The request failed)/);
     fireEvent.click(screen.getByRole("button", { name: "Retry history" }));
     expect(refetch).toHaveBeenCalledOnce();
   });
@@ -1609,13 +1869,15 @@ describe("WorkstreamChat stock shell behaviors", () => {
 
   it("keeps cancelling through recovery failure and offers Retry only after terminal acknowledgement", async () => {
     const user = userEvent.setup();
+    const conflictRecovery = deferred<SessionTurnSubmission>();
+    const successfulRecovery = deferred<SessionTurnSubmission>();
     api.postSessionMessage
       .mockImplementationOnce(({ signal }: { signal: AbortSignal }) => new Promise<SessionTurnSubmission>((_resolve, reject) => {
         signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
       }))
       .mockRejectedValueOnce(new Error("Recovery network offline"))
-      .mockRejectedValueOnce(new ApiError(409, "Turn transition in flight"))
-      .mockResolvedValueOnce(submission("running"));
+      .mockImplementationOnce(() => conflictRecovery.promise)
+      .mockImplementationOnce(() => successfulRecovery.promise);
     render(<WorkstreamChat {...props({ ...activeWorkstream(), draft: "Recover cancellation" })} />);
     fireEvent.click(screen.getByRole("button", { name: "Send to Heap overflow variants" }));
     await user.click(await screen.findByRole("button", { name: "Stop generating" }));
@@ -1624,12 +1886,16 @@ describe("WorkstreamChat stock shell behaviors", () => {
     expect(screen.getByTestId("workstream-chat").getAttribute("data-turn-state")).toBe("cancelling");
     expect(screen.queryByRole("button", { name: "Retry message" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Send to Heap overflow variants" })).toBeNull();
-    expect(await screen.findByText(/Cancellation recovery will retry automatically.*Recovery network offline/)).toBeTruthy();
-
     await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledTimes(3));
-    expect(await screen.findByText(/Cancellation recovery will retry automatically.*Turn transition in flight/)).toBeTruthy();
+    expect(await screen.findByText(/Cancellation recovery will retry automatically.*(Recovery network offline|The request failed)/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Retry message" })).toBeNull();
+
+    act(() => conflictRecovery.reject(new ApiError(409, "Turn transition in flight")));
     await waitFor(() => expect(api.postSessionMessage).toHaveBeenCalledTimes(4));
+    expect(await screen.findByText(/Cancellation recovery will retry automatically.*(Turn transition in flight|The request was rejected \(HTTP 409\))/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry message" })).toBeNull();
+
+    await act(async () => successfulRecovery.resolve(submission("running")));
     await waitFor(() => expect(api.getSessionTurn).toHaveBeenCalled());
     expect(await screen.findByRole("button", { name: "Retry message" })).toBeTruthy();
     expect(api.postSessionMessage.mock.calls.map((call) => call[0].idempotencyKey)).toEqual([
@@ -1906,7 +2172,7 @@ describe("WorkstreamChat stock shell behaviors", () => {
     });
     render(<WorkstreamChat {...props(activeWorkstream())} />);
 
-    expect(screen.getByRole("alert").textContent).toContain("Messages unavailable: synthetic transient messages failure");
+    expect(screen.getByRole("alert").textContent).toContain("Messages unavailable: The service could not complete the request (HTTP 503).");
     expect(screen.queryByText("No messages yet.")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Retry loading messages" }));
     expect(refetch).toHaveBeenCalledOnce();

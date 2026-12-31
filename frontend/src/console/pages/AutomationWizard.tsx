@@ -135,7 +135,7 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
   }, [actionId, selectedAction]);
 
   useEffect(() => {
-    if (actionsQ.isLoading || !actionId) return;
+    if (actionsQ.isLoading || actionsQ.isError || !actionId) return;
     if (!selectedAction) {
       setStep(1);
       setError(`Unknown automation action: ${actionId}`);
@@ -145,7 +145,7 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
       setStep(1);
       setError("The prefilled target kind does not match the selected action.");
     }
-  }, [actionsQ.isLoading, actionId, selectedAction, prefill.targetKind]);
+  }, [actionsQ.isLoading, actionsQ.isError, actionId, selectedAction, prefill.targetKind]);
 
   useEffect(() => {
     if (created) createdRef.current?.focus();
@@ -177,7 +177,9 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
   const stepIssues = (n: number): WizardFieldIssue[] => {
     if (n === 1) {
       if (!actionId.trim()) return [{ label: "action", reason: "pick one from the catalog" }];
-      if (!actionsQ.isLoading && !selectedAction) return [{ label: "action", reason: "the prefilled action is not registered" }];
+      if (actionsQ.isLoading) return [{ label: "action catalog", reason: "loading the registered actions" }];
+      if (actionsQ.isError) return [{ label: "action catalog", reason: "retry the failed request before continuing" }];
+      if (!selectedAction) return [{ label: "action", reason: "the prefilled action is not registered" }];
       return [];
     }
     if (n === 2) {
@@ -261,7 +263,9 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
   const step1 = (
     <ActionCatalog
       actions={actionRows}
-      loading={actionsQ.isLoading}
+      loading={actionsQ.isLoading || actionsQ.isFetching}
+      error={actionsQ.isError ? apiErrMessage(actionsQ.error) : null}
+      onRetry={() => void actionsQ.refetch()}
       selectedId={actionId}
       onPick={(id) => {
         setActionId(id);

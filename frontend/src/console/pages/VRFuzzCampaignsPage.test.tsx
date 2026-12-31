@@ -43,6 +43,23 @@ afterEach(() => {
 });
 
 describe("VR fuzz campaign creation", () => {
+  it("labels required field errors and focuses the first invalid field", async () => {
+    const fetchMock = stubFuzzApi();
+    renderDialog();
+    await screen.findByRole("button", { name: "Retry targets" });
+    fireEvent.change(screen.getByLabelText("Campaign name"), { target: { value: "   " } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Create campaign" }));
+
+    const name = screen.getByLabelText("Campaign name");
+    expect(screen.getByText("Enter a campaign name.")).toBeTruthy();
+    expect(screen.getByText("Select a target with a registered workspace.")).toBeTruthy();
+    expect(name).toHaveAttribute("aria-invalid", "true");
+    expect(name.getAttribute("aria-describedby")).toContain("fuzz-name-error");
+    expect(document.activeElement).toBe(name);
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  });
+
   it("retries malformed targets, derives and locks the workspace, and preserves the typed payload", async () => {
     const user = userEvent.setup();
     const fetchMock = stubFuzzApi();

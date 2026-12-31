@@ -14,6 +14,7 @@ describe("AILA theme behavior", () => {
     document.documentElement.className = "";
     document.documentElement.removeAttribute("data-theme");
     document.documentElement.removeAttribute("data-mode");
+    document.documentElement.removeAttribute("data-ag-theme-mode");
   });
 
   afterEach(() => {
@@ -30,6 +31,7 @@ describe("AILA theme behavior", () => {
       expect(root.classList.contains("dark")).toBe(mode === "dark");
       expect(root.getAttribute("data-theme")).toBe(slugifyTheme(name));
       expect(root.getAttribute("data-mode")).toBe(mode);
+      expect(root.getAttribute("data-ag-theme-mode")).toBe(mode);
       expect(localStorage.getItem("aila-theme")).toBe(name);
       expect(localStorage.getItem("aila-mode")).toBe(mode);
 
@@ -41,6 +43,7 @@ describe("AILA theme behavior", () => {
       expect(root.classList.contains("dark")).toBe(mode === "dark");
       expect(root.getAttribute("data-theme")).toBe(slugifyTheme(name));
       expect(root.getAttribute("data-mode")).toBe(mode);
+      expect(root.getAttribute("data-ag-theme-mode")).toBe(mode);
       expect(localStorage.getItem("aila-theme")).toBe(name);
       expect(localStorage.getItem("aila-mode")).toBe(mode);
     });
@@ -173,7 +176,9 @@ describe("presentation foundation", () => {
     expect(shellCss).toContain("--aila-shell-inset: 0px");
     expect(shellCss).toContain("--aila-header-height: 54px");
     const fontUrls = new Set(Array.from(globalsCss.matchAll(/url\("(\/fonts\/[^"]+)"\)/g), (match) => match[1]));
-    expect(fontUrls.size).toBe(4);
+    expect(fontUrls.size).toBe(5);
+    expect(globalsCss).toMatch(/font-family:\s*"Monaspace Xenon";[^}]*MonaspaceXenon-Regular\.woff2[^}]*font-weight:\s*400/s);
+    expect(globalsCss).toMatch(/font-family:\s*"Monaspace Xenon";[^}]*MonaspaceXenon-SemiBold\.woff2[^}]*font-weight:\s*600/s);
     for (const url of fontUrls) {
       expect(existsSync(`public${url}`), url).toBe(true);
       expect(html).toContain(`href="${url}"`);

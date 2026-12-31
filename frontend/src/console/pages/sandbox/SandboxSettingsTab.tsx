@@ -1,7 +1,7 @@
 /** The sandbox Settings & Policy tab: the platform isolation config rows
  * (limits, timeouts, guest binary paths) with inline editing. */
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -39,8 +39,31 @@ export function SandboxSettingsTab(): JSX.Element {
 
   const [editKey, setEditKey] = useState<string | null>(null);
   const [editVal, setEditVal] = useState<string>("");
+  const inputRefs = useRef(new Map<string, HTMLInputElement>());
+  const editButtonRefs = useRef(new Map<string, HTMLButtonElement>());
+  const restoreFocusKey = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (editKey !== null) {
+      const input = inputRefs.current.get(editKey);
+      input?.focus();
+      input?.select();
+      return;
+    }
+    const key = restoreFocusKey.current;
+    if (key) {
+      restoreFocusKey.current = null;
+      editButtonRefs.current.get(key)?.focus();
+    }
+  }, [editKey]);
+
+  const finishEditing = (key: string): void => {
+    restoreFocusKey.current = key;
+    setEditKey(null);
+  };
 
   const handleStartEdit = (row: SandboxConfigRow) => {
+    restoreFocusKey.current = null;
     setEditKey(row.key);
     setEditVal(row.effective_value ?? row.value ?? "");
   };
@@ -51,6 +74,7 @@ export function SandboxSettingsTab(): JSX.Element {
         key: row.key,
         body: { value: editVal, value_type: row.value_type },
       });
+      restoreFocusKey.current = row.key;
       setEditKey(null);
     } catch {
       // handled by mutation state
@@ -95,9 +119,19 @@ export function SandboxSettingsTab(): JSX.Element {
                   <TableCell>
                     {editKey === row.key ? (
                       <Input
+                        ref={(element) => {
+                          if (element) inputRefs.current.set(row.key, element);
+                          else inputRefs.current.delete(row.key);
+                        }}
                         aria-label={`Value for ${row.key}`}
                         value={editVal}
                         onChange={(event) => setEditVal(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") {
+                            event.preventDefault();
+                            finishEditing(row.key);
+                          }
+                        }}
                       />
                     ) : (
                       <span>{row.effective_value || row.value || "—"}</span>
@@ -107,15 +141,24 @@ export function SandboxSettingsTab(): JSX.Element {
                   <TableCell className="text-right">
                     {editKey === row.key ? (
                       <ButtonGroup>
-                        <Button size="sm" onClick={() => void handleSave(row)} disabled={updateConfig.isPending}>
+                        <Button size="sm" aria-label={`Save ${row.key}`} onClick={() => void handleSave(row)} disabled={updateConfig.isPending}>
                           {updateConfig.isPending ? "Saving…" : "Save"}
                         </Button>
-                        <Button variant="outline" size="sm" onClick={() => setEditKey(null)}>
+                        <Button variant="outline" size="sm" aria-label={`Cancel editing ${row.key}`} onClick={() => finishEditing(row.key)}>
                           Cancel
                         </Button>
                       </ButtonGroup>
                     ) : (
-                      <Button variant="outline" size="sm" onClick={() => handleStartEdit(row)}>Edit</Button>
+                      <Button
+                        ref={(element) => {
+                          if (element) editButtonRefs.current.set(row.key, element);
+                          else editButtonRefs.current.delete(row.key);
+                        }}
+                        variant="outline"
+                        size="sm"
+                        aria-label={`Edit ${row.key}`}
+                        onClick={() => handleStartEdit(row)}
+                      >Edit</Button>
                     )}
                   </TableCell>
                 </TableRow>

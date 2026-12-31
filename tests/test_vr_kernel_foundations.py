@@ -29,7 +29,7 @@ class TestProfileRules:
     def test_mcp_routing_hypervisor(self) -> None:
         assert (
             _APPLICABLE_MCP_BY_KIND[TargetKind.HYPERVISOR_IMAGE.value]
-            == ["ida_headless", "audit_mcp"]
+            == ["rea", "reverser_belt", "audit_mcp"]
         )
 
     def test_kernel_fuzzers_are_syzkaller_kafl(self) -> None:
@@ -91,4 +91,4 @@ class TestPromptLoading:
         # Loader strips dotted prefix; an unmapped suffix falls back to
         # the original system_audit.md
         text = (await _load_prompt("vulnerability_research.totally_unknown_kernel_thing")).body
-        assert "audit-only investigation" in text
+        assert "You are a generalist auditor." in text

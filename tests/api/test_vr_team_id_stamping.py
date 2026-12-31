@@ -30,6 +30,7 @@ from aila.modules.vr.api_router import create_vr_router
 from aila.modules.vr.contracts.target import TargetKind, VRTargetCreate
 from aila.modules.vr.db_models import VRTargetRecord, VRWorkspaceRecord
 from aila.storage.database import async_session_scope
+from aila.storage.db_models import IcuHubAccountLinkRecord, UserRecord
 
 
 @pytest.fixture(autouse=True)
@@ -101,6 +102,13 @@ async def test_create_icuhub_source_target_enqueues_json_task_kwargs(test_db) ->
     suffix = uuid4().hex[:8]
     team_id = f"team-{suffix}"
     async with async_session_scope() as session:
+        session.add(UserRecord(
+            id="u1", username="vr-team-stamping-u1", role="operator", team_id=team_id,
+        ))
+        await session.flush()
+        session.add(IcuHubAccountLinkRecord(
+            user_id="u1", team_id=team_id, grant_id="grant-1", icuhub_subject="subject-1",
+        ))
         workspace = VRWorkspaceRecord(
             name=f"ws-{suffix}",
             slug=f"ws-{suffix}",
@@ -122,10 +130,18 @@ async def test_create_icuhub_source_target_enqueues_json_task_kwargs(test_db) ->
         descriptor={"icuhub_connection_id": "connection-1", "ref": "main"},
     )
     handler = _endpoint("/targets", "POST")
-    with patch("aila.api.deps.get_task_queue", return_value=fake_queue):
+    validate_source = AsyncMock(side_effect=lambda descriptor, _principal: descriptor)
+    with (
+        patch("aila.api.deps.get_task_queue", return_value=fake_queue),
+        patch("aila.platform.services.source_materialization.validate_selected_icuhub_source", validate_source),
+    ):
         envelope = await handler(_Req(), body, auth=_auth(team_id))
 
-    assert envelope.data.descriptor == {"icuhub_connection_id": "connection-1", "ref": "main"}
+    assert envelope.data.descriptor["icuhub_connection_id"] == "connection-1"
+    assert envelope.data.descriptor["ref"] == "main"
+    assert envelope.data.descriptor["source_type"] == "icuhub"
+    assert envelope.data.descriptor["source_generation"] == 1
+    assert len(envelope.data.descriptor["source_fingerprint"]) == 64
     submit.assert_awaited_once()
     kwargs = submit.await_args.kwargs
     assert kwargs["track"] == "vr"

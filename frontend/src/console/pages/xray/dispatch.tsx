@@ -33,7 +33,7 @@ export function nodeStateOf(
 // Colour key under a phase graph.
 export function PhaseLegend(): JSX.Element {
   return (
-    <div style={css("flex:0 0 auto;display:flex;gap:var(--space-4);padding:var(--space-2) var(--space-3);border-top:1px solid var(--border-soft);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);")}>
+    <div className="xray-graph-legend" style={css("flex:0 0 auto;display:flex;gap:var(--space-4);padding:var(--space-2) var(--space-3);border-top:1px solid var(--border-soft);font-size:12px;letter-spacing:0.1em;text-transform:uppercase;color:var(--text-faint);")}>
       {([["active", H.mint], ["done", H.cream], ["eligible", "var(--status-muted)"], ["gated", H.amber], ["blocked", H.err]] as const).map(([lbl, c]) => (
         <span key={lbl} style={css("display:flex;align-items:center;gap:var(--space-1);")}>
           <span style={css(`width:7px;height:7px;background:${c};border-radius:1px;`)} />{lbl}

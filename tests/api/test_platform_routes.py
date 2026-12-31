@@ -117,12 +117,12 @@ async def test_config_list_requires_auth(async_client: AsyncClient, test_db) -> 
 
 @pytest.mark.asyncio
 async def test_config_list_returns_seeded(
-    async_client: AsyncClient,
+    async_client_with_registries: AsyncClient,
     admin_token: str,
     seeded_config_entry,
 ) -> None:
-    """GET /config returns seeded config entry (queries DB directly, no platform needed)."""
-    response = await async_client.get(
+    """GET /config returns the seeded entry through the request registry."""
+    response = await async_client_with_registries.get(
         "/config",
         headers={"Authorization": f"Bearer {admin_token}"},
     )

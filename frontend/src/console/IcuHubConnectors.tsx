@@ -2,6 +2,16 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -41,7 +51,7 @@ import type {
   IcuHubConnection,
   IcuHubRequestOptions,
 } from "../api/icuhub";
-import { currentApiSession } from "../api/client";
+import { ApiError, currentApiSession } from "../api/client";
 import { resetIcuHubSourceIntake } from "../api/sourceIntake";
 import IcuHubSimpleConnectionForm, {
   buildSimpleConnectionPayload,
@@ -78,6 +88,9 @@ type Operation =
   | { kind: "validating" | "rotating" | "pausing" | "resuming" | "updating" | "deleting"; connectionId: string };
 
 function operationMessage(error: unknown): string {
+  if (error instanceof ApiError && error.status === 409) {
+    return "ICUHUB reauthorization is required. Reauthorize the exact personal connections to continue.";
+  }
   if (error instanceof IcuHubDirectError) return error.message;
   return "The ICUHUB operation failed. No success was confirmed.";
 }
@@ -139,7 +152,23 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   const [notice, setNotice] = useState("");
   const [health, setHealth] = useState<Record<string, { status: string; vendorVersion: string | null }>>({});
   const [confirmDelete, setConfirmDelete] = useState("");
+  const [confirmRevoke, setConfirmRevoke] = useState(false);
   const rotationInputs = useRef<Map<string, HTMLInputElement | null>>(new Map());
+  const manageButtons = useRef<Map<string, HTMLButtonElement | null>>(new Map());
+  const deleteInvoker = useRef<HTMLButtonElement | null>(null);
+  const deleteFocusConnectionId = useRef("");
+  const postDeleteFocus = useRef<string | null>(null);
+  const restoreDeleteConfirmFocus = useRef(false);
+  const deleteCancel = useRef<HTMLButtonElement>(null);
+  const deleteConfirm = useRef<HTMLButtonElement>(null);
+  const revokeButton = useRef<HTMLButtonElement>(null);
+  const revokeCancel = useRef<HTMLButtonElement>(null);
+  const revokeConfirm = useRef<HTMLButtonElement>(null);
+  const postRevokeFocus = useRef(false);
+  const restoreRevokeConfirmFocus = useRef(false);
+  const connectAccountButton = useRef<HTMLButtonElement>(null);
+  const accountStatusHeading = useRef<HTMLDivElement>(null);
+  const connectionsHeading = useRef<HTMLHeadingElement>(null);
   const accountFlowCounter = useRef(0);
   const emailCapability = useRef<IcuHubEmailCapability | null>(null);
   const emailCapabilityRead = useRef(false);
@@ -250,7 +279,11 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
     }
     if (["linked", "link_failed"].includes(marker ?? "") || ["authorized", "failed", "cancelled"].includes(vendorMarker ?? "")) {
       const query = params.toString();
-      window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
+      window.history.replaceState(
+        window.history.state,
+        "",
+        `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`,
+      );
     }
   }, []);
 
@@ -275,6 +308,14 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
     setNotice("");
     setHealth({});
     setConfirmDelete("");
+    setConfirmRevoke(false);
+    deleteInvoker.current = null;
+    deleteFocusConnectionId.current = "";
+    postDeleteFocus.current = null;
+    restoreDeleteConfirmFocus.current = false;
+    postRevokeFocus.current = false;
+    restoreRevokeConfirmFocus.current = false;
+    manageButtons.current.clear();
     clearSecrets();
     return () => {
       for (const controller of operationControllers.current) controller.abort();
@@ -313,6 +354,37 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
     });
     emailCapability.current = null;
   }, [identityKey, account]);
+
+  useEffect(() => {
+    if (operation.kind !== "idle") return;
+    if (!confirmRevoke) {
+      restoreRevokeConfirmFocus.current = false;
+    } else if (restoreRevokeConfirmFocus.current) {
+      restoreRevokeConfirmFocus.current = false;
+      revokeConfirm.current?.focus();
+    }
+    if (postRevokeFocus.current && !confirmRevoke) {
+      const target = connectAccountButton.current ?? accountStatusHeading.current;
+      if (target) {
+        postRevokeFocus.current = false;
+        target.focus();
+      }
+    }
+    if (!confirmDelete) {
+      restoreDeleteConfirmFocus.current = false;
+    } else if (restoreDeleteConfirmFocus.current) {
+      restoreDeleteConfirmFocus.current = false;
+      deleteConfirm.current?.focus();
+    }
+    if (postDeleteFocus.current !== null && !confirmDelete) {
+      const connectionId = postDeleteFocus.current;
+      const target = connectionId ? manageButtons.current.get(connectionId) : connectionsHeading.current;
+      if (target) {
+        postDeleteFocus.current = null;
+        target.focus();
+      }
+    }
+  }, [operation, confirmRevoke, confirmDelete, account?.status, connectionsQuery.data]);
 
   function clearSecrets() {
     for (const input of rotationInputs.current.values()) if (input) input.value = "";
@@ -358,11 +430,17 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   async function directFailure(cause: unknown, options: IcuHubRequestOptions) {
     if (!isIcuHubIdentityCurrent(identity)) return;
     setError(operationMessage(cause));
-    if (!(cause instanceof IcuHubDirectError) || !["token_expired", "grant_revoked", "grant_disabled"].includes(cause.code)) {
+    const localGrantRecovery = cause instanceof ApiError && cause.status === 409;
+    if (!localGrantRecovery && (
+      !(cause instanceof IcuHubDirectError)
+      || !["token_expired", "grant_revoked", "grant_disabled"].includes(cause.code)
+    )) {
       return;
     }
     try {
-      const synced = await resyncIcuHubAccount(options);
+      const synced = localGrantRecovery
+        ? await fetchIcuHubAccount(options)
+        : await resyncIcuHubAccount(options);
       if (!isIcuHubIdentityCurrent(identity)) return;
       queryClient.setQueryData<IcuHubAccount>(keys.account, synced);
       clearSecrets();
@@ -378,9 +456,9 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         queryClient.invalidateQueries({ queryKey: keys.manifestRoot }),
         resetIcuHubSourceIntake(queryClient),
       ]);
-    } catch (resyncCause) {
+    } catch (recoveryCause) {
       if (isIcuHubIdentityCurrent(identity)) {
-        setError(`${operationMessage(cause)} Account resynchronization failed: ${operationMessage(resyncCause)}`);
+        setError(`${operationMessage(cause)} Account recovery failed: ${operationMessage(recoveryCause)}`);
       }
     }
   }
@@ -388,7 +466,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   async function accountAction(
     kind: "linking" | "revoking" | "resyncing",
     authorizationMode: "bootstrap" | "full" = "full",
-  ) {
+  ): Promise<boolean> {
     const { options, release } = operationOptions();
     setOperation({ kind });
     setError("");
@@ -403,32 +481,35 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
             authorizationUrl: started.authorizationUrl,
             capability: null,
           });
+          return true;
         }
-        return;
+        return false;
       }
       if (kind === "resyncing") {
         const synced = await resyncIcuHubAccount(options);
-        if (!isIcuHubIdentityCurrent(identity)) return;
+        if (!isIcuHubIdentityCurrent(identity)) return false;
         queryClient.setQueryData<IcuHubAccount>(keys.account, synced);
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: keys.connectors }),
           queryClient.invalidateQueries({ queryKey: keys.connections }),
           queryClient.invalidateQueries({ queryKey: keys.credentials }),
-            queryClient.invalidateQueries({ queryKey: keys.manifestRoot }),
+          queryClient.invalidateQueries({ queryKey: keys.manifestRoot }),
           resetIcuHubSourceIntake(queryClient),
         ]);
         setNotice("ICUHUB account and connection metadata resynchronized.");
-      } else {
-        await revokeIcuHubAccount(options);
-        if (!isIcuHubIdentityCurrent(identity)) return;
-        clearSecrets();
-        await queryClient.invalidateQueries({ queryKey: keys.root });
-        await resetIcuHubSourceIntake(queryClient);
-        setSelectedConnectionId("");
-        setNotice("ICUHUB grant revoked.");
+        return true;
       }
+      await revokeIcuHubAccount(options);
+      if (!isIcuHubIdentityCurrent(identity)) return false;
+      clearSecrets();
+      await queryClient.invalidateQueries({ queryKey: keys.root });
+      await resetIcuHubSourceIntake(queryClient);
+      setSelectedConnectionId("");
+      setNotice("ICUHUB grant revoked.");
+      return true;
     } catch (cause) {
       if (isIcuHubIdentityCurrent(identity)) setError(operationMessage(cause));
+      return false;
     } finally {
       release();
       if (isIcuHubIdentityCurrent(identity)) setOperation({ kind: "idle" });
@@ -554,6 +635,12 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
   ) {
     const currentManifest = manifest;
     if (operation.kind !== "idle" || (kind === "updating" && currentManifest?.kind !== connection.kind)) return;
+    if (kind === "deleting") {
+      const current = connectionsQuery.data ?? [];
+      const index = current.findIndex((item) => item.id === connection.id);
+      const successor = index >= 0 ? current[index + 1] ?? current[index - 1] : undefined;
+      deleteFocusConnectionId.current = successor?.id ?? "";
+    }
     const { options, release } = operationOptions();
     setOperation({ kind, connectionId: connection.id });
     setError("");
@@ -567,6 +654,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
       } else if (kind === "deleting") {
         await deleteConnection(connection.id, options);
         if (!isIcuHubIdentityCurrent(identity)) return;
+        postDeleteFocus.current = deleteFocusConnectionId.current;
         setConfirmDelete("");
         setSelectedConnectionId("");
         setNotice("Connection deleted.");
@@ -588,9 +676,15 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         queryClient.invalidateQueries({ queryKey: keys.connections }),
         resetIcuHubSourceIntake(queryClient),
       ]);
-      if (kind === "deleting") await queryClient.invalidateQueries({ queryKey: keys.credentials });
+      if (kind === "deleting") {
+        await queryClient.invalidateQueries({ queryKey: keys.credentials });
+        deleteInvoker.current = null;
+      }
     } catch (cause) {
       await directFailure(cause, options);
+      if (kind === "deleting" && isIcuHubIdentityCurrent(identity)) {
+        restoreDeleteConfirmFocus.current = true;
+      }
     } finally {
       release();
       if (isIcuHubIdentityCurrent(identity)) setOperation({ kind: "idle" });
@@ -615,13 +709,16 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
 
   const busy = operation.kind !== "idle" || accountFlow !== null;
   const selectedConnection = connectionsQuery.data?.find((item) => item.id === selectedConnectionId);
+  const deleteTarget = connectionsQuery.data?.find((item) => item.id === confirmDelete) ?? null;
+  const revoking = operation.kind === "revoking";
+  const deleting = operation.kind === "deleting";
 
 
   return (
     <section className="flex flex-col gap-6" aria-label="ICUHUB connectors">
       <Card size="sm">
         <CardHeader>
-          <CardTitle>Personal connections</CardTitle>
+          <CardTitle ref={accountStatusHeading} role="heading" aria-level={2} tabIndex={-1}>Personal connections</CardTitle>
           <CardDescription>Credentials are sent directly from this browser to ICUHUB. AILA stores only account-link and nonsecret connection metadata.</CardDescription>
           {account ? <CardAction><Badge variant="outline">{account.status.replaceAll("_", " ")}</Badge></CardAction> : null}
         </CardHeader>
@@ -645,6 +742,7 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
           authorizationUrl={accountFlow.authorizationUrl}
           identity={identity}
           capability={accountFlow.capability}
+          authorizedConnectionIds={account?.connections.map((connection) => connection.id) ?? []}
           onClose={() => setAccountFlow(null)}
           onNavigate={(url) => {
             if (isIcuHubIdentityCurrent(identity)) window.location.assign(url);
@@ -652,11 +750,114 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
         />
       ) : null}
 
+      <AlertDialog
+        open={confirmRevoke}
+        onOpenChange={(open, eventDetails) => {
+          if (open) return;
+          if (revoking) {
+            eventDetails.cancel();
+            return;
+          }
+          setConfirmRevoke(false);
+          window.requestAnimationFrame(() => revokeButton.current?.focus());
+        }}
+      >
+        {confirmRevoke ? (
+          <AlertDialogContent
+            initialFocus={revokeCancel}
+            finalFocus={false}
+            aria-modal="true"
+            aria-busy={revoking}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && revoking) {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+            }}
+          >
+            <AlertDialogHeader>
+              <AlertDialogTitle>Revoke the personal ICUHUB grant for {account?.accountLabel ?? "this account"}?</AlertDialogTitle>
+              <AlertDialogDescription>
+                Every dependent connector operation stops until you complete full reauthorization and explicitly select connections again. This cannot be undone from AILA.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            {error ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert> : null}
+            <AlertDialogFooter>
+              <AlertDialogCancel ref={revokeCancel} disabled={revoking}>Keep ICUHUB grant</AlertDialogCancel>
+              <AlertDialogAction
+                ref={revokeConfirm}
+                variant="destructive"
+                disabled={revoking}
+                onClick={() => {
+                  void accountAction("revoking").then((succeeded) => {
+                    if (!succeeded) {
+                      restoreRevokeConfirmFocus.current = true;
+                      return;
+                    }
+                    postRevokeFocus.current = true;
+                    setConfirmRevoke(false);
+                  });
+                }}
+              >
+                {revoking ? "Revoking…" : "Revoke grant"}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        ) : null}
+      </AlertDialog>
+
+      <AlertDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open, eventDetails) => {
+          if (open) return;
+          if (deleting) {
+            eventDetails.cancel();
+            return;
+          }
+          setConfirmDelete("");
+          window.requestAnimationFrame(() => deleteInvoker.current?.focus());
+        }}
+      >
+        {deleteTarget ? (
+          <AlertDialogContent
+            initialFocus={deleteCancel}
+            finalFocus={false}
+            aria-modal="true"
+            aria-busy={deleting}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && deleting) {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+            }}
+          >
+            <AlertDialogHeader>
+              <AlertDialogTitle>Delete {deleteTarget.displayName}?</AlertDialogTitle>
+              <AlertDialogDescription>
+                This permanently deletes the {deleteTarget.displayName} connection and its stored credentials. Dependent operations will no longer be available.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            {error ? <Alert variant="destructive"><AlertDescription>{error}</AlertDescription></Alert> : null}
+            <AlertDialogFooter>
+              <AlertDialogCancel ref={deleteCancel} disabled={deleting}>Keep connection</AlertDialogCancel>
+              <AlertDialogAction
+                ref={deleteConfirm}
+                variant="destructive"
+                disabled={deleting}
+                onClick={() => void connectionAction("deleting", deleteTarget)}
+              >
+                {deleting ? "Deleting…" : "Delete connection"}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        ) : null}
+      </AlertDialog>
+
       {account?.status === "not_configured" ? (
         <Alert role="note"><AlertDescription>ICUHUB is not configured for this AILA deployment. Contact a platform administrator.</AlertDescription></Alert>
       ) : null}
       {account && ["unlinked", "revoked"].includes(account.status) ? (
-        <Button type="button" className="w-fit" disabled={busy} onClick={() => void accountAction("linking")}>
+        <Button ref={connectAccountButton} type="button" className="w-fit" disabled={busy} onClick={() => void accountAction("linking")}>
           {operation.kind === "linking" ? "Preparing authorization…" : "Connect ICUHUB account"}
         </Button>
       ) : null}
@@ -678,13 +879,16 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
             <Button type="button" variant="outline" disabled={busy} onClick={() => void accountAction("resyncing")}>
               {operation.kind === "resyncing" ? "Resyncing…" : "Resync metadata"}
             </Button>
-            <Button type="button" variant="destructive" disabled={busy} onClick={() => void accountAction("revoking")}>
-              {operation.kind === "revoking" ? "Revoking…" : "Revoke ICUHUB grant"}
+            <Button ref={revokeButton} type="button" variant="destructive" disabled={busy} onClick={() => {
+              setError("");
+              setConfirmRevoke(true);
+            }}>
+              {revoking ? "Revoking…" : "Revoke ICUHUB grant"}
             </Button>
           </div>
 
           <section className="grid gap-4" aria-label="Existing connections">
-            <h3 className="text-base font-medium">Your connections</h3>
+            <h3 ref={connectionsHeading} className="text-base font-medium" tabIndex={-1}>Your connections</h3>
             {connectionsQuery.isLoading ? <Alert role="status" aria-live="polite"><AlertDescription>Loading connections…</AlertDescription></Alert> : null}
             {connectionsQuery.isError ? <Alert variant="destructive"><AlertDescription>Connections could not be loaded.</AlertDescription></Alert> : null}
             {connectionsQuery.data?.length === 0 ? <p className="text-sm text-muted-foreground">No personal connections are selected by this grant.</p> : null}
@@ -696,11 +900,18 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
                   <CardHeader>
                     <CardTitle>{connection.displayName}</CardTitle>
                     <CardAction>
-                      <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => {
-                        selectProduct(connection.kind);
-                        setSelectedConnectionId(connection.id);
-                        setConfirmDelete("");
-                      }}>Manage</Button>
+                      <Button
+                        ref={(element) => { manageButtons.current.set(connection.id, element); }}
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => {
+                          selectProduct(connection.kind);
+                          setSelectedConnectionId(connection.id);
+                          setConfirmDelete("");
+                        }}
+                      >Manage</Button>
                     </CardAction>
                   </CardHeader>
                   <CardContent className="grid min-w-0 gap-4">
@@ -735,19 +946,18 @@ export default function IcuHubConnectors({ userId, teamId = null }: { userId: st
                               {operation.kind === "awaiting_oauth" ? "Opening vendor authorization…" : "Authorize with vendor"}
                             </Button>
                           ) : null}
-                          {confirmDelete !== connection.id ? (
-                            <Button type="button" variant="destructive" size="sm" disabled={busy} onClick={() => setConfirmDelete(connection.id)}>Delete</Button>
-                          ) : null}
+                          <Button
+                            type="button"
+                            variant="destructive"
+                            size="sm"
+                            disabled={busy}
+                            onClick={(event) => {
+                              deleteInvoker.current = event.currentTarget;
+                              setError("");
+                              setConfirmDelete(connection.id);
+                            }}
+                          >Delete</Button>
                         </div>
-                        {confirmDelete === connection.id ? (
-                          <Alert variant="destructive">
-                            <AlertDescription>Delete this connection and its stored credentials?</AlertDescription>
-                            <div className="mt-2 flex flex-wrap gap-2">
-                              <Button type="button" variant="destructive" size="sm" disabled={busy} onClick={() => void connectionAction("deleting", connection)}>Confirm delete</Button>
-                              <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setConfirmDelete("")}>Cancel</Button>
-                            </div>
-                          </Alert>
-                        ) : null}
                         {manifestSecretFields.length ? (
                           <FieldSet className="min-w-0 rounded-lg border border-border p-3">
                             <FieldLegend>Rotate credentials</FieldLegend>

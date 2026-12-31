@@ -74,6 +74,7 @@ export function ActButton({
 export function ConfirmButton({
   label,
   confirmLabel,
+  description,
   onConfirm,
   disabled = false,
   pending = false,
@@ -81,6 +82,7 @@ export function ConfirmButton({
 }: {
   label: string;
   confirmLabel: string;
+  description: string;
   onConfirm: () => void;
   disabled?: boolean;
   pending?: boolean;
@@ -114,7 +116,7 @@ export function ConfirmButton({
       <AlertDialogContent data-xray-confirm onClick={stopClick}>
         <AlertDialogHeader>
           <AlertDialogTitle>{confirmLabel}</AlertDialogTitle>
-          <AlertDialogDescription>Review this {label} operation before continuing.</AlertDialogDescription>
+          <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel onClick={stopClick}>cancel</AlertDialogCancel>

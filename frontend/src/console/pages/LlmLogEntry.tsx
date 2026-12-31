@@ -12,6 +12,7 @@
  * structured-output response still gets an honest indented view rather than
  * a fabricated turn split.
  */
+import { useMemo } from "react";
 import type { JSX } from "react";
 
 import { Badge } from "@/components/ui/badge";
@@ -99,7 +100,8 @@ const BUBBLE_LABEL_CLASS: Record<string, string> = {
  * fabricated transcript. Reusable in any detail panel that surfaces an LLM
  * prompt or response. */
 export function LlmChatTranscript({ value }: { value: unknown }): JSX.Element {
-  const messages = parseChatMessages(value);
+  const parsed = useMemo(() => (typeof value === "string" ? tryJson(value) : value), [value]);
+  const messages = useMemo(() => parseChatMessages(parsed), [parsed]);
   if (messages) {
     return (
       <div className="flex min-w-0 flex-col gap-1.5">
@@ -131,7 +133,6 @@ export function LlmChatTranscript({ value }: { value: unknown }): JSX.Element {
     );
   }
   if (value === null || value === undefined) return <span className="text-muted-foreground">—</span>;
-  const parsed = typeof value === "string" ? tryJson(value) : value;
   if (parsed !== null && typeof parsed === "object") return <StructuredData label="LLM content" value={parsed} />;
   const display = typeof value === "string" ? value : String(value);
   if (display.trim() === "") return <span className="text-muted-foreground">—</span>;

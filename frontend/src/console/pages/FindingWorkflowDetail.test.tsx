@@ -53,7 +53,8 @@ describe.each([
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(envelope({ detail: `${id} history failed` }, 500)));
     renderDetail(row);
 
-    expect(await screen.findByText(`${id} history failed`)).toBeTruthy();
+    expect(await screen.findByText("The service could not complete the request (HTTP 500).")).toBeTruthy();
+    expect(screen.queryByText(`${id} history failed`)).toBeNull();
     expect(screen.getByText("workflow state")).toBeTruthy();
   });
 });

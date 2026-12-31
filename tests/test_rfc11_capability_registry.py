@@ -107,9 +107,10 @@ class _MockAsyncClient:
     async def post(
         self, url: str, json: dict[str, Any] | None = None,
         timeout: float | None = None,
+        headers: dict[str, str] | None = None,
     ) -> _MockResponse:
         self.posts.append({
-            "url": url, "json": json, "timeout": timeout,
+            "url": url, "json": json, "timeout": timeout, "headers": headers,
         })
         return self._post_response
 
@@ -207,20 +208,22 @@ def test_vr_module_declares_android_and_source_audit_descriptors() -> None:
     """The VR module publishes descriptors for android + source + binary."""
     ds = vr_descriptors()
     names = sorted(d.name for d in ds)
-    assert names == ["android_mcp", "audit_mcp", "ida_headless"]
+    assert names == ["android_mcp", "audit_mcp", "rea", "reverser_belt"]
     caps = {d.name: d.capability_tags for d in ds}
     assert caps["android_mcp"] == ("android_audit",)
     assert caps["audit_mcp"] == ("source_audit",)
-    assert caps["ida_headless"] == ("binary_audit",)
+    assert caps["rea"] == ("binary_audit",)
+    assert caps["reverser_belt"] == ("binary_audit",)
 
 
 def test_malware_module_declares_binary_and_source_audit_descriptors() -> None:
     """The malware module publishes descriptors under its own scope."""
     ds = malware_descriptors()
     names = sorted(d.name for d in ds)
-    assert names == ["audit_mcp", "ida_headless_exp"]
+    assert names == ["audit_mcp", "rea", "reverser_belt"]
     caps = {d.name: d.capability_tags for d in ds}
-    assert caps["ida_headless_exp"] == ("binary_audit",)
+    assert caps["rea"] == ("binary_audit",)
+    assert caps["reverser_belt"] == ("binary_audit",)
     assert caps["audit_mcp"] == ("source_audit",)
 
 
@@ -240,8 +243,10 @@ def test_capability_registry_declare_and_resolve() -> None:
 
     binary = reg.descriptors_for_capability("binary_audit")
     assert sorted((d.module_scope, d.descriptor.name) for d in binary) == [
-        ("malware", "ida_headless_exp"),
-        ("vr", "ida_headless"),
+        ("malware", "rea"),
+        ("malware", "reverser_belt"),
+        ("vr", "rea"),
+        ("vr", "reverser_belt"),
     ]
 
     source = reg.descriptors_for_capability("source_audit")
@@ -254,7 +259,7 @@ def test_capability_registry_declare_and_resolve() -> None:
     vr_binary = reg.descriptors_for_capability(
         "binary_audit", module_scope="vr",
     )
-    assert [d.descriptor.name for d in vr_binary] == ["ida_headless"]
+    assert [d.descriptor.name for d in vr_binary] == ["reverser_belt", "rea"]
 
     # Unknown capability returns an empty tuple; empty capability likewise.
     assert reg.descriptors_for_capability("unknown_capability") == ()

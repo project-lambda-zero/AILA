@@ -502,7 +502,9 @@ async def _run_zeek_carve(
     # Per-pcap scratch directory. We hash the path so a re-run on the
     # same pcap reuses the slot and doesn't fill up %TEMP%.
     import hashlib as _hashlib
-    slot = _hashlib.sha1(path.encode("utf-8", "ignore")).hexdigest()[:10]
+    slot = _hashlib.sha1(
+        path.encode("utf-8", "ignore"), usedforsecurity=False
+    ).hexdigest()[:10]
     if analyzer_os == "windows":
         scratch = f"C:\\Windows\\Temp\\aila_zeek_{slot}"
         mkdir_cmd = (

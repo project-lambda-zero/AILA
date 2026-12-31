@@ -140,6 +140,47 @@ describe("integration automation schedule grants", () => {
   });
 });
 
+describe("automation action catalog recovery", () => {
+  it("distinguishes an outage from an empty registry and preserves a prefilled target through retry", async () => {
+    let actionRequests = 0;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      if (url.pathname === "/automation/actions") {
+        actionRequests += 1;
+        return actionRequests === 1
+          ? Response.json({ detail: "catalog unavailable" }, { status: 503 })
+          : Response.json({ data: [{ ...ACTION, target_kind: "managed_system", requires_icuhub_grant: false }] });
+      }
+      if (url.pathname === "/systems") {
+        return Response.json({ data: { items: [SYSTEM], total: 1, page: 1, page_size: 200, pages: 1 } });
+      }
+      return Response.json({ detail: "not found" }, { status: 404 });
+    }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    clients.push(client);
+    render(<QueryClientProvider client={client}><AutomationWizard
+      investigationId={ACTION.action_id}
+      windowId="new-automation"
+      title="new automation"
+      onBack={() => undefined}
+      onMinimize={() => undefined}
+    /></QueryClientProvider>);
+
+    expect(await screen.findByRole("combobox", { name: "target system" })).toBeTruthy();
+    expect(screen.queryByText(/Unknown automation action/)).toBeNull();
+    expect(screen.queryByText(/no actions registered/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "back" }));
+    expect(await screen.findByText("Could not load the automation action catalog")).toBeTruthy();
+    expect(screen.queryByText(/no actions registered/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Retry catalog" }));
+
+    expect(await screen.findByRole("button", { name: /icuhub.list_items/ })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "next" }));
+    expect(await screen.findByRole("combobox", { name: "target system" })).toHaveTextContent("integration-target");
+    expect(actionRequests).toBe(2);
+  });
+});
+
 describe("target-kind automation prefill", () => {
   it("parses only the allowlisted target context and preserves legacy action ids", () => {
     expect(parseAutomationPrefill("icuhub.list_items")).toEqual({

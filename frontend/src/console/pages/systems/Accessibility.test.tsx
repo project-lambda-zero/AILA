@@ -140,6 +140,27 @@ async function exerciseModal(openerName: string, dialogName: RegExp): Promise<vo
   expect(background.contains(dialog)).toBe(false);
   expect(dialog.closest(".systems-panel")).toBeNull();
   expect(dialog.getAttribute("aria-modal")).toBe("true");
+  expect(dialog.className).toContain("flex-col");
+  expect(dialog.className).toContain("min-h-0");
+  expect(dialog.className).toContain("overflow-hidden");
+  const wizard = dialog.querySelector(".systems-wizard");
+  const shell = wizard?.firstElementChild;
+  const body = shell?.querySelector('[data-slot="card-content"]');
+  const footer = shell?.querySelector('[data-slot="card-footer"]');
+  expect(wizard?.className).toContain("flex-1");
+  expect(wizard?.className).toContain("flex-col");
+  expect(wizard?.className).toContain("min-h-0");
+  expect(wizard?.className).toContain("overflow-hidden");
+  expect(shell?.className).toContain("flex-1");
+  expect(shell?.className).toContain("min-h-0");
+  expect(body?.className).toContain("flex-1");
+  expect(body?.className).toContain("min-h-0");
+  expect(body?.className).toContain("overflow-auto");
+  if (!(body instanceof HTMLElement)) throw new Error("wizard body missing");
+  const validation = within(dialog).queryByText(/needs? attention/);
+  if (validation) expect(body.contains(validation)).toBe(true);
+  expect(footer?.className).toContain("shrink-0");
+  expect(dialog.contains(footer ?? null)).toBe(true);
   await waitFor(() => expect(document.activeElement).toBe(close));
   expect(background.closest('[aria-hidden="true"]')).not.toBeNull();
 
@@ -158,6 +179,14 @@ async function exerciseModal(openerName: string, dialogName: RegExp): Promise<vo
 }
 
 describe("Systems registry keyboard rows", () => {
+  it("opens the exact system selected by an entity deep link", async () => {
+    renderWithClient(<SystemsPanel initialSelectedId="2" />);
+
+    expect(await screen.findByRole("complementary", { name: "System details edge-2" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "select system edge-2" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "select system edge-1" }).getAttribute("aria-pressed")).toBe("false");
+  });
+
   it("selects by stable system ID with Enter/Space and moves focus with arrow keys", async () => {
     renderWithClient(<SystemsPanel />);
 
@@ -193,10 +222,44 @@ describe("Systems modal accessibility", () => {
     await exerciseModal("open system form", /^edit system/);
   });
 
+  it("keeps fresh-register validation in the scroll body and actions in the fixed footer", () => {
+    renderWithClient(<SystemForm mode="create" onClose={vi.fn()} />);
+    const dialog = screen.getByRole("dialog", { name: "register system" });
+    const body = dialog.querySelector('[data-slot="card-content"]');
+    const footer = dialog.querySelector('[data-slot="card-footer"]');
+    const validation = within(dialog).getByText(/fields need attention/);
+    expect(body?.contains(validation)).toBe(true);
+    expect(body?.className).toContain("overflow-auto");
+    expect(footer?.className).toContain("shrink-0");
+    expect(dialog.contains(footer)).toBe(true);
+  });
+
   it("names, contains, dismisses, and restores the tag vocabulary dialog", async () => {
     renderWithClient(<VocabularyHarness />);
     await exerciseModal("open vocabulary", /^tag vocabulary$/);
   });
+  it("confirms before discarding dirty SystemForm edits and preserves them when continuing", async () => {
+    const onClose = vi.fn();
+    const user = userEvent.setup();
+    renderWithClient(<SystemForm mode={{ edit: SYSTEM }} onClose={onClose} />);
+    const name = screen.getByRole("textbox", { name: "system name" });
+    fireEvent.change(name, { target: { value: "edge-1-renamed" } });
+    name.focus();
+    await user.keyboard("{Escape}");
+
+    const discard = await screen.findByRole("alertdialog", { name: "Discard unsaved changes?" });
+    const continueEditing = within(discard).getByRole("button", { name: "Continue editing" });
+    await waitFor(() => expect(document.activeElement).toBe(continueEditing));
+    fireEvent.click(continueEditing);
+    await waitFor(() => expect(screen.queryByRole("alertdialog", { name: "Discard unsaved changes?" })).toBeNull());
+    expect(screen.getByRole("textbox", { name: "system name" })).toHaveProperty("value", "edge-1-renamed");
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "cancel" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Discard changes" }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps SystemForm open and its close control disabled while an update is pending", async () => {
     const onClose = vi.fn();
     vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
@@ -225,7 +288,7 @@ describe("Systems failure semantics", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Failed to load systems");
-    expect(alert.textContent).toContain("registry unavailable");
+    expect(alert.textContent).toContain("HTTP 500");
     expect(screen.getByRole("table", { name: "Registered systems" }).contains(alert)).toBe(true);
   });
 
@@ -243,7 +306,7 @@ describe("Systems failure semantics", () => {
     const confirmation = screen.getByRole("alertdialog", { name: "Delete this system?" });
     fireEvent.click(within(confirmation).getByRole("button", { name: "confirm delete" }));
     const alert = await within(confirmation).findByRole("alert");
-    expect(alert.textContent).toContain("delete failed");
+    expect(alert.textContent).toContain("HTTP 500");
     expect(within(confirmation).getByRole("button", { name: "confirm delete" })).toHaveProperty("disabled", false);
   });
 });

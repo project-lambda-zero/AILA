@@ -35,7 +35,8 @@ describe("target intake workspace response validation", () => {
     expect(screen.getByText("Could not load workspaces").closest("[role='alert']")?.textContent)
       .toContain("Invalid workspace list response: expected an array.");
     expect(screen.queryByText(/no workspaces/i)).toBeNull();
-    expect((screen.getByRole("button", { name: "upload" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole("button", { name: "upload" })).toHaveAttribute("aria-disabled", "true");
+    expect((screen.getByRole("button", { name: "upload" }) as HTMLButtonElement).disabled).toBe(false);
 
     malformed = false;
     fireEvent.click(screen.getByRole("button", { name: "Retry workspaces" }));
@@ -48,7 +49,7 @@ describe("target intake workspace response validation", () => {
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ detail: "registry offline" }, { status: 503 })));
     const client = renderForm();
     expect(await screen.findByText("Could not load workspaces")).toBeTruthy();
-    expect(screen.getByText(/registry offline/)).toBeTruthy();
+    expect(screen.getByText(/The service could not complete the request \(HTTP 503\)/)).toBeTruthy();
     expect(screen.queryByText(/no workspaces/i)).toBeNull();
     expect(screen.getByRole("button", { name: "Retry workspaces" })).toBeTruthy();
     client.clear();

@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -102,5 +102,72 @@ describe("TurnList", () => {
     await user.keyboard("{Enter}");
     expect(onAck).toHaveBeenCalledTimes(1);
     expect(setOpenTurn).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps expanded-body controls independent from the disclosure", async () => {
+    const user = userEvent.setup();
+    const setOpenTurn = vi.fn();
+    const message: Message = {
+      ...toolCallMessage("tool", 1),
+      payload: {
+        reasoning: "inspect content",
+        command: JSON.stringify({ tool: "read", args: { content: "x".repeat(4001) } }),
+      },
+    };
+    render(
+      <TurnList
+        groups={[[message]]}
+        openTurn="tool"
+        setOpenTurn={setOpenTurn}
+        resolvePersona={() => ({ name: "AGENT", role: "agent", tone: "#000" })}
+        showClock={false}
+      />,
+    );
+    const bodyControl = screen.getByRole("button", { name: "Show full text" });
+    bodyControl.focus();
+    await user.click(bodyControl);
+    expect(setOpenTurn).not.toHaveBeenCalled();
+    expect(bodyControl).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await user.keyboard(" ");
+    expect(setOpenTurn).not.toHaveBeenCalled();
+    expect(bodyControl).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Collapse AGENT tool run t1" })).toBeTruthy();
+  });
+
+  it("announces only a newly arrived turn through the dedicated status", async () => {
+    const first = textMessage("a", 1);
+    const second = textMessage("b", 2);
+    const resolvePersona = vi.fn(() => ({ name: "AGENT", role: "agent", tone: "#000" }));
+    const base = { openTurn: null, setOpenTurn: vi.fn(), resolvePersona, showClock: false, streamId: "inv-1" };
+    const view = render(<TurnList {...base} groups={[[first]]} />);
+    expect(screen.getByRole("region", { name: "Live investigation transcript" }).textContent).toContain("prose a");
+    expect(screen.getByRole("status").textContent).toBe("");
+
+    view.rerender(<TurnList {...base} groups={[[second], [first]]} />);
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("New AGENT text turn 2."));
+    expect(screen.getByRole("status").textContent).not.toContain("turn 1");
+    expect(screen.getByRole("region", { name: "Live investigation transcript" }).textContent).toContain("prose a");
+    expect(screen.getByRole("region", { name: "Live investigation transcript" }).textContent).toContain("prose b");
+  });
+
+  it("keeps the complete transcript non-live with one concise announcement owner", () => {
+    render(
+      <TurnList
+        groups={[[textMessage("a", 1)]]}
+        openTurn={null}
+        setOpenTurn={vi.fn()}
+        resolvePersona={() => ({ name: "AGENT", role: "agent", tone: "#000" })}
+        showClock={false}
+      />,
+    );
+
+    const transcript = screen.getByRole("region", { name: "Live investigation transcript" });
+    expect(transcript.getAttribute("aria-live")).toBeNull();
+    expect(screen.queryByRole("log")).toBeNull();
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    const announcement = screen.getByRole("status");
+    expect(announcement.getAttribute("aria-live")).toBe("polite");
+    expect(announcement.getAttribute("aria-atomic")).toBe("true");
   });
 });

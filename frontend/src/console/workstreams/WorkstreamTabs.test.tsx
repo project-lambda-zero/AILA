@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -83,7 +83,16 @@ describe("WorkstreamTabs", () => {
     expect(document.activeElement).toBe(vr);
   });
 
-  it("scrolls the selected tab into view and submits a user-chosen name", () => {
+  it("focuses New workstream after Delete removes the final tab", async () => {
+    const workstream = createWorkstream("vr", "vr", "VR", NOW);
+    render(<WorkstreamTabs workstreams={[workstream]} activeWorkstreamId="vr" onSelect={vi.fn()} onNew={vi.fn()} onClose={vi.fn()} onRename={vi.fn()} />);
+    const tab = screen.getByRole("tab", { name: "VR" });
+    tab.focus();
+    fireEvent.keyDown(tab, { key: "Delete" });
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "New workstream" })));
+  });
+
+  it("scrolls the selected tab into view and submits a user-chosen name", async () => {
     const workstreams = [createWorkstream("vr", "vr", "VR", NOW), createWorkstream("malware", "malware", "Malware", NOW)];
     const onRename = vi.fn();
     const view = render(
@@ -123,9 +132,10 @@ describe("WorkstreamTabs", () => {
     fireEvent.change(input, { target: { value: "  Analyze the sample  " } });
     fireEvent.click(screen.getByRole("button", { name: "Save name" }));
     expect(onRename).toHaveBeenCalledWith("malware", "Analyze the sample");
+    await waitFor(() => expect(document.activeElement?.id).toBe("workstream-tab-malware"));
   });
 
-  it("starts renaming with F2 only on the focused active tab and preserves Cancel", () => {
+  it("starts renaming with F2 only on the focused active tab and preserves Cancel", async () => {
     const workstreams = [createWorkstream("vr", "vr", "VR", NOW), createWorkstream("malware", "malware", "Malware", NOW)];
     const onRename = vi.fn();
     render(
@@ -151,5 +161,17 @@ describe("WorkstreamTabs", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel rename" }));
     expect(screen.queryByLabelText("Workstream name")).toBeNull();
     expect(onRename).not.toHaveBeenCalled();
+    await waitFor(() => expect(document.activeElement?.id).toBe("workstream-tab-vr"));
+  });
+
+  it("cancels rename with Escape and restores the active tab", async () => {
+    const workstream = createWorkstream("vr", "vr", "VR", NOW);
+    render(<WorkstreamTabs workstreams={[workstream]} activeWorkstreamId="vr" onSelect={vi.fn()} onNew={vi.fn()} onClose={vi.fn()} onRename={vi.fn()} />);
+    const tab = screen.getByRole("tab", { name: "VR" });
+    tab.focus();
+    fireEvent.keyDown(tab, { key: "F2" });
+    fireEvent.keyDown(screen.getByLabelText("Workstream name"), { key: "Escape" });
+    expect(screen.queryByLabelText("Workstream name")).toBeNull();
+    await waitFor(() => expect(document.activeElement?.id).toBe("workstream-tab-vr"));
   });
 });

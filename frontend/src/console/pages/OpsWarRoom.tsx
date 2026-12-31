@@ -18,7 +18,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import type { JSX, ReactNode } from "react";
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 
 import { useIsGodTierAdmin } from "../../api/admin";
 import { apiFetch } from "../../api/client";
@@ -121,8 +121,7 @@ function errorLine(err: unknown): string {
   return err instanceof Error ? err.message : "request failed";
 }
 
-/** LiveEvent retains a compact summary for non-investigation events. Parse it
- * back into the structured payload instead of presenting that JSON as prose. */
+/** Structured payloads are parsed once by LiveEventsProvider at ingestion. */
 function eventValue(event: LiveEvent): unknown {
   if (event.investigation) {
     return {
@@ -132,12 +131,23 @@ function eventValue(event: LiveEvent): unknown {
       Status: event.investigation.status,
     };
   }
-  try {
-    return JSON.parse(event.summary) as unknown;
-  } catch {
-    return event.summary;
-  }
+  return event.structuredValue ?? event.summary;
 }
+
+const LiveEventRow = memo(function LiveEventRow({ event }: { event: LiveEvent }): JSX.Element {
+  const value = useMemo(() => eventValue(event), [event]);
+  const parsedTime = new Date(event.timestamp);
+  const validTime = !Number.isNaN(parsedTime.getTime());
+  return (
+    <TableRow>
+      <TableCell className="w-40 text-xs text-muted-foreground">
+        <time dateTime={validTime ? parsedTime.toISOString() : undefined}>{validTime ? parsedTime.toLocaleString() : event.timestamp}</time>
+      </TableCell>
+      <TableCell className="w-56 text-primary">{event.type}</TableCell>
+      <TableCell className="min-w-0 align-top"><StructuredData label={`${event.type} details`} value={value} /></TableCell>
+    </TableRow>
+  );
+}, (previous, next) => previous.event.seq === next.event.seq);
 
 function WarSection({ label, title, children, className }: { label: string; title: string; children: ReactNode; className?: string }): JSX.Element {
   return (
@@ -319,16 +329,21 @@ function RunColumn({ label, pending, error, rows }: { label: string; pending: bo
   );
 }
 
-function LiveFeed({ events }: { events: LiveEvent[] }): JSX.Element {
+const LIVE_FEED_PAGE_SIZE = 50;
+
+export function LiveFeed({ events }: { events: LiveEvent[] }): JSX.Element {
   // null = every type shown; otherwise only the selected types.
   const [selected, setSelected] = useState<ReadonlySet<string> | null>(null);
+  const [visibleCount, setVisibleCount] = useState(LIVE_FEED_PAGE_SIZE);
   const types = useMemo(() => [...new Set(events.map((e) => e.type))].sort(), [events]);
   const shown = useMemo(
     () => [...events].reverse().filter((e) => selected === null || selected.has(e.type)),
     [events, selected],
   );
+  const visible = useMemo(() => shown.slice(0, visibleCount), [shown, visibleCount]);
 
   const toggle = (type: string) => {
+    setVisibleCount(LIVE_FEED_PAGE_SIZE);
     setSelected((prev) => {
       const next = new Set(prev ?? []);
       if (next.has(type)) next.delete(type);
@@ -340,7 +355,7 @@ function LiveFeed({ events }: { events: LiveEvent[] }): JSX.Element {
   return (
     <WarSection label="live feed" title={`live feed (${events.length})`} className="min-h-[200px] flex-1">
       <div className="flex flex-wrap gap-1.5">
-        <Button type="button" size="sm" variant={selected === null ? "default" : "outline"} aria-pressed={selected === null} onClick={() => setSelected(null)}>all</Button>
+        <Button type="button" size="sm" variant={selected === null ? "default" : "outline"} aria-pressed={selected === null} onClick={() => { setSelected(null); setVisibleCount(LIVE_FEED_PAGE_SIZE); }}>all</Button>
         {types.map((t) => {
           const active = selected?.has(t) ?? false;
           return (
@@ -355,21 +370,18 @@ function LiveFeed({ events }: { events: LiveEvent[] }): JSX.Element {
           <Table>
             <TableHeader><TableRow><TableHead scope="col">Time</TableHead><TableHead scope="col">Type</TableHead><TableHead scope="col">Details</TableHead></TableRow></TableHeader>
             <TableBody>
-              {shown.map((event) => {
-                const parsedTime = new Date(event.timestamp);
-                return (
-                  <TableRow key={event.seq}>
-                    <TableCell className="w-40 text-xs text-muted-foreground">
-                      <time dateTime={Number.isNaN(parsedTime.getTime()) ? undefined : parsedTime.toISOString()}>{Number.isNaN(parsedTime.getTime()) ? event.timestamp : parsedTime.toLocaleString()}</time>
-                    </TableCell>
-                    <TableCell className="w-56 text-primary">{event.type}</TableCell>
-                    <TableCell className="min-w-0 align-top"><StructuredData label={`${event.type} details`} value={eventValue(event)} /></TableCell>
-                  </TableRow>
-                );
-              })}
+              {visible.map((event) => <LiveEventRow key={event.seq} event={event} />)}
             </TableBody>
           </Table>
         )}
+        {visible.length < shown.length ? (
+          <div className="flex items-center justify-between gap-2 border-t border-border p-2">
+            <span className="text-xs text-muted-foreground">Showing {visible.length} of {shown.length} matching events.</span>
+            <Button type="button" variant="outline" size="sm" onClick={() => setVisibleCount((count) => count + LIVE_FEED_PAGE_SIZE)}>
+              Show {Math.min(LIVE_FEED_PAGE_SIZE, shown.length - visible.length)} more
+            </Button>
+          </div>
+        ) : null}
       </div>
     </WarSection>
   );

@@ -75,29 +75,30 @@ def redact_replay_value(value: Any) -> Any:
     """Recursively scrub structured values, including stringified JSON bodies."""
     def expand_encoded(item: Any) -> Any:
         if isinstance(item, dict):
-            return {key: expand_encoded(nested) for key, nested in item.items()}
+            expanded = {key: expand_encoded(nested) for key, nested in item.items()}
+            return redact_icuhub_sensitive(expanded)
         if isinstance(item, (list, tuple)):
-            return [expand_encoded(nested) for nested in item]
+            expanded = [expand_encoded(nested) for nested in item]
+            return redact_icuhub_sensitive(expanded)
         if not isinstance(item, str):
             return item
         stripped = item.strip()
         if not stripped or stripped[0] not in ("{", "["):
-            return item
+            return redact_icuhub_sensitive(item)
         try:
             decoded = json.loads(item)
         except (json.JSONDecodeError, TypeError, ValueError):
-            return item
-        # The decoded body is a new structured boundary: apply the shared
-        # redactor once to it, then expand any JSON strings it contains.
-        safe_decoded = redact_icuhub_sensitive(decoded)
+            return redact_icuhub_sensitive(item)
+        # Parse the original JSON before text scrubbing: credential regexes can
+        # otherwise consume its closing quotes and make the body undecodable.
         return json.dumps(
-            expand_encoded(safe_decoded),
+            expand_encoded(decoded),
             default=str,
             ensure_ascii=False,
             separators=(",", ":"),
         )
 
-    return expand_encoded(redact_icuhub_sensitive(value))
+    return expand_encoded(value)
 
 
 def _truncate_text(text: str | None, *, truncate: bool) -> tuple[str | None, dict[str, Any]]:

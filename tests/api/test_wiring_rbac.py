@@ -13,6 +13,8 @@ from __future__ import annotations
 import pytest
 from httpx import AsyncClient
 
+from tests.api.test_tasks import team_scoped_operator_token  # noqa: F401
+
 # ---------------------------------------------------------------------------
 # RBAC matrix: (method, path, body, min_role, description)
 #
@@ -80,8 +82,8 @@ def _build_test_params() -> list[tuple[str, str, dict | None, str, str]]:
 async def test_rbac_matrix(
     async_client: AsyncClient,
     admin_token: str,
-    operator_token: str,
-    reader_token: str,
+    team_scoped_operator_token: str,
+    team_scoped_reader_token: str,
     method: str,
     path: str,
     body: dict | None,
@@ -91,8 +93,8 @@ async def test_rbac_matrix(
     """Verify correct 200/403 response for each (role, endpoint) pair."""
     token_map = {
         "admin": admin_token,
-        "operator": operator_token,
-        "reader": reader_token,
+        "operator": team_scoped_operator_token,
+        "reader": team_scoped_reader_token,
     }
     token = token_map[caller_role]
     headers = {"Authorization": f"Bearer {token}"}

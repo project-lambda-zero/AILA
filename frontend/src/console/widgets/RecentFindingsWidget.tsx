@@ -174,7 +174,7 @@ export default function RecentFindingsWidget(props: WidgetProps): JSX.Element {
   if (aggregateLoading) {
     return (
       <Card className="min-h-0 flex-1 gap-1 overflow-auto rounded-none p-2.5 font-mono ring-0">
-        <div className="mb-1 shrink-0 text-xs uppercase tracking-[0.12em] text-muted-foreground">recent findings</div>
+        <h2 className="mb-1 shrink-0 text-xs uppercase tracking-[0.12em] text-muted-foreground">recent findings</h2>
         <div className="flex flex-col gap-2" role="status">
           <span className="sr-only">loading...</span>
           <Skeleton className="h-14 w-full" />
@@ -187,7 +187,7 @@ export default function RecentFindingsWidget(props: WidgetProps): JSX.Element {
 
   return (
     <Card className="min-h-0 flex-1 gap-1 overflow-auto rounded-none p-2.5 font-mono ring-0">
-      <div className="mb-1 shrink-0 text-xs uppercase tracking-[0.12em] text-muted-foreground">recent findings</div>
+      <h2 className="mb-1 shrink-0 text-xs uppercase tracking-[0.12em] text-muted-foreground">recent findings</h2>
       {top.length === 0 ? (
         <Empty className="min-h-0 items-start justify-center gap-0 rounded-none p-1.5 text-left">
           <EmptyHeader className="max-w-none items-start">

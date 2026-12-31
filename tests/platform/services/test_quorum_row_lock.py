@@ -24,7 +24,7 @@ Rationale for the shape of this test:
 """
 from __future__ import annotations
 
-from sqlalchemy import event
+from sqlalchemy import Engine, event
 
 from aila.modules.vr.db_models import (
     VRInvestigationBranchRecord,
@@ -39,7 +39,6 @@ from aila.platform.services.outcome_review import (
     evaluate_quorum,
 )
 from aila.platform.uow import UnitOfWork
-from aila.storage.database import get_async_engine
 
 _MODELS = {
     "outcome_model": VRInvestigationOutcomeRecord,
@@ -118,18 +117,17 @@ async def test_evaluate_quorum_select_carries_for_update(test_db) -> None:
     outcome_id = await _seed_outcome("inv-166-lock", "p")
 
     captured: list[str] = []
-    engine = get_async_engine()
 
     def _capture(_conn, _cursor, statement, _params, _context, _executemany):
         captured.append(statement)
 
-    event.listen(engine.sync_engine, "before_cursor_execute", _capture)
+    event.listen(Engine, "before_cursor_execute", _capture)
     try:
         await evaluate_quorum(
             outcome_id, veto_k=1, audit_stage="source_audit", **_MODELS,
         )
     finally:
-        event.remove(engine.sync_engine, "before_cursor_execute", _capture)
+        event.remove(Engine, "before_cursor_execute", _capture)
 
     # Find the SELECT against the outcomes table that filters by id.
     # There is exactly one such SELECT in evaluate_quorum -- the

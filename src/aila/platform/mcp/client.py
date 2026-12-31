@@ -334,6 +334,7 @@ async def resolve_instance(
     env_var: str,
     config_key: str,
     default_url: str,
+    config_namespace: str | None = None,
     catalog: McpInstanceCatalog | None = None,
     registry: ConfigRegistry | None = None,
 ) -> ResolvedInstance:
@@ -367,7 +368,9 @@ async def resolve_instance(
             module_scope=module_scope,
         )
     reg = registry or ConfigRegistry()
-    module_ns = module_scope or ""
+    # Data scope and configuration ownership can differ (ICUHUB configuration
+    # is platform-owned even when a module-scoped client performs the call).
+    module_ns = (config_namespace if config_namespace is not None else module_scope) or ""
     try:
         cfg_value = await reg.get(module_ns, config_key) if module_ns else None
     except (SQLAlchemyError, OSError, RuntimeError, ValueError, TypeError) as exc:

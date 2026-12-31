@@ -21,9 +21,12 @@ Usage:
 from __future__ import annotations
 
 import asyncio
+import importlib
 import os
 import sys
 from pathlib import Path
+
+__all__ = ["import_model_modules", "model_module_names"]
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC = REPO_ROOT / "src"
@@ -38,19 +41,51 @@ from sqlalchemy import text  # noqa: E402
 from sqlalchemy.ext.asyncio import create_async_engine  # noqa: E402
 from sqlmodel import SQLModel  # noqa: E402
 
-from aila.modules.forensics import db_models as _forensics_models  # noqa: F401, E402
-from aila.modules.malware import db_models as _malware_models  # noqa: F401, E402
-from aila.modules.pentest import db_models as _pentest_models  # noqa: F401, E402
-from aila.modules.vr import db_models as _vr_models  # noqa: F401, E402
-from aila.modules.vulnerability import db_models as _vuln_models  # noqa: F401, E402
+# Every module that declares a ``table=True`` SQLModel. Importing the complete
+# ordered set before ``create_all`` makes production and test bootstrap operate
+# on the same metadata.
+_MODEL_MODULES: tuple[str, ...] = (
+    "aila.modules.forensics.db_models",
+    "aila.modules.malware.db_models",
+    "aila.modules.pentest.db_models",
+    "aila.modules.vr.db_models",
+    "aila.modules.vulnerability.db_models",
+    "aila.platform.automation.models",
+    "aila.platform.eval.calibration",
+    "aila.platform.eval.calibrator",
+    "aila.platform.eval.models",
+    "aila.platform.eval.retrieval_models",
+    "aila.platform.eval.transcript",
+    "aila.platform.lifecycle.assignments",
+    "aila.platform.lifecycle.models",
+    "aila.platform.lifecycle.shadow",
+    "aila.platform.llm.cost_record",
+    "aila.platform.llm.idempotency_cache",
+    "aila.platform.mcp.instance_catalog",
+    "aila.platform.prompts.version_models",
+    "aila.platform.services.knowledge_graph",
+    "aila.platform.services.ledger",
+    "aila.platform.services.specialist_registry",
+    "aila.platform.tasks.models",
+    "aila.storage.db_models",
+    "aila.storage.event_models",
+    "aila.storage.evidence_models",
+)
 
-# Importing these registers every table on SQLModel.metadata.
-# Every module that defines DB tables MUST be added here, otherwise create_all
-# won't see those tables and queries against them will fail at runtime with
-# "relation 'X' does not exist".
-from aila.storage import db_models as _platform_models  # noqa: F401, E402
-from aila.storage import event_models as _event_models  # noqa: F401, E402
-from aila.storage import evidence_models as _evidence_models  # noqa: F401, E402
+
+def model_module_names() -> tuple[str, ...]:
+    """Return the ordered tuple of model modules loaded by bootstrap."""
+    return _MODEL_MODULES
+
+
+def import_model_modules() -> None:
+    """Import every model module for its table-registration side effect."""
+    for module_name in _MODEL_MODULES:
+        importlib.import_module(module_name)
+
+
+# Importing the canonical registry registers every table on SQLModel.metadata.
+import_model_modules()
 
 
 def _alembic_head_revision() -> str:

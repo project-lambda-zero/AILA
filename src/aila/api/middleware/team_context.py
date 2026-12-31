@@ -53,7 +53,7 @@ class TeamContextMiddleware(BaseHTTPMiddleware):
         except HTTPException as exc:
             return JSONResponse(
                 status_code=exc.status_code,
-                content={"detail": exc.detail},
+                content={"detail": exc.detail, "code": None, "errors": None},
                 headers=exc.headers,
             )
         with team_context_scope(ctx):

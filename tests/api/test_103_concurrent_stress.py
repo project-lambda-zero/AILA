@@ -23,6 +23,8 @@ from sqlmodel import select
 from aila.platform.tasks.models import TaskRecord, TaskStatus
 from aila.storage.database import session_scope
 
+from tests.api.test_tasks import team_scoped_operator_token  # noqa: F401
+
 pytestmark = pytest.mark.asyncio
 
 
@@ -79,7 +81,7 @@ async def stress_client(test_db) -> AsyncClient:
 
 async def test_stress_concurrent_analyze_submissions(
     stress_client: AsyncClient,
-    operator_token: str,
+    team_scoped_operator_token: str,
 ) -> None:
     """STRESS-01: 5 concurrent POST /analyze return 202 with distinct task IDs.
 
@@ -101,7 +103,7 @@ async def test_stress_concurrent_analyze_submissions(
             resp = await stress_client.post(
                 "/analyze",
                 json={"query_text": f"scan target-{idx} for vulnerabilities"},
-                headers={"Authorization": f"Bearer {operator_token}"},
+                headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
             )
         return resp.status_code, resp.json()
 

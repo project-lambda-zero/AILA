@@ -87,7 +87,7 @@ async def test_csrf_no_session_cookie_passes(async_client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
-async def test_csrf_bearer_request_is_exempt(async_client: AsyncClient) -> None:
+async def test_csrf_bearer_request_is_exempt(async_client: AsyncClient, team_scoped_admin_token: str) -> None:
     """Authorization: Bearer request skips CSRF entirely, even with a refresh cookie."""
     resp = await async_client.post(
         "/auth/logout",
@@ -95,7 +95,7 @@ async def test_csrf_bearer_request_is_exempt(async_client: AsyncClient) -> None:
             AILA_REFRESH_COOKIE: "opaque-refresh-value",
             # Deliberately omit the CSRF cookie -- Bearer path must not care.
         },
-        headers={"Authorization": "Bearer fake-token"},
+        headers={"Authorization": f"Bearer {team_scoped_admin_token}"},
     )
     # Handler ran end-to-end (no matching DB row).
     assert resp.status_code == 200, resp.text

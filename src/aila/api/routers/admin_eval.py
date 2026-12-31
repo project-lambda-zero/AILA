@@ -92,7 +92,7 @@ async def _require_admin(
     if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Eval-harness administration is restricted to god-tier administrators.",
+            detail="Eval-harness administration requires a platform administrator without a team scope.",
         )
     return ctx
 

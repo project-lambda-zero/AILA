@@ -18,25 +18,36 @@
 
 import { ApiError } from "./client";
 
-/** Surface a backend rejection as clean text. FastAPI's HTTPException body is
- * `{"detail": "..."}` and some transports retain the response envelope as
- * `{"data": {"detail": "..."}}`; `apiFetch` throws either verbatim as the
- * ApiError message. Parse out the sentence, not the JSON wrapper. Falls back
- * to the raw message / status for non-JSON bodies and non-ApiError values. */
+/** Surface only bounded transport-sanitized text or documented 4xx detail
+ * fields. Raw response bodies, stack-like exceptions and unexpected 5xx
+ * payloads never become trusted operator copy. */
 export function apiErrDetail(err: unknown): string {
   if (err instanceof ApiError) {
+    if (err.trusted && !err.message.trimStart().startsWith("{")) return err.message;
+    if (!err.trusted && err.status >= 500) return `The service could not complete the request (HTTP ${err.status}).`;
     try {
       const parsed: unknown = JSON.parse(err.message);
       const obj = asRecord(parsed);
       const envelope = obj ? asRecord(obj.data) : null;
       const detail = obj?.detail ?? envelope?.detail;
-      if (typeof detail === "string" && detail.trim() !== "") return detail;
+      if (typeof detail === "string" && detail.trim() !== "") return detail.trim().slice(0, 1000);
+      if (Array.isArray(detail)) {
+        const messages = detail.flatMap((item) => {
+          const row = asRecord(item);
+          if (!row || typeof row.msg !== "string") return [];
+          const location = Array.isArray(row.loc)
+            ? row.loc.filter((part): part is string | number => typeof part === "string" || typeof part === "number").join(".")
+            : "";
+          return [location ? `${location}: ${row.msg}` : row.msg];
+        });
+        if (messages.length > 0) return messages.join("; ").slice(0, 1000);
+      }
     } catch {
-      // Body was not JSON -- fall through to the raw message.
+      // Non-JSON and malformed bodies are not trusted UI copy.
     }
-    return err.message || `HTTP ${err.status}`;
+    return `The request was rejected (HTTP ${err.status}).`;
   }
-  return err instanceof Error ? err.message : String(err);
+  return err instanceof Error ? err.message.slice(0, 1000) : "The request failed.";
 }
 
 /** Narrow `v` to a plain object or `null`. */

@@ -119,6 +119,7 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
                 columns={metricColumns}
                 rowKey={(r) => r.version}
                 selectedKey={version}
+                rowActionLabel={(r) => `View version ${r.version}`}
                 onRowClick={(r) => setVersion(r.version)}
               />
             ) : null}
@@ -155,6 +156,7 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
               <ConfirmButton
                 label="canary"
                 confirmLabel={`confirm canary ${cohortN}%`}
+                description={`Route ${cohortN}% of ${key} traffic to version ${version}. Other cohorts stay on their current versions and active work continues. Change the cohort or promote another version to reverse the routing.`}
                 pending={pendingAction === "canary"}
                 disabled={!canAct || busy || !Number.isInteger(cohortN) || cohortN < 1 || cohortN > 100}
                 onConfirm={() => run({ action: "canary", body: { ...base, cohort_percent: cohortN } })}
@@ -162,6 +164,7 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
               <ConfirmButton
                 label="promote"
                 confirmLabel="confirm promote to production"
+                description={`Promote ${key} version ${version} to production. New requests will use this version and active work continues. Roll back to a prior version to reverse the change.`}
                 pending={pendingAction === "promote"}
                 disabled={!canAct || busy}
                 onConfirm={() => run({ action: "promote", body: base })}
@@ -169,6 +172,7 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
               <ConfirmButton
                 label="rollback"
                 confirmLabel="confirm rollback"
+                description={`Roll back ${key} production routing from version ${version} ${targetVersion.trim() ? `to ${targetVersion.trim()}` : "to the recorded previous version"}. New requests use the restored version and active work continues. Promote version ${version} again to reverse the rollback.`}
                 pending={pendingAction === "rollback"}
                 disabled={!canAct || busy}
                 onConfirm={() => run({ action: "rollback", body: { ...base, target_version: targetVersion.trim() || null } })}
@@ -273,7 +277,7 @@ export default function LifecyclePage(props: ModulePageProps): JSX.Element {
           <Section title="transition journal">
             <QueryState loading={transitionsQ.isLoading} error={transitionsQ.error} empty={(transitionsQ.data ?? []).length === 0} emptyText="no transitions journaled" />
             {(transitionsQ.data ?? []).length > 0 ? (
-              <Table rows={transitionsQ.data ?? []} columns={transitionColumns} rowKey={(t) => t.id} onRowClick={(t) => setVersion(t.version)} selectedKey={null} />
+              <Table rows={transitionsQ.data ?? []} columns={transitionColumns} rowKey={(t) => t.id} rowActionLabel={(t) => `View version ${t.version} from transition ${t.id}`} onRowClick={(t) => setVersion(t.version)} selectedKey={null} />
             ) : null}
           </Section>
         </>

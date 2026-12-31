@@ -145,15 +145,15 @@ describe("UploadForm VR source ingestion", () => {
     await screen.findByText(/archive traversal rejected/);
     expect(mocks.createVr).toHaveBeenCalledOnce();
     expect(screen.getByText("target created · archive upload incomplete")).toBeTruthy();
-    expect(screen.queryByText("target created · ingestion enqueued")).toBeNull();
+    expect(screen.queryByText("Target created; ingestion queued")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "retry upload" }));
     await screen.findByText(/503: ingestion dispatch failed/);
     expect(mocks.createVr).toHaveBeenCalledOnce();
-    expect(screen.queryByText("target created · ingestion enqueued")).toBeNull();
+    expect(screen.queryByText("Target created; ingestion queued")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "retry upload" }));
-    await screen.findByText("target created · ingestion enqueued");
+    await screen.findByText("Target created; ingestion queued");
     expect(mocks.createVr).toHaveBeenCalledOnce();
     expect(mocks.uploadVr).toHaveBeenCalledTimes(3);
     for (const call of mocks.uploadVr.mock.calls) {

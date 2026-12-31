@@ -77,9 +77,24 @@ def queue(monkeypatch: pytest.MonkeyPatch) -> _RecordingQueue:
     async def _no_purge(*_args, **_kwargs) -> int:
         return 0
 
-    async def _record_target_enqueue(target_id: str, _auth: AuthContext) -> None:
-        recording.submitted.append({"target_id": target_id})
+    async def _record_target_enqueue(
+        target_id: str, _auth: AuthContext, icuhub_grant_id: str | None = None,
+    ) -> None:
+        recording.submitted.append({
+            "target_id": target_id, "icuhub_grant_id": icuhub_grant_id,
+        })
 
+    async def _principal(
+        user_id: str, *, team_id: str | None = None, grant_id: str | None = None,
+    ) -> types.SimpleNamespace:
+        return types.SimpleNamespace(
+            user_id=user_id,
+            team_id=team_id,
+            grant_id=grant_id or "grant-default",
+            icuhub_subject="test-subject",
+        )
+
+    monkeypatch.setattr("aila.platform.services.icuhub.resolve_icuhub_principal", _principal)
     monkeypatch.setattr("aila.api.deps.get_task_queue", lambda _module_id, _request: recording)
     monkeypatch.setattr(
         "aila.platform.services.investigation_lifecycle.purge_arq_jobs_for_investigation", _no_purge,
@@ -391,13 +406,15 @@ async def test_malware_target_resume_analysis_writes_one_row(queue: _RecordingQu
     seed = await _seed_malware(team)
     resume = _endpoint(create_malware_router(), "/targets/{target_id}/resume-analysis", "POST")
     with pytest.raises(HTTPException) as exc:
-        await _call(resume, _auth(_team()), target_id=seed.target_id)
+        await _call(resume, _auth(_team()), target_id=seed.target_id, icuhub_grant_id=None)
     assert exc.value.status_code == 404
     assert await _rows(seed.target_id) == []
 
     auth = _auth(team)
-    await _call(resume, auth, target_id=seed.target_id)
-    assert queue.submitted == [{"target_id": seed.target_id}]
+    await _call(resume, auth, target_id=seed.target_id, icuhub_grant_id=None)
+    assert queue.submitted == [{
+        "target_id": seed.target_id, "icuhub_grant_id": "grant-default",
+    }]
     await _assert_one(
         seed.target_id, stage="malware", action="target_analysis_resumed",
         target=f"target:{seed.target_id}", auth=auth,

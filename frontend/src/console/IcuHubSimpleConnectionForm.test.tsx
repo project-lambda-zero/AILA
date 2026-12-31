@@ -12,7 +12,7 @@ import IcuHubSimpleConnectionForm, {
   simpleSecretLabel,
   validateSimpleConnection,
 } from "./IcuHubSimpleConnectionForm";
-import type { SimpleConnectionDraft } from "./IcuHubSimpleConnectionForm";
+import type { SimpleConnectionDraft, SimpleConnectionMessages } from "./IcuHubSimpleConnectionForm";
 
 const SECRET_REF: JsonSchema = {
   type: "object",
@@ -20,6 +20,18 @@ const SECRET_REF: JsonSchema = {
   properties: { ref: { type: "string", writeOnly: true } },
   required: ["ref"],
   writeOnly: true,
+};
+
+const PSEUDO_MESSAGES: SimpleConnectionMessages = {
+  listMinimum: {
+    few: "For {label}, provide at least {count} values (few).",
+    many: "For {label}, provide at least {count} values (many).",
+    other: "For {label}, provide at least {count} values (other).",
+  },
+  listMaximum: {
+    other: "For {label}, provide no more than {count} values (other).",
+  },
+  selectOption: "{label}: choose an option",
 };
 
 function secretRef(nullable = false): JsonSchema {
@@ -57,12 +69,22 @@ function schemaManifest(
   });
 }
 
-function Harness({ connector, initial }: {
+function Harness({ connector, initial, locale, messages }: {
   connector: ConnectorManifest;
   initial?: SimpleConnectionDraft;
+  locale?: string;
+  messages?: SimpleConnectionMessages;
 }) {
   const [value, setValue] = useState(() => initial ?? createSimpleConnectionDraft(connector));
-  return <IcuHubSimpleConnectionForm manifest={connector} value={value} onChange={setValue} />;
+  return (
+    <IcuHubSimpleConnectionForm
+      manifest={connector}
+      value={value}
+      onChange={setValue}
+      locale={locale}
+      messages={messages}
+    />
+  );
 }
 
 afterEach(cleanup);
@@ -228,6 +250,77 @@ describe("ICUHUB simple connection setup", () => {
     fireEvent.change(url, { target: { value: "https://example.test" } });
     fireEvent.change(key, { target: { value: "secret-api-key" } });
     expect(screen.queryByText(/is required/)).toBeNull();
+  });
+
+  it("shows persistent human guidance and a verified example for pattern fields", () => {
+    const connector = schemaManifest("workspace", {
+      workspace_slug: {
+        type: "string",
+        title: "Workspace slug",
+        pattern: "^[a-z][a-z0-9-]+$",
+        description: "Use lowercase letters, numbers, and hyphens.",
+        examples: ["Not a valid example", "acme-security"],
+      },
+    }, ["workspace_slug"]);
+    render(<Harness connector={connector} />);
+    const input = screen.getByLabelText("Workspace Slug");
+    const guidance = screen.getByText("Use lowercase letters, numbers, and hyphens. For example: acme-security.");
+    expect(input.getAttribute("aria-describedby")).toContain(guidance.id);
+    expect(document.body.textContent).not.toContain("^[a-z]");
+    expect(document.body.textContent).not.toContain("Not a valid example");
+
+    fireEvent.change(input, { target: { value: "INVALID WORKSPACE" } });
+    const error = screen.getByText("Workspace Slug has an invalid format. Use lowercase letters, numbers, and hyphens. For example: acme-security.");
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    expect(input.getAttribute("aria-describedby")).toContain(error.id);
+
+    fireEvent.change(input, { target: { value: "acme-security" } });
+    expect(screen.queryByText(/has an invalid format/)).toBeNull();
+    expect(screen.getByText("Use lowercase letters, numbers, and hyphens. For example: acme-security.")).toBeTruthy();
+    expect(validateSimpleConnection(connector, {
+      config: { workspace_slug: "acme-security" },
+      secrets: {},
+    })).toEqual([]);
+  });
+
+  it("uses complete singular and plural list-limit messages", () => {
+    const connector = schemaManifest("limited", {
+      regions: { type: "array", title: "Regions", items: { type: "string" }, minItems: 2 },
+    }, ["regions"]);
+    expect(validateSimpleConnection(connector, { config: { regions: ["eu"] }, secrets: {} })).toEqual([
+      "Regions must include at least 2 items.",
+    ]);
+    const singularMaximum = schemaManifest("single", {
+      regions: { type: "array", title: "Regions", items: { type: "string" }, minItems: 0, maxItems: 1 },
+    }, ["regions"]);
+    expect(validateSimpleConnection(singularMaximum, { config: { regions: ["eu", "us"] }, secrets: {} })).toEqual([
+      "Regions must include no more than 1 item.",
+    ]);
+  });
+
+  it("uses replaceable few and many plurals and select placeholder word order", () => {
+    const few = schemaManifest("few", {
+      regions: { type: "array", title: "Regions", items: { type: "string" }, minItems: 2 },
+    }, ["regions"]);
+    expect(validateSimpleConnection(few, { config: { regions: ["eu"] }, secrets: {} }, {
+      locale: "ru",
+      messages: PSEUDO_MESSAGES,
+    })).toEqual(["For Regions, provide at least 2 values (few)."]);
+
+    const many = schemaManifest("many", {
+      regions: { type: "array", title: "Regions", items: { type: "string" }, minItems: 5 },
+    }, ["regions"]);
+    expect(validateSimpleConnection(many, { config: { regions: ["eu"] }, secrets: {} }, {
+      locale: "ru",
+      messages: PSEUDO_MESSAGES,
+    })).toEqual(["For Regions, provide at least 5 values (many)."]);
+
+    const choice = schemaManifest("choice", {
+      api_version: { type: "string", title: "API Version", enum: ["3.0"] },
+    }, ["api_version"]);
+    render(<Harness connector={choice} locale="ru" messages={PSEUDO_MESSAGES} />);
+    expect(screen.getByText("API Version: choose an option")).toBeTruthy();
+    expect(screen.queryByText("Select API Version")).toBeNull();
   });
 
   it("shows only the token required by the hidden conditional authentication default", () => {
@@ -426,6 +519,8 @@ describe("ICUHUB simple connection setup", () => {
     expect(draft.secrets).toEqual({ user_key: "" });
     render(<Harness connector={connector} initial={draft} />);
     expect(screen.getByLabelText("API Version").getAttribute("role")).toBe("combobox");
+    expect(screen.getByText("Select API Version")).toBeTruthy();
+    expect(screen.queryByText("Select api version")).toBeNull();
     expect(screen.getByLabelText("User Key")).toBeTruthy();
     expect(screen.queryByLabelText("Ref")).toBeNull();
     expect(screen.queryByLabelText("Org Token")).toBeNull();

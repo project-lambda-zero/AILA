@@ -100,7 +100,7 @@ export default function SandboxPage(props: WindowChromeProps): JSX.Element {
         });
         await statusQ.refetch();
       } catch (err) {
-        setTargetError(`Failed to bind host: ${apiErrMessage(err)}`);
+        setTargetError(`Could not connect the sandbox to this host: ${apiErrMessage(err)}`);
       }
     }
   };
@@ -164,7 +164,7 @@ export default function SandboxPage(props: WindowChromeProps): JSX.Element {
               <SelectTrigger id="sandbox-fleet-host" className="min-w-56" aria-label="Fleet host">
                 <SelectValue placeholder={
                   systemsQ.isPending
-                    ? "Loading fleet systems..."
+                    ? "Loading fleet systems…"
                     : systemsQ.isError
                       ? "Fleet systems unavailable"
                       : statusQ.isError
@@ -190,7 +190,7 @@ export default function SandboxPage(props: WindowChromeProps): JSX.Element {
               disabled={!status || statusQ.isError || updateConfig.isPending}
             >
               <SelectTrigger id="sandbox-backend" aria-label="Sandbox backend">
-                <SelectValue placeholder={statusQ.isPending ? "Loading backend..." : status ? "No supported backend configured" : "Backend unavailable"} />
+                <SelectValue placeholder={statusQ.isPending ? "Loading backend…" : status ? "No supported backend configured" : "Backend unavailable"} />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="nsjail">nsjail</SelectItem>
@@ -199,7 +199,7 @@ export default function SandboxPage(props: WindowChromeProps): JSX.Element {
             </Select>
 
             {setTarget.isPending || probe.isPending ? (
-              <Badge variant="outline">probing…</Badge>
+              <Badge variant="outline">Checking sandbox host…</Badge>
             ) : probeData ? (
               probeData.ok ? (
                 <Badge variant="secondary">{probeData.installed_path ? `${status?.backend || "nsjail"} ready` : "reachable"}</Badge>
@@ -211,7 +211,7 @@ export default function SandboxPage(props: WindowChromeProps): JSX.Element {
             ) : status?.provisioned ? (
               <Badge variant="secondary">ready</Badge>
             ) : (
-              <Badge variant="outline">unprobed</Badge>
+              <Badge variant="outline">Not checked</Badge>
             )}
 
             {isMissingTool ? (
@@ -226,8 +226,11 @@ export default function SandboxPage(props: WindowChromeProps): JSX.Element {
               onClick={() => void probe.mutate()}
               disabled={!status || probe.isPending || setTarget.isPending}
             >
-              probe
+              Check sandbox host
             </Button>
+            <span className="basis-full text-xs normal-case tracking-normal text-muted-foreground">
+              Checking the host verifies connectivity only. It does not provision the sandbox or verify that the selected tool is installed.
+            </span>
           </div>
 
           <TabsList aria-label="Sandbox views">
@@ -300,10 +303,10 @@ export default function SandboxPage(props: WindowChromeProps): JSX.Element {
           ) : null}
           {probe.isError ? (
             <SandboxRequestError
-              title="Sandbox probe failed"
+              title="Sandbox host check failed"
               error={probe.error}
               retrying={probe.isPending}
-              retryLabel="Retry probe"
+              retryLabel="Retry sandbox host check"
               onRetry={() => probe.mutate()}
             />
           ) : null}

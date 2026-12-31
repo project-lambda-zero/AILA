@@ -58,7 +58,7 @@ describe("QueueDepthWidget authorization", () => {
     expect(screen.getByText("1")).toBeTruthy();
     expect(screen.getByText("dead_letter")).toBeTruthy();
     expect(screen.getByText("513")).toBeTruthy();
-    expect(apiFetchMock).toHaveBeenCalledWith("/tasks/queue-depth");
+    expect(apiFetchMock).toHaveBeenCalledWith("/tasks/queue-depth", { signal: expect.any(AbortSignal) });
   });
 
   it("surfaces queue request errors and retries on demand", async () => {

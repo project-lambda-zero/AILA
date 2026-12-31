@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, JSX, KeyboardEvent as ReactKeyboardEvent } from "react";
 import { MoreHorizontal, Plus, X } from "lucide-react";
 
@@ -49,6 +49,8 @@ export function WorkstreamTabs({
   newLabel = "New workstream",
 }: WorkstreamTabsProps): JSX.Element {
   const tabRefs = useRef<Array<HTMLElement | null>>([]);
+  const newButtonRef = useRef<HTMLButtonElement | null>(null);
+  const restoreRenameFocusRef = useRef(false);
   const renameInstructionsId = useId();
   const [renaming, setRenaming] = useState(false);
   const [name, setName] = useState("");
@@ -65,6 +67,18 @@ export function WorkstreamTabs({
     setName("");
   }, [activeWorkstreamId]);
 
+  useLayoutEffect(() => {
+    if (renaming || !restoreRenameFocusRef.current) return;
+    restoreRenameFocusRef.current = false;
+    tabRefs.current[activeIndex]?.focus({ preventScroll: true });
+    requestAnimationFrame(() => tabRefs.current[activeIndex]?.focus({ preventScroll: true }));
+  }, [activeIndex, renaming]);
+
+  const finishRename = () => {
+    restoreRenameFocusRef.current = true;
+    setRenaming(false);
+  };
+
   const beginRename = (workstream: Workstream) => {
     if (!onRename || workstream.id !== activeWorkstreamId) return;
     setName(workstream.title);
@@ -76,14 +90,18 @@ export function WorkstreamTabs({
     const title = name.trim();
     if (!selectedWorkstream || !onRename || !title) return;
     onRename(selectedWorkstream.id, title);
-    setRenaming(false);
+    finishRename();
   };
 
   const closeAt = (index: number) => {
     const workstream = workstreams[index];
     if (!workstream) return;
     const survivingIndex = index + 1 < workstreams.length ? index + 1 : index - 1;
-    if (survivingIndex >= 0) tabRefs.current[survivingIndex]?.focus({ preventScroll: true });
+    if (survivingIndex >= 0) {
+      tabRefs.current[survivingIndex]?.focus({ preventScroll: true });
+    } else {
+      window.requestAnimationFrame(() => newButtonRef.current?.focus({ preventScroll: true }));
+    }
     onClose(workstream.id);
   };
 
@@ -123,7 +141,16 @@ export function WorkstreamTabs({
         </span>
       ) : null}
       {renaming && selectedWorkstream && onRename ? (
-        <form className="workstream-tabs__rename" onSubmit={submitRename}>
+        <form
+          className="workstream-tabs__rename"
+          onSubmit={submitRename}
+          onKeyDown={(event) => {
+            if (event.key !== "Escape") return;
+            event.preventDefault();
+            event.stopPropagation();
+            finishRename();
+          }}
+        >
           <Field orientation="horizontal" className="flex-1">
             <FieldLabel className="sr-only" htmlFor="workstream-rename-input">Workstream name</FieldLabel>
             <Input
@@ -137,7 +164,7 @@ export function WorkstreamTabs({
             />
           </Field>
           <Button type="submit" className="h-[42px]" disabled={!name.trim()}>Save name</Button>
-          <Button type="button" variant="outline" className="h-[42px]" onClick={() => setRenaming(false)}>Cancel rename</Button>
+          <Button type="button" variant="outline" className="h-[42px]" onClick={finishRename}>Cancel rename</Button>
         </form>
       ) : (
         <>
@@ -248,6 +275,7 @@ export function WorkstreamTabs({
             </DropdownMenu>
           ) : null}
           <Button
+            ref={newButtonRef}
             type="button"
             variant="ghost"
             size="icon"

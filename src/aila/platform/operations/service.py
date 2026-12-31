@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections import Counter
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import FastAPI
@@ -20,12 +21,14 @@ from .errors import (
     OperationCatalogError,
     OperationCatalogUnavailableError,
     OperationNotFoundError,
+    OperationSemanticUnavailableError,
     OperationValidationError,
 )
 from .http_catalog import discover_http_operations
 from .http_invocation import invoke_http_operation
 from .models import (
     McpOperationBinding,
+    OperationCatalogIssue,
     OperationContext,
     OperationDescriptor,
     OperationError,
@@ -51,6 +54,11 @@ from .runtime import (
     invoke_module_action,
     invoke_tool,
 )
+from .semantic import (
+    SemanticOperationSearch,
+    SemanticUnavailableError,
+    lexical_match,
+)
 
 __all__ = ["OperationService", "build_operation_service"]
 
@@ -61,11 +69,19 @@ _NON_JSON_DELIVERIES = frozenset({"upload", "stream", "download", "ui"})
 class OperationService:
     """Discover every static operation and authorize each caller-scoped call."""
 
-    def __init__(self, platform: Any, app: FastAPI):
+    def __init__(
+        self,
+        platform: Any,
+        app: FastAPI,
+        *,
+        embedding_provider_factory: Callable[[], Any | None] | None = None,
+    ):
         self.platform = platform
         self.app = app
         self.mcp_provider: Any | None = None
+        self._semantic = SemanticOperationSearch(embedding_provider_factory)
         self._mcp_snapshot: dict[str, OperationDescriptor] | None = None
+        self._mcp_snapshot_errors: list[OperationCatalogIssue] = []
         self._mcp_snapshot_principal: tuple[
             str, str | None, str, str, str | None
         ] | None = None
@@ -89,6 +105,7 @@ class OperationService:
         module_id: str | None = None,
         origin: str | None = None,
         limit: int = 20,
+        mode: str = "lexical",
     ) -> list[OperationDescriptor]:
         return (
             await self.search_page(
@@ -97,6 +114,7 @@ class OperationService:
                 module_id=module_id,
                 origin=origin,
                 limit=limit,
+                mode=mode,
             )
         ).items
 
@@ -109,6 +127,7 @@ class OperationService:
         origin: str | None = None,
         limit: int = 20,
         offset: int = 0,
+        mode: str = "lexical",
     ) -> OperationSearchResult:
         if not 1 <= limit <= 100:
             raise ValueError("Operation search limit must be between 1 and 100")
@@ -116,13 +135,70 @@ class OperationService:
             raise ValueError("Operation search offset must be non-negative")
         if origin is not None and origin not in _ORIGINS:
             raise ValueError(f"Unknown operation origin: {origin}")
-        descriptors = await self._all_operations(
+        if mode not in {"lexical", "semantic", "hybrid"}:
+            raise ValueError(f"Unknown operation search mode: {mode}")
+        descriptors, catalog_errors = await self._all_operations(
             context, include_mcp=origin is None or origin == "mcp"
         )
+        visible = [
+            descriptor for descriptor in descriptors if self._visible(descriptor, context)
+        ]
+        semantic_status = "not_requested"
+        embedding_model: str | None = None
+        semantic_scores: dict[str, float] = {}
+        diagnostics = list(catalog_errors)
+        if mode in {"semantic", "hybrid"} and query.strip():
+            try:
+                semantic = await self._semantic.rank(
+                    query,
+                    [
+                        descriptor for descriptor in visible
+                        if origin is None or descriptor.origin == origin
+                    ],
+                    context=context,
+                    module_id=module_id,
+                )
+                semantic_scores = semantic.scores
+                embedding_model = semantic.model_name
+                semantic_status = "ready"
+            except SemanticUnavailableError as exc:
+                semantic_status = "disabled" if exc.disabled else "unavailable"
+                if mode == "semantic":
+                    raise OperationSemanticUnavailableError(str(exc)) from exc
+                diagnostics.append(OperationCatalogIssue(
+                    source="semantic",
+                    kind="unavailable",
+                    message=sanitize_error_text(exc)[:500],
+                ))
+
+        ranked: dict[str, tuple[bool, float, float, tuple[str, ...]]] = {}
+        for descriptor in visible:
+            lexical = lexical_match(descriptor, query)
+            if mode == "semantic" and query.strip() and semantic_status == "ready":
+                score = semantic_scores.get(descriptor.operation_id, 0.0)
+                reasons = ("semantic relevance",)
+                ranked[descriptor.operation_id] = (
+                    lexical.exact, 0.0, score, reasons
+                )
+                continue
+            if mode == "hybrid" and query.strip() and semantic_status == "ready":
+                semantic_score = semantic_scores.get(descriptor.operation_id, 0.0)
+                score = 0.4 * lexical.score + 0.6 * semantic_score
+                reasons = lexical.reasons + ("semantic relevance",)
+                ranked[descriptor.operation_id] = (
+                    lexical.exact, lexical.coverage, score, reasons
+                )
+                continue
+            if lexical.matched:
+                ranked[descriptor.operation_id] = (
+                    lexical.exact,
+                    lexical.coverage,
+                    lexical.score,
+                    lexical.reasons,
+                )
+
         searchable = [
-            descriptor
-            for descriptor in descriptors
-            if self._visible(descriptor, context) and self._matches(descriptor, query)
+            descriptor for descriptor in visible if descriptor.operation_id in ranked
         ]
         # Module facets ignore only the module selection, so one response keeps
         # every module switch reachable. The selected page and origin facets
@@ -140,13 +216,33 @@ class OperationService:
             for descriptor in origin_matches
             if module_id is None or descriptor.module_id == module_id
         ]
-        matches.sort(key=lambda item: (-self._score(item, query), item.operation_id))
+
+        def rank_key(item: OperationDescriptor) -> tuple[Any, ...]:
+            exact, coverage, score, _reasons = ranked[item.operation_id]
+            if not query.strip():
+                return (item.operation_id,)
+            if mode == "lexical" or semantic_status != "ready":
+                return (-int(exact), -coverage, -score, item.operation_id)
+            return (-int(exact), -score, -coverage, item.operation_id)
+
+        matches.sort(key=rank_key)
         origin_counts = Counter(item.origin for item in matches)
+        page = matches[offset : offset + limit]
+        next_offset = offset + len(page) if offset + len(page) < len(matches) else None
         return OperationSearchResult(
-            items=matches[offset : offset + limit],
+            items=page,
             total=len(matches),
             module_counts=dict(sorted(module_counts.items())),
             origin_counts=dict(sorted(origin_counts.items())),
+            next_offset=next_offset,
+            catalog_complete=not catalog_errors,
+            catalog_errors=diagnostics,
+            search_mode=mode,  # type: ignore[arg-type]
+            semantic_status=semantic_status,  # type: ignore[arg-type]
+            embedding_model=embedding_model,
+            match_reasons={
+                item.operation_id: list(ranked[item.operation_id][3]) for item in page
+            },
         )
 
     async def describe(
@@ -457,16 +553,17 @@ class OperationService:
 
     async def _all_operations(
         self, context: OperationContext, *, include_mcp: bool
-    ) -> list[OperationDescriptor]:
+    ) -> tuple[list[OperationDescriptor], list[OperationCatalogIssue]]:
         descriptors = list(self._static.values())
+        issues: list[OperationCatalogIssue] = []
         if include_mcp and self.mcp_provider is not None:
-            dynamic = await self._list_mcp_search_snapshot(context)
+            dynamic, issues = await self._list_mcp_search_snapshot(context)
             descriptors.extend(dynamic.values())
-        return descriptors
+        return descriptors, issues
 
     async def _list_mcp_search_snapshot(
         self, context: OperationContext
-    ) -> dict[str, OperationDescriptor]:
+    ) -> tuple[dict[str, OperationDescriptor], list[OperationCatalogIssue]]:
         principal = (
             context.user_id,
             context.team_id,
@@ -475,21 +572,39 @@ class OperationService:
             context.icuhub_grant_id,
         )
         if self._mcp_snapshot is not None and self._mcp_snapshot_principal == principal:
-            return self._mcp_snapshot
+            return self._mcp_snapshot, list(self._mcp_snapshot_errors)
         try:
-            snapshot = await self._list_mcp_live(context, strict=False)
-        except (OperationCatalogDriftError, OperationCatalogUnavailableError):
+            snapshot, issues = await self._list_mcp_live_with_health(context, strict=False)
+        except OperationCatalogDriftError as exc:
             snapshot = {}
+            issues = [OperationCatalogIssue(
+                source="mcp",
+                kind="drift",
+                message=sanitize_error_text(exc)[:500],
+            )]
+        except OperationCatalogUnavailableError as exc:
+            snapshot = {}
+            issues = [OperationCatalogIssue(
+                source="mcp",
+                kind="unavailable",
+                message=sanitize_error_text(exc)[:500],
+            )]
         self._mcp_snapshot = snapshot
+        self._mcp_snapshot_errors = issues
         self._mcp_snapshot_principal = principal
-        return snapshot
+        return snapshot, list(issues)
 
-    async def _list_mcp_live(
+    async def _list_mcp_live_with_health(
         self, context: OperationContext, *, strict: bool = False
-    ) -> dict[str, OperationDescriptor]:
+    ) -> tuple[dict[str, OperationDescriptor], list[OperationCatalogIssue]]:
         if self.mcp_provider is None:
-            return {}
-        listed = await self.mcp_provider.list_operations(context, strict=strict)
+            return {}, []
+        health_method = getattr(self.mcp_provider, "list_operations_with_health", None)
+        if health_method is None:
+            listed = await self.mcp_provider.list_operations(context, strict=strict)
+            issues: list[OperationCatalogIssue] = []
+        else:
+            listed, issues = await health_method(context, strict=strict)
         output: dict[str, OperationDescriptor] = {}
         for raw in listed:
             descriptor = with_fingerprint(raw)
@@ -498,7 +613,15 @@ class OperationService:
                     f"Duplicate MCP operation ID: {descriptor.operation_id}"
                 )
             output[descriptor.operation_id] = descriptor
-        return output
+        return output, issues
+
+    async def _list_mcp_live(
+        self, context: OperationContext, *, strict: bool = False
+    ) -> dict[str, OperationDescriptor]:
+        descriptors, _issues = await self._list_mcp_live_with_health(
+            context, strict=strict
+        )
+        return descriptors
 
     @staticmethod
     def _visible(descriptor: OperationDescriptor, context: OperationContext) -> bool:
@@ -514,42 +637,6 @@ class OperationService:
     def _authorize(descriptor: OperationDescriptor, context: OperationContext) -> None:
         if not role_sufficient(context.role, descriptor.required_role):
             raise OperationAuthorizationError(operation_role_message(descriptor))
-
-    @staticmethod
-    def _matches(descriptor: OperationDescriptor, query: str) -> bool:
-        tokens = query.casefold().split()
-        if not tokens:
-            return True
-        haystack = " ".join(
-            [
-                descriptor.operation_id,
-                descriptor.module_id or "",
-                descriptor.server_id or "",
-                descriptor.summary,
-                descriptor.description,
-                *descriptor.examples,
-            ]
-        ).casefold()
-        return all(token in haystack for token in tokens)
-
-    @staticmethod
-    def _score(descriptor: OperationDescriptor, query: str) -> int:
-        normalized = query.strip().casefold()
-        if not normalized:
-            return 0
-        operation_id = descriptor.operation_id.casefold()
-        summary = descriptor.summary.casefold()
-        score = 0
-        if operation_id == normalized:
-            score += 100
-        if normalized in operation_id:
-            score += 20
-        if summary.startswith(normalized):
-            score += 15
-        elif normalized in summary:
-            score += 10
-        score += sum(2 for token in normalized.split() if token in summary)
-        return score
 
     @staticmethod
     def _proposal(
@@ -595,10 +682,17 @@ class OperationService:
                     "details": redact_secure_values(error.details, secrets),
                 }
             )
+        completeness = result.completeness
+        if completeness is not None:
+            completeness = completeness.model_copy(update={
+                "artifacts": redact_secure_values(completeness.artifacts, secrets),
+                "continuation": redact_secure_values(completeness.continuation, secrets),
+            })
         redacted = result.model_copy(
             update={
                 "data": redact_secure_values(result.data, secrets),
                 "error": error,
+                "completeness": completeness,
             }
         )
         return OperationService._sanitize_provider_result(redacted, operation_id)
@@ -615,12 +709,19 @@ class OperationService:
                     "details": sanitize_operation_data(error.details),
                 }
             )
+        completeness = result.completeness
+        if completeness is not None:
+            completeness = completeness.model_copy(update={
+                "artifacts": sanitize_operation_data(completeness.artifacts),
+                "continuation": sanitize_operation_data(completeness.continuation),
+            })
         return result.model_copy(
             update={
                 "operation_id": operation_id,
                 "data": sanitize_operation_data(result.data),
                 "error": error,
                 "proposal": None,
+                "completeness": completeness,
             }
         )
 

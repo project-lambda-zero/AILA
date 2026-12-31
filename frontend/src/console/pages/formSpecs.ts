@@ -355,9 +355,9 @@ export const CREATE_FORMS = {
     endpoint: "/users",
     method: "POST",
     fields: [
-      { name: "username", label: "username", type: "text", required: true, placeholder: "3-64 chars" },
-      { name: "password", label: "password", type: "password", required: true, help: "min 8 chars (NIST 800-63B)" },
-      { name: "email", label: "email", type: "text" },
+      { name: "username", label: "username", type: "text", required: true, placeholder: "3-64 chars", autoComplete: "username" },
+      { name: "password", label: "password", type: "password", required: true, help: "min 8 chars (NIST 800-63B)", autoComplete: "new-password" },
+      { name: "email", label: "email", type: "email", autoComplete: "email" },
       { name: "role", label: "role", type: "select", options: USER_ROLES },
       { name: "group_id", label: "group id", type: "text" },
       {
@@ -593,7 +593,7 @@ export const EDIT_FORMS = {
     endpoint: "/users/{id}",
     method: "PATCH",
     fields: [
-      { name: "email", label: "email", type: "text" },
+      { name: "email", label: "email", type: "email", autoComplete: "email" },
       { name: "role", label: "role", type: "select", options: USER_ROLES },
       { name: "group_id", label: "group id", type: "text" },
       {

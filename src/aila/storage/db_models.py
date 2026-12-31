@@ -700,6 +700,21 @@ class UserRecord(TeamScopedMixin, SQLModel, table=True):
     """
 
     __tablename__ = "user_records"
+    __table_args__ = (
+        UniqueConstraint(
+            "oidc_provider_id",
+            "oidc_issuer",
+            "oidc_sub",
+            name="uq_user_records_oidc_provider_issuer_sub",
+        ),
+        CheckConstraint(
+            "(oidc_sub IS NULL AND oidc_provider_id IS NULL AND oidc_issuer IS NULL) "
+            "OR (oidc_sub IS NOT NULL AND "
+            "((oidc_provider_id IS NULL AND oidc_issuer IS NULL) OR "
+            "(oidc_provider_id IS NOT NULL AND oidc_issuer IS NOT NULL)))",
+            name="ck_user_records_oidc_identity_complete",
+        ),
+    )
 
     id: str = Field(default_factory=lambda: str(uuid4()), primary_key=True)
     username: str = Field(index=True, unique=True, min_length=3, max_length=64)
@@ -712,6 +727,8 @@ class UserRecord(TeamScopedMixin, SQLModel, table=True):
     group_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True, index=True))
     is_active: bool = Field(default=True, index=True)
     oidc_sub: str | None = Field(default=None, sa_column=Column(Text, nullable=True, index=True))
+    oidc_provider_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    oidc_issuer: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
     updated_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
     last_login_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
@@ -791,8 +808,6 @@ class IcuHubConnectionMetadataRecord(SQLModel, table=True):
     manifest_version: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     health_status: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     last_health_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
-    enrollment_status: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
-    configured_secrets_json: str = Field(default="[]", sa_column=Column(Text, nullable=False))
     last_synced_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
     created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
     updated_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
@@ -929,6 +944,7 @@ class SessionRecord(SQLModel, table=True):
     __table_args__ = (
         Index("ix_sr_user_id", "user_id"),
         Index("ix_sr_user_team_id", "user_id", "team_id"),
+        Index("ix_sr_active_turn_id", "active_turn_id"),
     )
 
     id: str = Field(primary_key=True, default_factory=lambda: str(uuid4()))
@@ -937,6 +953,10 @@ class SessionRecord(SQLModel, table=True):
     title: str = Field(default="Untitled", sa_column=Column(Text, server_default="Untitled"))
     created_at: datetime = Field(default_factory=utc_now, sa_type=DateTime(timezone=True))
     archived_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))
+    # Kept as an opaque identity rather than a second conversation convention.
+    # Every read revalidates the referenced turn against this session and its
+    # exact user/team scope before using it as the selected branch leaf.
+    active_turn_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
 
 
 class SessionTurnRecord(SQLModel, table=True):
@@ -957,6 +977,7 @@ class SessionTurnRecord(SQLModel, table=True):
         ),
         Index("ix_str_session_created", "session_id", "created_at"),
         Index("ix_str_user_team", "user_id", "team_id"),
+        Index("ix_str_parent_turn_id", "parent_turn_id"),
         Index(
             "uq_str_active_session",
             "session_id",
@@ -988,6 +1009,18 @@ class SessionTurnRecord(SQLModel, table=True):
     )
     user_message_id: str = Field(sa_column=Column(Text, nullable=False))
     assistant_message_id: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
+    parent_turn_id: str | None = Field(
+        default=None,
+        sa_column=Column(
+            Text,
+            ForeignKey("session_turn_records.id", ondelete="CASCADE"),
+            nullable=True,
+        ),
+    )
+    branch_kind: str = Field(
+        default="submit",
+        sa_column=Column(Text, server_default="submit", nullable=False),
+    )
     idempotency_key: str = Field(sa_column=Column(Text, nullable=False))
     request_hash: str = Field(sa_column=Column(Text, nullable=False))
     status: str = Field(default="queued", sa_column=Column(Text, server_default="queued"))

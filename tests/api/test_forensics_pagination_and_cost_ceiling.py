@@ -89,7 +89,7 @@ def _endpoint(path: str, method: str):
 
 def _admin() -> AuthContext:
     """Admin identity with ``team_id=None`` -- unfiltered by the team gate."""
-    return AuthContext(user_id="admin", role="admin", auth_type="user", team_id=None)
+    return AuthContext(user_id="admin", role="admin", auth_type="user", team_id=None, is_platform_admin=True)
 
 
 async def _seed_project(suffix: str) -> str:

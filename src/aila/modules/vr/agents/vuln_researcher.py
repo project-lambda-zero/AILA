@@ -154,6 +154,7 @@ _cfg = ModuleConfigReader("vr")
 
 
 _PROMPT_DIR = Path(__file__).parent / "prompts"
+_REPORTING_PROMPT_DIR = Path(__file__).parent.parent / "reporting" / "prompts"
 
 
 @dataclass
@@ -4865,10 +4866,19 @@ async def seed_prompt_versions() -> int:
     # extracted from the now-removed versioned ``.md`` files (narrative,
     # synthesis, apk-static seed template, masvs seed template).
     migration_entries: tuple[tuple[str, str], ...] = (
-        ("vr/narrative/base", VR_NARRATIVE_TEXT),
-        ("vr/synthesis/base", VR_SYNTHESIS_TEXT),
-        ("vr/apk_static_seed/base", VR_APK_STATIC_TEXT),
-        ("vr/masvs_seed/base", VR_MASVS_TEXT),
+        ("vr/base/narrative/default", VR_NARRATIVE_TEXT),
+        ("vr/base/synthesis/default", VR_SYNTHESIS_TEXT),
+        ("vr/base/apk_static_seed/default", VR_APK_STATIC_TEXT),
+        ("vr/base/masvs_seed/default", VR_MASVS_TEXT),
+        *(
+            (f"vr/base/{strategy}/default", load_prompt_seed_from_file(
+                strategy,
+                prompt_dir=_REPORTING_PROMPT_DIR,
+                fallback_base=f"system_{strategy}.md",
+                error_label=f"VR {strategy} prompt missing",
+            ))
+            for strategy in ("poc_writer", "report_writer", "section_writer")
+        ),
     )
     for key, body in migration_entries:
         version = await _PROMPT_VERSION_STORE.register(

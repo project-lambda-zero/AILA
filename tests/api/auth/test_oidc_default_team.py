@@ -144,6 +144,7 @@ async def _oidc_callback(client: AsyncClient, provider_id: str, subject: str):
     mock_app.acquire_token_by_authorization_code.return_value = {
         "id_token_claims": {
             "sub": subject,
+            "iss": "https://login.microsoftonline.com/test-tenant-id/v2.0",
             "email": f"{subject}@example.com",
             "name": "Test User",
         },

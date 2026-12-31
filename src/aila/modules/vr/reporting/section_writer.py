@@ -48,24 +48,19 @@ from aila.platform.llm.correlation import (
     current_prompt_version,
 )
 from aila.platform.llm.errors import LLMError
-from aila.platform.prompts import PromptRegistry
 
 _log = logging.getLogger(__name__)
 
 _PROMPT_DIR = Path(__file__).parent / "prompts"
-_PROMPT_REGISTRY = PromptRegistry(
-    _PROMPT_DIR, fallback_base="system_section_writer.md",
-)
 
 
 def _load_system_prompt() -> str:
-    """Return the report-section writer's system prompt from the registry.
+    """Return the report-section writer's non-versioned packaged prompt.
 
-    RFC-09 criterion 1: prompt lives in a versionable ``.md`` file next
-    to this module, not an inline literal. The registry's file-backed
-    fallback resolves ``system_section_writer.md`` under ``prompts/``.
+    ``PromptRegistry.load`` is DB-only; this prompt remains an on-disk
+    baseline rather than a version-store strategy.
     """
-    return _PROMPT_REGISTRY.load("section_writer")
+    return (_PROMPT_DIR / "system_section_writer.md").read_text(encoding="utf-8")
 
 
 class ReportEvidence(BaseModel):

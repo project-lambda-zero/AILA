@@ -29,6 +29,7 @@ export interface OperationStreamEvent {
 export interface OperationArtifact {
   artifact_id?: string;
   label?: string;
+  kind?: string;
   url?: string;
   media_type?: string;
   size_bytes?: number;

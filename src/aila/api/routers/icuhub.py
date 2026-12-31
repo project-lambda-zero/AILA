@@ -152,7 +152,7 @@ async def get_team_scopes(
 
 async def _god_tier_user(user: UserRecord = Depends(_real_user)) -> UserRecord:
     if user.role != ROLE_ADMIN or getattr(user, "team_id", None) is not None:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="God-tier admin required")
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="A platform administrator without a team scope is required")
     return user
 
 
@@ -178,8 +178,6 @@ def _connection_view(row: IcuHubConnectionMetadataRecord) -> IcuHubConnectionVie
         manifest_version=row.manifest_version,
         health_status=row.health_status,
         last_health_at=row.last_health_at,
-        enrollment_status=row.enrollment_status,
-        configured_secrets=_string_list(row.configured_secrets_json),
         last_synced_at=row.last_synced_at,
     )
 
@@ -335,14 +333,7 @@ async def finish_link(
     code: str | None = None,
     state: str | None = None,
     error: str | None = None,
-    service: IcuHubLinkService = Depends(_link_service),
 ) -> Response:
-    try:
-        settings = await service.settings()
-    except (IcuHubError, SQLAlchemyError, OSError):
-        response = JSONResponse(status_code=503, content={"detail": "ICUHUB linking is unavailable"})
-        _clear_transaction(response, request)
-        return response
     try:
         user = await _callback_user(request)
     except HTTPException as exc:
@@ -350,6 +341,13 @@ async def finish_link(
         _clear_transaction(response, request)
         return response
     except (SQLAlchemyError, OSError):
+        response = JSONResponse(status_code=503, content={"detail": "ICUHUB linking is unavailable"})
+        _clear_transaction(response, request)
+        return response
+    service = _link_service(request)
+    try:
+        settings = await service.settings()
+    except (IcuHubError, SQLAlchemyError, OSError):
         response = JSONResponse(status_code=503, content={"detail": "ICUHUB linking is unavailable"})
         _clear_transaction(response, request)
         return response

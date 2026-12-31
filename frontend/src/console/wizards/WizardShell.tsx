@@ -16,10 +16,21 @@
  * `FieldHelp` is the shared help affordance every field label pairs with to
  * open a plain-language explanation. */
 
+import { useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
 import { CircleHelp } from "lucide-react";
 
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { ButtonGroup } from "@/components/ui/button-group";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
@@ -64,7 +75,7 @@ export function FieldHelp({ text }: { text: string }): JSX.Element {
             type="button"
             variant="outline"
             size="icon"
-            className="min-h-8 min-w-8 rounded-full font-mono text-[13px] text-muted-foreground"
+            className={`min-h-8 min-w-8 rounded-full font-mono text-[13px] text-muted-foreground [@media(any-pointer:coarse)]:min-h-11 [@media(any-pointer:coarse)]:min-w-11`}
             aria-label="field help"
             title={text}
           >
@@ -81,14 +92,37 @@ export function FieldHelp({ text }: { text: string }): JSX.Element {
 
 export function WizardShell(props: WizardShellProps): JSX.Element {
   const { steps, current, issues, heading, error, onRetry } = props;
+  const [discardOpen, setDiscardOpen] = useState(false);
+  const shellRef = useRef<HTMLDivElement | null>(null);
+  const retryRef = useRef<HTMLButtonElement | null>(null);
   const total = Math.max(1, steps.length);
   const idx = Math.max(0, Math.min(current, total - 1));
   const step = steps[idx] ?? { id: "step", title: "", purpose: "" };
   const isLast = idx >= total - 1;
   const showPrimary = props.showPrimary !== false;
   const busy = props.busy === true;
-  const canPrimary = issues.length === 0 && !busy;
+  const canPrimary = !busy;
   const canBack = idx > 0 && !busy;
+  const coarseTarget = "[@media(any-pointer:coarse)]:min-h-11 [@media(any-pointer:coarse)]:min-w-11";
+
+  const focusIssue = (fieldId: string | undefined): void => {
+    if (!fieldId) return;
+    const field = Array.from(shellRef.current?.querySelectorAll<HTMLElement>("[id]") ?? [])
+      .find((element) => element.id === fieldId);
+    field?.focus();
+  };
+  const runPrimary = (): void => {
+    if (busy) return;
+    if (issues.length > 0) {
+      focusIssue(issues[0]?.fieldId);
+      return;
+    }
+    (isLast ? props.onFinish : props.onNext)();
+  };
+
+  useEffect(() => {
+    if (error && !showPrimary && onRetry) retryRef.current?.focus();
+  }, [error, onRetry, showPrimary]);
 
   const primaryLabel = busy
     ? "working\u2026"
@@ -97,7 +131,8 @@ export function WizardShell(props: WizardShellProps): JSX.Element {
       : props.nextLabel ?? "next";
 
   return (
-    <Card className="h-full min-h-0 gap-0 rounded-none border-0 bg-background py-0 font-mono text-foreground ring-0">
+    <>
+    <Card ref={shellRef} className={`h-full min-h-0 gap-0 rounded-none border-0 bg-background py-0 font-mono text-foreground ring-0${props.className ? ` ${props.className}` : ""}`}>
       <CardHeader className="shrink-0 gap-2 border-b px-4 py-3">
         {heading ? <div className="text-xs uppercase tracking-[0.16em] text-foreground">{heading}</div> : null}
         <CardTitle className="text-[13px] font-normal uppercase tracking-[0.12em] text-muted-foreground">
@@ -122,16 +157,19 @@ export function WizardShell(props: WizardShellProps): JSX.Element {
             <WizardSummaryList items={props.summary} title="Earlier choices" />
           </aside>
         ) : null}
-      </CardContent>
 
-      {!canPrimary && issues.length > 0 ? (
-        <div className="shrink-0 px-4 pb-2">
+      {issues.length > 0 ? (
+        <div className="shrink-0 pb-2">
           <Alert>
             <AlertTitle>{issues.length === 1 ? "1 field needs attention" : `${issues.length} fields need attention`}</AlertTitle>
             <AlertDescription className="flex flex-col gap-0.5">
               {issues.map((field, index) => (
                 <span key={`${field.label}-${index}`}>
-                  <span className="font-medium text-foreground">{field.label}</span>
+                  {field.fieldId ? (
+                    <Button type="button" variant="link" size="sm" className="h-auto min-h-6 p-0 font-medium text-foreground" onClick={() => focusIssue(field.fieldId)}>
+                      {field.label}
+                    </Button>
+                  ) : <span className="font-medium text-foreground">{field.label}</span>}
                   {` — ${field.reason}`}
                 </span>
               ))}
@@ -141,16 +179,17 @@ export function WizardShell(props: WizardShellProps): JSX.Element {
       ) : null}
 
       {error ? (
-        <div className="shrink-0 px-4 pb-2">
+        <div className="shrink-0 pb-2">
           <Alert variant="destructive">
             <AlertDescription className="whitespace-pre-wrap break-words">{error}</AlertDescription>
             {onRetry ? (
               <AlertAction>
                 <Button
+                  ref={retryRef}
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="min-h-8 font-mono text-[13px] uppercase"
+                  className={`min-h-8 font-mono text-[13px] uppercase ${coarseTarget}`}
                   disabled={busy}
                   onClick={onRetry}
                 >
@@ -161,6 +200,7 @@ export function WizardShell(props: WizardShellProps): JSX.Element {
           </Alert>
         </div>
       ) : null}
+      </CardContent>
 
       <CardFooter className="shrink-0 justify-end bg-muted/50 p-3">
         <ButtonGroup aria-label="wizard actions">
@@ -168,9 +208,12 @@ export function WizardShell(props: WizardShellProps): JSX.Element {
             <Button
               type="button"
               variant="ghost"
-              className="min-h-8 px-3 font-mono text-[13px] uppercase"
+              className={`min-h-8 px-3 font-mono text-[13px] uppercase ${coarseTarget}`}
               disabled={busy}
-              onClick={props.onCancel}
+              onClick={() => {
+                if (props.dirty) setDiscardOpen(true);
+                else props.onCancel?.();
+              }}
             >
               {props.cancelLabel ?? "cancel"}
             </Button>
@@ -179,7 +222,7 @@ export function WizardShell(props: WizardShellProps): JSX.Element {
             <Button
               type="button"
               variant="outline"
-              className="min-h-8 px-3 font-mono text-[13px] uppercase"
+              className={`min-h-8 px-3 font-mono text-[13px] uppercase ${coarseTarget}`}
               disabled={!canBack}
               onClick={props.onBack}
             >
@@ -189,10 +232,10 @@ export function WizardShell(props: WizardShellProps): JSX.Element {
           {showPrimary ? (
             <Button
               type="button"
-              className="min-h-8 px-4 font-mono text-[13px] uppercase"
-              disabled={!canPrimary}
-              aria-disabled={!canPrimary}
-              onClick={isLast ? props.onFinish : props.onNext}
+              className={`min-h-8 px-4 font-mono text-[13px] uppercase ${coarseTarget}`}
+              disabled={busy}
+              aria-disabled={!canPrimary || issues.length > 0}
+              onClick={runPrimary}
             >
               {primaryLabel}
             </Button>
@@ -200,6 +243,27 @@ export function WizardShell(props: WizardShellProps): JSX.Element {
         </ButtonGroup>
       </CardFooter>
     </Card>
+    <AlertDialog open={discardOpen} onOpenChange={setDiscardOpen}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Discard unsaved changes?</AlertDialogTitle>
+          <AlertDialogDescription>Your edits in this wizard will be lost. Continue editing to keep them.</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel autoFocus>Continue editing</AlertDialogCancel>
+          <AlertDialogAction
+            variant="destructive"
+            onClick={() => {
+              setDiscardOpen(false);
+              props.onCancel?.();
+            }}
+          >
+            Discard changes
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+    </>
   );
 }
 

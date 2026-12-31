@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { IcuHubDirectError } from "../api/icuhub";
+import { ApiError } from "../api/client";
 import type { ConnectorManifest, IcuHubAccount, IcuHubConnection } from "../api/icuhub";
 import IcuHubConnectors, { icuHubKeys } from "./IcuHubConnectors";
 
@@ -249,6 +250,7 @@ beforeEach(() => {
     capabilities: accountCapabilities,
   });
   api.verifyEmail.mockResolvedValue({ status: "authenticated", requestId: accountRequestId });
+  api.revoke.mockResolvedValue(undefined);
   api.startLink.mockReturnValue(new Promise(() => {}));
   window.history.replaceState(null, "", "/");
 });
@@ -256,6 +258,19 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe("simple ICUHUB connector setup", () => {
+  it("removes only consumed callback markers and preserves application history", async () => {
+    const state = { ailaWorkstreamId: "workstream-7", ailaConsoleWindowId: "window-3" };
+    const historyLength = window.history.length;
+    window.history.replaceState(state, "", "/?settings=icuhub&icuhub=linked&keep=tenant#connection-details");
+
+    renderWithClient();
+
+    await waitFor(() => expect(window.location.search).toBe("?settings=icuhub&keep=tenant"));
+    expect(window.history.state).toEqual(state);
+    expect(window.location.hash).toBe("#connection-details");
+    expect(window.history.length).toBe(historyLength);
+  });
+
   it("loads products while unlinked without saved credentials or account authorization", async () => {
     api.fetchAccount.mockResolvedValue({
       ...activeAccount,
@@ -316,6 +331,76 @@ describe("simple ICUHUB connector setup", () => {
 
     expect(await screen.findByRole("heading", { name: "Sign in to authorize the connection" })).toBeTruthy();
     expect(api.startLink).toHaveBeenCalledWith("full", expect.anything());
+  });
+
+  it("requires confirmation for grant revocation and restores focus after Cancel or Escape", async () => {
+    renderWithClient();
+    const revoke = await screen.findByRole("button", { name: "Revoke ICUHUB grant" });
+    fireEvent.click(revoke);
+
+    const dialog = await screen.findByRole("alertdialog", { name: /Revoke the personal ICUHUB grant for Personal account/ });
+    expect(api.revoke).not.toHaveBeenCalled();
+    const keep = screen.getByRole("button", { name: "Keep ICUHUB grant" });
+    await waitFor(() => expect(keep).toHaveFocus());
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await waitFor(() => expect(revoke).toHaveFocus());
+    expect(api.revoke).not.toHaveBeenCalled();
+
+    fireEvent.click(revoke);
+    fireEvent.click(await screen.findByRole("button", { name: "Keep ICUHUB grant" }));
+    await waitFor(() => expect(revoke).toHaveFocus());
+    expect(api.revoke).not.toHaveBeenCalled();
+  });
+
+  it("revokes only after confirmation and focuses the replacement Connect action", async () => {
+    api.fetchAccount
+      .mockResolvedValueOnce(activeAccount)
+      .mockResolvedValue({
+        ...activeAccount,
+        status: "revoked",
+        scopes: [],
+        grantId: null,
+        grantGeneration: null,
+        connections: [],
+      });
+    renderWithClient();
+    fireEvent.click(await screen.findByRole("button", { name: "Revoke ICUHUB grant" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Revoke grant" }));
+
+    const connect = await screen.findByRole("button", { name: "Connect ICUHUB account" });
+    await waitFor(() => expect(connect).toHaveFocus());
+    expect(api.revoke).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByText("ICUHUB grant revoked.")).toBeTruthy();
+  });
+
+  it("locks grant revocation while pending and preserves the dialog on failure", async () => {
+    let rejectRevoke!: (cause: unknown) => void;
+    const pendingRevoke = new Promise<void>((_resolve, reject) => { rejectRevoke = reject; });
+    api.revoke.mockReturnValue(pendingRevoke);
+    renderWithClient();
+    const revoke = await screen.findByRole("button", { name: "Revoke ICUHUB grant" });
+    fireEvent.click(revoke);
+    fireEvent.click(await screen.findByRole("button", { name: "Revoke grant" }));
+    const dialog = await screen.findByRole("alertdialog");
+    const confirm = screen.getByRole("button", { name: "Revoking…" }) as HTMLButtonElement;
+    const keep = screen.getByRole("button", { name: "Keep ICUHUB grant" }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    expect(keep.disabled).toBe(true);
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.getByRole("alertdialog")).toBeTruthy();
+
+    rejectRevoke(new IcuHubDirectError("unavailable", 503));
+    await waitFor(() => expect(dialog.textContent).toContain("ICUHUB is unavailable. Try again later."));
+    expect(screen.getByRole("alertdialog")).toBe(dialog);
+    expect((screen.getByRole("button", { name: "Revoke grant" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(api.revoke).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "Keep ICUHUB grant" }));
+    await waitFor(() => expect(revoke).toHaveFocus());
+    fireEvent.click(revoke);
+    const reopenedKeep = await screen.findByRole("button", { name: "Keep ICUHUB grant" });
+    await waitFor(() => expect(reopenedKeep).toHaveFocus());
   });
 
   it("resumes an emailed capability without starting a transaction or replacing its request ID", async () => {
@@ -571,17 +656,95 @@ describe("simple ICUHUB connector setup", () => {
     expect(await screen.findByText("Connection health: healthy.")).toBeTruthy();
   });
 
-  it("deletes a selected connection through the existing management action", async () => {
+  it("keeps deletion behind a focused alertdialog and restores the trigger on cancellation", async () => {
     useTokenConnector();
     api.listConnections.mockResolvedValue([connection()]);
     renderWithClient();
     fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
+    const deleteButton = await screen.findByRole("button", { name: "Delete" });
+    fireEvent.click(deleteButton);
+
+    const dialog = await screen.findByRole("alertdialog", { name: "Delete Generic?" });
+    expect(api.deleteConnection).not.toHaveBeenCalled();
+    const keep = screen.getByRole("button", { name: "Keep connection" });
+    await waitFor(() => expect(keep).toHaveFocus());
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    await waitFor(() => expect(deleteButton).toHaveFocus());
+    expect(api.deleteConnection).not.toHaveBeenCalled();
+
+    fireEvent.click(deleteButton);
+    fireEvent.click(await screen.findByRole("button", { name: "Keep connection" }));
+    await waitFor(() => expect(deleteButton).toHaveFocus());
+    expect(api.deleteConnection).not.toHaveBeenCalled();
+  });
+
+  it("deletes an only connection after confirmation and focuses the connections heading", async () => {
+    useTokenConnector();
+    api.listConnections.mockResolvedValueOnce([connection()]).mockResolvedValue([]);
+    renderWithClient();
+    fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
     fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm delete" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete connection" }));
 
     await waitFor(() => expect(api.deleteConnection).toHaveBeenCalledWith("c1", expect.anything()));
     expect(await screen.findByText("Connection deleted.")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Confirm delete" })).toBeNull();
+    const heading = screen.getByRole("heading", { name: "Your connections" });
+    await waitFor(() => expect(heading).toHaveFocus());
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it.each([
+    { deletedIndex: 0, successorIndex: 1 },
+    { deletedIndex: 1, successorIndex: 2 },
+    { deletedIndex: 2, successorIndex: 1 },
+  ])("focuses the logical successor after deleting connection $deletedIndex", async ({ deletedIndex, successorIndex }) => {
+    useTokenConnector();
+    const connections = ["c1", "c2", "c3"].map((id) => connection({ id, displayName: id.toUpperCase() }));
+    api.listConnections
+      .mockResolvedValueOnce(connections)
+      .mockResolvedValue(connections.filter((item) => item.id !== connections[deletedIndex].id));
+    renderWithClient();
+    const manageButtons = await screen.findAllByRole("button", { name: "Manage" });
+    const successor = manageButtons[successorIndex];
+    fireEvent.click(manageButtons[deletedIndex]);
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete connection" }));
+
+    await waitFor(() => expect(successor).toHaveFocus());
+    expect(api.deleteConnection).toHaveBeenCalledOnce();
+  });
+
+  it("locks deletion while pending and keeps the failed connection decision focused", async () => {
+    useTokenConnector();
+    api.listConnections.mockResolvedValue([connection()]);
+    let rejectDelete!: (cause: unknown) => void;
+    const pendingDelete = new Promise<void>((_resolve, reject) => { rejectDelete = reject; });
+    api.deleteConnection.mockReturnValue(pendingDelete);
+    renderWithClient();
+    fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const pendingConfirm = await screen.findByRole("button", { name: "Delete connection" });
+    pendingConfirm.focus();
+    fireEvent.click(pendingConfirm);
+    const dialog = await screen.findByRole("alertdialog");
+    expect((screen.getByRole("button", { name: "Deleting…" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Keep connection" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.getByRole("alertdialog")).toBe(dialog);
+
+    rejectDelete(new IcuHubDirectError("unavailable", 503));
+    await waitFor(() => expect(dialog.textContent).toContain("ICUHUB is unavailable. Try again later."));
+    const confirm = screen.getByRole("button", { name: "Delete connection" }) as HTMLButtonElement;
+    expect(confirm.disabled).toBe(false);
+    expect(confirm).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "Keep connection" }));
+    const deleteButton = screen.getByRole("button", { name: "Delete" });
+    await waitFor(() => expect(deleteButton).toHaveFocus());
+    expect(screen.getByRole("button", { name: "Manage" })).toBeTruthy();
+    expect(api.deleteConnection).toHaveBeenCalledOnce();
+    fireEvent.click(deleteButton);
+    const reopenedKeep = await screen.findByRole("button", { name: "Keep connection" });
+    await waitFor(() => expect(reopenedKeep).toHaveFocus());
   });
 
   it("adopts newly deployed non-destructive actions without recreating a connection", async () => {
@@ -675,6 +838,32 @@ describe("simple ICUHUB connector setup", () => {
     expect(rotation.value).toBe("");
     expect(await screen.findByText("Credential rotated. The value was not retained.")).toBeTruthy();
     await waitFor(() => expect(api.listCredentials.mock.calls.length).toBeGreaterThan(credentialReads));
+  });
+
+  it("refreshes the locally recovered account after a browser-token conflict without resyncing upstream", async () => {
+    useTokenConnector();
+    api.listConnections.mockResolvedValue([connection()]);
+    api.rotateSecret.mockRejectedValue(new ApiError(409, "ICUHUB reauthorization is required"));
+    const recoveredAccount = {
+      ...activeAccount,
+      status: "reauthorization_required" as const,
+      statusReason: "invalid_grant",
+      grantId: null,
+      grantGeneration: null,
+      connections: [],
+    };
+    api.fetchAccount.mockResolvedValueOnce(activeAccount).mockResolvedValue(recoveredAccount);
+    const { client } = renderWithClient();
+    fireEvent.click(await screen.findByRole("button", { name: "Manage" }));
+    const rotation = await screen.findByLabelText("New API token value");
+    fireEvent.change(rotation, { target: { value: "replacement-token" } });
+    fireEvent.click(screen.getByRole("button", { name: "Rotate API token" }));
+
+    await waitFor(() => expect(client.getQueryData<IcuHubAccount>(icuHubKeys("user-1").account)?.status).toBe("reauthorization_required"));
+    expect(api.fetchAccount).toHaveBeenCalledTimes(2);
+    expect(api.resync).not.toHaveBeenCalled();
+    expect(await screen.findByRole("button", { name: "Reauthorize ICUHUB account" })).toBeTruthy();
+    expect(screen.getByText(/ICUHUB reauthorization is required/)).toBeTruthy();
   });
 
   it("resynchronizes the account after upstream grant revocation", async () => {

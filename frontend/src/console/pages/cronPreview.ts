@@ -45,7 +45,7 @@ export const CRON_PRESETS: CronPreset[] = [
   },
   {
     id: "daily",
-    label: "every day at HH:MM",
+    label: "every day at the selected time",
     needsTime: true,
     needsWeekday: false,
     needsDayOfMonth: false,
@@ -53,7 +53,7 @@ export const CRON_PRESETS: CronPreset[] = [
   },
   {
     id: "weekdays",
-    label: "every weekday (mon-fri) at HH:MM",
+    label: "every weekday at the selected time",
     needsTime: true,
     needsWeekday: false,
     needsDayOfMonth: false,
@@ -61,7 +61,7 @@ export const CRON_PRESETS: CronPreset[] = [
   },
   {
     id: "weekly",
-    label: "weekly on a chosen weekday at HH:MM",
+    label: "weekly on the selected weekday and time",
     needsTime: true,
     needsWeekday: true,
     needsDayOfMonth: false,
@@ -69,7 +69,7 @@ export const CRON_PRESETS: CronPreset[] = [
   },
   {
     id: "monthly",
-    label: "monthly on a chosen day at HH:MM",
+    label: "monthly on the selected day and time",
     needsTime: true,
     needsWeekday: false,
     needsDayOfMonth: true,
@@ -77,7 +77,11 @@ export const CRON_PRESETS: CronPreset[] = [
   },
 ];
 
-export const WEEKDAY_NAMES = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
+export function weekdayNames(locale?: string, width: "narrow" | "short" | "long" = "short"): string[] {
+  const formatter = new Intl.DateTimeFormat(locale, { weekday: width, timeZone: "UTC" });
+  // 2023-01-01 was a Sunday; keep the returned order aligned with cron 0-6.
+  return Array.from({ length: 7 }, (_, day) => formatter.format(new Date(Date.UTC(2023, 0, day + 1))));
+}
 
 interface FieldSpec {
   min: number;
@@ -219,78 +223,76 @@ function matchesCron(p: ParsedCron, d: Date): boolean {
   return true;
 }
 
-const WEEKDAY_LONG = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
-
-function pad2(n: number): string {
-  return n < 10 ? `0${n}` : String(n);
+export interface CronMessages {
+  hourly: (timeZone: string) => string;
+  daily: (time: string, timeZone: string) => string;
+  weekdays: (time: string, timeZone: string) => string;
+  weekly: (weekday: string, time: string, timeZone: string) => string;
+  monthly: (day: string, time: string, timeZone: string) => string;
 }
 
-function ordinal(n: number): string {
-  const s = ["th", "st", "nd", "rd"];
-  const v = n % 100;
-  return `${n}${s[(v - 20) % 10] ?? s[v] ?? s[0]}`;
+const ENGLISH_CRON_MESSAGES: CronMessages = {
+  hourly: (timeZone) => `every hour, on the hour (${timeZone})`,
+  daily: (time, timeZone) => `every day at ${time} ${timeZone}`,
+  weekdays: (time, timeZone) => `every weekday at ${time} ${timeZone}`,
+  weekly: (weekday, time, timeZone) => `every ${weekday} at ${time} ${timeZone}`,
+  monthly: (day, time, timeZone) => `monthly on day ${day} at ${time} ${timeZone}`,
+};
+
+export interface CronFormatOptions {
+  locale?: string;
+  messages?: CronMessages;
 }
 
-/** A short list of shapes that render as plain language. Anything else
- * falls back to the raw cron string so the caller can decide what to show
- * next to it (e.g. "custom cron: 0 9 1,15 * *"). */
-export function humanizeCron(expr: string): string {
+function cronTime(hour: number, minute: number, locale?: string): string {
+  return new Intl.DateTimeFormat(locale, {
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZone: "UTC",
+  }).format(new Date(Date.UTC(2000, 0, 1, hour, minute)));
+}
+
+/** A short list of shapes rendered through complete, replaceable message
+ * templates. Dynamic names/times use Intl rather than English ordinal rules. */
+export function humanizeCron(expr: string, options: CronFormatOptions = {}): string {
   const raw = expr.trim();
   const parsed = parseCron(raw);
   if (!parsed) return raw;
   const parts = raw.split(/\s+/);
   const [mF, hF, domF, monF, dowF] = parts;
-  // hourly on the hour
+  const messages = options.messages ?? ENGLISH_CRON_MESSAGES;
   if (mF === "0" && hF === "*" && domF === "*" && monF === "*" && dowF === "*") {
-    return "every hour, on the hour (utc)";
+    return messages.hourly("UTC");
   }
-  // daily at H:M
   if (parsed.minute.size === 1 && parsed.hour.size === 1 && domF === "*" && monF === "*" && dowF === "*") {
-    const m = [...parsed.minute][0];
-    const h = [...parsed.hour][0];
-    return `every day at ${pad2(h)}:${pad2(m)} utc`;
+    return messages.daily(cronTime([...parsed.hour][0], [...parsed.minute][0], options.locale), "UTC");
   }
-  // weekdays (mon-fri) at H:M
   if (parsed.minute.size === 1 && parsed.hour.size === 1 && domF === "*" && monF === "*" && dowF === "1-5") {
-    const m = [...parsed.minute][0];
-    const h = [...parsed.hour][0];
-    return `every weekday at ${pad2(h)}:${pad2(m)} utc`;
+    return messages.weekdays(cronTime([...parsed.hour][0], [...parsed.minute][0], options.locale), "UTC");
   }
-  // weekly on one weekday at H:M
-  if (
-    parsed.minute.size === 1 &&
-    parsed.hour.size === 1 &&
-    domF === "*" &&
-    monF === "*" &&
-    parsed.dow.size === 1
-  ) {
-    const m = [...parsed.minute][0];
-    const h = [...parsed.hour][0];
-    const d = [...parsed.dow][0];
-    return `every ${WEEKDAY_LONG[d]} at ${pad2(h)}:${pad2(m)} utc`;
+  if (parsed.minute.size === 1 && parsed.hour.size === 1 && domF === "*" && monF === "*" && parsed.dow.size === 1) {
+    const date = new Date(Date.UTC(2024, 0, 7 + [...parsed.dow][0]));
+    const weekday = new Intl.DateTimeFormat(options.locale, { weekday: "long", timeZone: "UTC" }).format(date);
+    return messages.weekly(weekday, cronTime([...parsed.hour][0], [...parsed.minute][0], options.locale), "UTC");
   }
-  // monthly on a fixed day at H:M
-  if (
-    parsed.minute.size === 1 &&
-    parsed.hour.size === 1 &&
-    parsed.dom.size === 1 &&
-    monF === "*" &&
-    dowF === "*"
-  ) {
-    const m = [...parsed.minute][0];
-    const h = [...parsed.hour][0];
-    const d = [...parsed.dom][0];
-    return `monthly on the ${ordinal(d)} at ${pad2(h)}:${pad2(m)} utc`;
+  if (parsed.minute.size === 1 && parsed.hour.size === 1 && parsed.dom.size === 1 && monF === "*" && dowF === "*") {
+    const day = new Intl.NumberFormat(options.locale).format([...parsed.dom][0]);
+    return messages.monthly(day, cronTime([...parsed.hour][0], [...parsed.minute][0], options.locale), "UTC");
   }
   return raw;
 }
 
-/** Format a Date as "YYYY-MM-DD HH:MM UTC" for the next-runs preview. */
-export function formatFireTime(d: Date): string {
-  const y = d.getUTCFullYear();
-  const mo = pad2(d.getUTCMonth() + 1);
-  const da = pad2(d.getUTCDate());
-  const h = pad2(d.getUTCHours());
-  const mi = pad2(d.getUTCMinutes());
-  return `${y}-${mo}-${da} ${h}:${mi} utc`;
+/** Locale-aware UTC date/time for the next-runs preview. */
+export function formatFireTime(d: Date, locale?: string): string {
+  return new Intl.DateTimeFormat(typeof locale === "string" ? locale : undefined, {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+    timeZone: "UTC",
+    timeZoneName: "short",
+  }).format(d);
 }

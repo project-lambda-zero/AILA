@@ -29,6 +29,7 @@ import {
 } from "../../api/hooks";
 import type { Branch, DispatchState, Hypothesis, LedgerRow, McpCall, Message } from "../../api/types";
 import { apiErrDetail } from "../../api/parse";
+import { getTeamScopeSnapshot } from "../../api/client";
 import type { EntityBindingProps, SectionRouteProps, WindowChromeProps } from "../contract";
 import { shortCaseId } from "../ids";
 import { ConsoleWindow } from "../window";
@@ -94,6 +95,7 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
   const [hypSel, setHypSel] = useState<Hypothesis | null>(null);
   const [detail, setDetail] = useState<DetailItem | null>(null);
   const [confirmAction, setConfirmAction] = useState<"reset" | "re-enqueue" | null>(null);
+  const [confirmExport, setConfirmExport] = useState(false);
 
   // Loading, rejected, unbound, statusless, and unrecognized details are never live runs.
   const detailStatus = inv.isError
@@ -178,9 +180,10 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
   const target = inv.data?.title ?? "investigation";
   const promoted = branchList.filter((b) => b.promoted).length;
   const turnCount = inv.data?.message_count ?? allMsgs.length;
+  const exportEnabled = knownLoaded && [msgs, ledgerRows, dispatch].every((feed) => feed.isSuccess && !feed.isError);
 
   const doExport = (): void => {
-    if (!invId || !knownLoaded) return;
+    if (!invId || !exportEnabled) return;
     const blob = new Blob(
       [JSON.stringify({ investigation: inv.data, messages: allMsgs, ledger: ledgerData, dispatch: dispatchState }, null, 2)],
       { type: "application/json" },
@@ -191,6 +194,9 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
     a.download = `${caseId}.json`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+  const requestExport = (): void => {
+    if (exportEnabled) setConfirmExport(true);
   };
   const doReset = (): void => {
     if (knownLoaded) setConfirmAction("reset");
@@ -273,7 +279,7 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
           invRunning,
           isPaused,
           messageCount: allMsgs.length,
-          onExport: doExport,
+          onExport: requestExport,
           onReset: doReset,
           onReenqueue: doReenqueue,
           turnGroups,
@@ -351,7 +357,7 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
       palCommands.push({ group: "run", label: "generate narrative", run: () => narrative.mutate() });
       palCommands.push({ group: "run", label: "re-verify outcome", run: () => guardedControl.mutate("verify") });
     }
-    palCommands.push({ group: "run", label: "export report (json)", run: doExport });
+    if (exportEnabled) palCommands.push({ group: "run", label: "Export raw investigation data (JSON)", run: requestExport });
     palCommands.push({ group: "run", label: inv.data?.is_favorite ? "unfavorite" : "favorite", run: () => favorite.mutate() });
     palCommands.push({ group: "run", label: "reset investigation", run: doReset });
     palCommands.push({ group: "run", label: "re-enqueue investigation", run: doReenqueue });
@@ -385,6 +391,23 @@ export default function XRayPage(props: WindowChromeProps & SectionRouteProps & 
       </main>
       {shell.palette ? <CommandPalette commands={palCommands} shell={shell} /> : null}
       {shell.help ? <KeymapHelp onClose={() => shell.setHelp(false)} suspended={shell.palette} /> : null}
+      <AlertDialog open={confirmExport} onOpenChange={setConfirmExport}>
+        <AlertDialogContent data-xray-export-confirm>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Export raw investigation data?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Case {caseId} ({target}) in team {getTeamScopeSnapshot().teamId ?? "Platform-wide / home scope"}. This JSON includes the investigation record and metadata, all loaded conversations and reasoning messages, evidence and ledger rows, and dispatch/tool-operation state. No redaction is applied. The downloaded file leaves AILA access and retention controls; store and share it only through approved channels.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={() => {
+              setConfirmExport(false);
+              doExport();
+            }}>Export raw JSON</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <AlertDialog open={confirmAction !== null} onOpenChange={(open) => { if (!open) setConfirmAction(null); }}>
         <AlertDialogContent data-xray-confirm>
           <AlertDialogHeader>

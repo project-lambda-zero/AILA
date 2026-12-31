@@ -812,10 +812,6 @@ def create_app() -> FastAPI:
     from aila.api.routers.mcp_instances import router as mcp_instances_router
     application.include_router(mcp_instances_router)
 
-    # Standalone ICUHUB configuration, probes, connections, and MCP discovery.
-    from aila.api.routers.icuhub import router as icuhub_router
-    application.include_router(icuhub_router)
-
     # Req 10 / 40: platform-owned MCP server health + call-log audit trail.
     # Collapses the pre-req-10 per-module operator MCP surfaces into one
     # platform surface backed by the module-declared descriptor set and the

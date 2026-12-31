@@ -9,9 +9,9 @@ import StructuredValue from "./StructuredValue";
 afterEach(cleanup);
 
 describe("StructuredValue shared tables", () => {
-  it("names the focusable table region and reports every omitted item", async () => {
+  it("names the focusable table region and expands omitted detail in bounded increments", async () => {
     const user = userEvent.setup();
-    const rows = Array.from({ length: 41 }, (_, index) => ({
+    const rows = Array.from({ length: 81 }, (_, index) => ({
       alpha: index,
       beta: `b-${index}`,
       gamma: "g",
@@ -21,6 +21,7 @@ describe("StructuredValue shared tables", () => {
       eta: "h",
       theta: "t",
       omitted_column: "not shown",
+      ...Object.fromEntries(Array.from({ length: 8 }, (_, field) => [`extra_${field + 1}`, "x"])),
     }));
     render(<StructuredValue value={[...rows, "non-object", 42]} />);
 
@@ -32,8 +33,8 @@ describe("StructuredValue shared tables", () => {
     expect(within(table).getAllByRole("row")).toHaveLength(41);
     expect(within(table).queryByRole("columnheader", { name: "Omitted column" })).toBeNull();
 
-    expect(screen.getByText(/1 object row omitted by the row limit/)).toBeTruthy();
-    expect(screen.getByText(/1 column omitted by the column limit/)).toBeTruthy();
+    expect(screen.getByText(/41 object rows omitted by the row limit/)).toBeTruthy();
+    expect(screen.getByText(/9 columns omitted by the column limit/)).toBeTruthy();
     expect(screen.getByText(/2 non-object items omitted from the table/)).toBeTruthy();
 
     const numericHeader = within(table).getByRole("columnheader", { name: "Alpha" });
@@ -41,12 +42,14 @@ describe("StructuredValue shared tables", () => {
     expect(numericHeader).toHaveProperty("scope", "col");
     expect(numericCell).toBeTruthy();
 
-    await user.click(screen.getByRole("button", { name: "Show all 41 rows" }));
-    expect(within(table).getAllByRole("row")).toHaveLength(42);
-    expect(screen.queryByText(/object row omitted by the row limit/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Show all / })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Show next 40 rows (41 remaining)" }));
+    expect(within(table).getAllByRole("row")).toHaveLength(81);
+    expect(screen.getByText(/1 object row omitted by the row limit/)).toBeTruthy();
 
-    await user.click(screen.getByRole("button", { name: "Show all 9 fields" }));
-    expect(within(table).getAllByRole("columnheader")).toHaveLength(9);
+    await user.click(screen.getByRole("button", { name: "Show next 8 fields (9 remaining)" }));
+    expect(within(table).getAllByRole("columnheader")).toHaveLength(16);
+    expect(screen.getByText(/1 column omitted by the column limit/)).toBeTruthy();
     expect(within(table).getByRole("columnheader", { name: "Omitted column" })).toBeTruthy();
   });
 

@@ -72,7 +72,7 @@ async def test_kwarg_rejection_posts_steering_then_dedupes() -> None:
         investigation_id=inv_id, branch_id=br_id,
         server_id="audit_mcp", tool_name="read_function",
         args={"foo": "bar"}, raw_result=_REJECT_RESULT,
-        bridge_base_url="http://127.0.0.1:18822",
+        audit_bridge=object(),
         message_model=VRInvestigationMessageRecord,
         branch_model=VRInvestigationBranchRecord,
     )
@@ -94,7 +94,7 @@ async def test_kwarg_rejection_posts_steering_then_dedupes() -> None:
         investigation_id=inv_id, branch_id=br_id,
         server_id="audit_mcp", tool_name="read_function",
         args={"foo": "bar"}, raw_result=_REJECT_RESULT,
-        bridge_base_url="http://127.0.0.1:18822",
+        audit_bridge=object(),
         message_model=VRInvestigationMessageRecord,
         branch_model=VRInvestigationBranchRecord,
     )
@@ -109,7 +109,7 @@ async def test_clean_result_posts_nothing() -> None:
         investigation_id=inv_id, branch_id=br_id,
         server_id="audit_mcp", tool_name="read_function",
         args={"name": "main"}, raw_result={"status": "ready", "content": "ok"},
-        bridge_base_url="http://127.0.0.1:18822",
+        audit_bridge=object(),
         message_model=VRInvestigationMessageRecord,
         branch_model=VRInvestigationBranchRecord,
     )

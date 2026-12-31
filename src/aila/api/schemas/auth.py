@@ -4,6 +4,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
+from pydantic import field_validator
+
 from aila.api.constants import ROLE_READER, TOKEN_TYPE_BEARER
 
 from .common import APIModel
@@ -47,6 +49,13 @@ class ApiKeyCreateRequest(APIModel):
     # #36: honored only for a god-tier admin (JWT team_id null); a team-scoped
     # admin passing a foreign team_id is refused with 403.
     team_id: str | None = None
+
+    @field_validator("label")
+    @classmethod
+    def _reject_nul(cls, value: str) -> str:
+        if "\x00" in value:
+            raise ValueError("label must not contain NUL characters")
+        return value
 
 
 class ApiKeyCreateResponse(APIModel):

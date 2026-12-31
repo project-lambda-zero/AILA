@@ -29,6 +29,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from aila.api.auth import AuthContext, require_user_or_api_key
 from aila.api.constants import ROLE_ADMIN
+from aila.api.events import notify_stream_revalidation
 from aila.api.limiter import limiter
 from aila.api.schemas.envelope import DataEnvelope
 from aila.platform.contracts import utc_now
@@ -65,7 +66,7 @@ async def _require_admin(ctx: AuthContext = Depends(require_user_or_api_key)) ->
     if not ctx.is_platform_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Team administration is restricted to god-tier administrators.",
+            detail="Team administration requires a platform administrator without a team scope.",
         )
     return ctx
 
@@ -437,10 +438,16 @@ async def delete_team(request: Request, team_id: str) -> DataEnvelope[dict]:
                 )
             ).all()
         )
+        affected_user_ids = {member.user_id for member in members}
+        affected_user_ids.update(
+            (await session.exec(select(UserRecord.id).where(UserRecord.team_id == team_id))).all()
+        )
         for m in members:
             await session.delete(m)
         await session.commit()
 
+    for user_id in affected_user_ids:
+        notify_stream_revalidation(user_id, team_id=team_id, reason="team_deleted")
     _slog.info("team_deleted", team_id=team_id)
     return DataEnvelope(data={"deleted": team_id})
 
@@ -524,4 +531,5 @@ async def remove_member(
         await session.delete(member)
         await session.commit()
 
+    notify_stream_revalidation(user_id, team_id=team_id, reason="membership_removed")
     return DataEnvelope(data={"removed": user_id, "team_id": team_id})

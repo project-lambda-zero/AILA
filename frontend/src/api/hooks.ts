@@ -31,7 +31,7 @@ function investigationPollInterval(queryClient: QueryClient, id: string | null, 
   return status !== undefined && TERMINAL_INVESTIGATION_STATUSES[status] === true ? false : ms;
 }
 
-export function useInvestigations() {
+export function useInvestigations(enabled = true) {
   return useQuery({
     queryKey: ["vr", "investigations"],
     queryFn: async () => {
@@ -39,6 +39,7 @@ export function useInvestigations() {
       warnIfTruncated("vr investigations", result);
       return result.rows;
     },
+    enabled,
     staleTime: 15_000,
   });
 }

@@ -294,11 +294,14 @@ async def test_registry_uses_catalog_row_when_present(test_db) -> None:
     del test_db
     os.environ.pop("RFC11TEST_AUDIT_MCP_URL_NEVER_SET", None)
     catalog = McpInstanceCatalog()
-    await catalog.add_instance(
+    row = await catalog.add_instance(
         name="audit_mcp",
         transport=TRANSPORT_HTTP,
         endpoint="http://catalog-endpoint:19000",
         module_scope=_ProbeStubRegistry._module_id,
+    )
+    await catalog.approve_instance(
+        row.id, schema_hash="catalog-test-hash", approver="catalog-test",
     )
     svc = _ProbeStubRegistry()
     url, source = await svc._resolved_url(svc._servers[0])

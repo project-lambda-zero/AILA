@@ -48,13 +48,13 @@ async def test_refresh_bad_token(async_client: AsyncClient) -> None:
 
 @pytest.mark.asyncio
 async def test_create_key_non_admin(
-    async_client: AsyncClient, reader_token: str
+    async_client: AsyncClient, team_scoped_reader_token: str
 ) -> None:
     """POST /auth/keys with reader token returns 403 (admin only)."""
     resp = await async_client.post(
         "/auth/keys",
         json={"role": "reader", "label": "neg-test"},
-        headers={"Authorization": f"Bearer {reader_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
     )
     assert resp.status_code == 403
     detail = resp.json()["detail"]
@@ -96,12 +96,12 @@ async def test_create_key_invalid_role(
 
 @pytest.mark.asyncio
 async def test_list_keys_non_admin(
-    async_client: AsyncClient, reader_token: str
+    async_client: AsyncClient, team_scoped_reader_token: str
 ) -> None:
     """GET /auth/keys with reader token returns 403 (admin only)."""
     resp = await async_client.get(
         "/auth/keys",
-        headers={"Authorization": f"Bearer {reader_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
     )
     assert resp.status_code == 403
     detail = resp.json()["detail"]
@@ -151,11 +151,11 @@ async def test_revoke_key_already_revoked(
 
 @pytest.mark.asyncio
 async def test_revoke_key_non_admin(
-    async_client: AsyncClient, reader_token: str
+    async_client: AsyncClient, team_scoped_reader_token: str
 ) -> None:
     """DELETE /auth/keys/{id} with reader token returns 403."""
     resp = await async_client.delete(
         "/auth/keys/any-key-id",
-        headers={"Authorization": f"Bearer {reader_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
     )
     assert resp.status_code == 403

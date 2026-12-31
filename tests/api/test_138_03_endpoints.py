@@ -4,7 +4,7 @@ Tests: dashboard, search, tags, finding workflow, widget layout,
 scheduled reports, notifications.
 
 All tests run against PostgreSQL (AILA_TEST_DATABASE_URL).
-Uses fixtures from conftest.py: async_client, admin_token, operator_token, reader_token.
+Uses fixtures from conftest.py: async_client, admin_token, team_scoped_operator_token, reader_token.
 """
 from __future__ import annotations
 
@@ -17,11 +17,27 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
+from aila.api.auth import issue_jwt_token
 from aila.platform.contracts._common import utc_now
 from aila.storage.database import async_session_scope
 from aila.storage.db_models import (
     NotificationRecord,
+    TeamRecord,
 )
+
+_OPERATOR_TEAM_ID = "endpoint-operator-team"
+
+
+@pytest_asyncio.fixture
+async def team_scoped_operator_token(operator_key_record) -> str:
+    team = TeamRecord(id=_OPERATOR_TEAM_ID, name="Endpoint operator team")
+    operator_key_record.team_id = team.id
+    async with async_session_scope() as session:
+        session.add(team)
+        await session.merge(operator_key_record)
+        await session.commit()
+    token, _ = issue_jwt_token(operator_key_record)
+    return token
 
 # ---------------------------------------------------------------------------
 # Dashboard tests (BE-01)
@@ -224,12 +240,12 @@ async def test_tag_vocabulary_crud(async_client, admin_token, test_db):
 
 
 @pytest.mark.asyncio
-async def test_tag_vocabulary_requires_admin(async_client, operator_token, test_db):
+async def test_tag_vocabulary_requires_admin(async_client, team_scoped_operator_token, test_db):
     """POST /tags/vocabulary returns 403 for operator role."""
     resp = await async_client.post(
         "/tags/vocabulary",
         json={"tag_key": "tier", "description": "system tier"},
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert resp.status_code == 403
 
@@ -381,20 +397,20 @@ async def _seed_vr_finding() -> str:
 
     finding_id = f"finding-{uuid.uuid4().hex}"
     async with async_session_scope() as session:
-        session.add(VRFindingRecord(id=finding_id))
+        session.add(VRFindingRecord(id=finding_id, team_id=_OPERATOR_TEAM_ID))
         await session.commit()
     return finding_id
 
 
 @pytest.mark.asyncio
-async def test_finding_workflow_valid_transition(vr_client, operator_token):
+async def test_finding_workflow_valid_transition(vr_client, team_scoped_operator_token):
     """POST /findings/{id}/transition: new -> investigating succeeds."""
     finding_id = await _seed_vr_finding()
 
     resp = await vr_client.post(
         f"/findings/{finding_id}/transition",
         json={"module_id": "vr", "target_state": "investigating", "notes": "Starting investigation"},
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert resp.status_code == 201, resp.text
     data = resp.json()["data"]
@@ -404,20 +420,20 @@ async def test_finding_workflow_valid_transition(vr_client, operator_token):
 
 
 @pytest.mark.asyncio
-async def test_finding_workflow_invalid_transition(vr_client, operator_token):
+async def test_finding_workflow_invalid_transition(vr_client, team_scoped_operator_token):
     """POST /findings/{id}/transition: new -> closed returns 422."""
     finding_id = await _seed_vr_finding()
 
     resp = await vr_client.post(
         f"/findings/{finding_id}/transition",
         json={"module_id": "vr", "target_state": "closed", "notes": "Skip the process"},
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert resp.status_code == 422
 
 
 @pytest.mark.asyncio
-async def test_finding_workflow_history(vr_client, operator_token):
+async def test_finding_workflow_history(vr_client, team_scoped_operator_token):
     """GET /findings/{id}/workflow returns current state and history."""
     finding_id = await _seed_vr_finding()
 
@@ -425,13 +441,13 @@ async def test_finding_workflow_history(vr_client, operator_token):
     created = await vr_client.post(
         f"/findings/{finding_id}/transition",
         json={"module_id": "vr", "target_state": "investigating"},
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert created.status_code == 201, created.text
 
     resp = await vr_client.get(
         f"/findings/{finding_id}/workflow",
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert resp.status_code == 200
     data = resp.json()["data"]
@@ -606,12 +622,12 @@ async def test_scheduled_report_invalid_cron_update_preserves_stored_expression(
 
 
 @pytest.mark.asyncio
-async def test_scheduled_report_requires_admin(async_client, operator_token, test_db):
+async def test_scheduled_report_requires_admin(async_client, team_scoped_operator_token, test_db):
     """POST /scheduled-reports returns 403 for operator role."""
     resp = await async_client.post(
         "/scheduled-reports",
         json={"name": "r", "report_type": "custom", "cron_expression": "0 0 * * *"},
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     assert resp.status_code == 403
 
@@ -787,7 +803,7 @@ async def test_notification_delete(async_client, admin_token, seeded_notificatio
 
 
 @pytest.mark.asyncio
-async def test_notification_isolation(async_client, admin_token, operator_token, test_db):
+async def test_notification_isolation(async_client, admin_token, team_scoped_operator_token, test_db):
     """Operator cannot access admin's notifications (T-138-18)."""
     # Create notification for admin
     async with async_session_scope() as session:
@@ -816,7 +832,7 @@ async def test_notification_isolation(async_client, admin_token, operator_token,
     # Operator should NOT see admin's notification
     resp = await async_client.get(
         "/notifications",
-        headers={"Authorization": f"Bearer {operator_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_operator_token}"},
     )
     ids = [n["id"] for n in resp.json()["data"]]
     assert notif_id not in ids
@@ -824,7 +840,7 @@ async def test_notification_isolation(async_client, admin_token, operator_token,
 
 @pytest.mark.asyncio
 async def test_notification_system_rows_visible_to_any_user(
-    async_client, admin_token, operator_token, test_db
+    async_client, admin_token, team_scoped_operator_token, test_db
 ):
     """System rows (user_id='__system__') appear in every user's list + unread count (req 44)."""
     async with async_session_scope() as session:
@@ -843,7 +859,7 @@ async def test_notification_system_rows_visible_to_any_user(
         await session.refresh(n)
         system_id = n.id
 
-    for token in (admin_token, operator_token):
+    for token in (admin_token, team_scoped_operator_token):
         resp = await async_client.get(
             "/notifications",
             headers={"Authorization": f"Bearer {token}"},

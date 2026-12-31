@@ -96,6 +96,25 @@ describe("ConsoleWindow chrome", () => {
     fireEvent.click(restore);
     expect(props.onToggleFullscreen).toHaveBeenCalledTimes(2);
   });
+  it("reconciles changed geometry in place and preserves focused content", () => {
+    const props = { ...windowProps("geometry"), kind: "floater" as const, initialRect: { x: 10, y: 20, w: 300, h: 200 } };
+    const { rerender } = render(<ConsoleWindow {...props}><input aria-label="geometry editor" /></ConsoleWindow>);
+    const windowElement = screen.getByRole("dialog", { name: "geometry" });
+    const editor = screen.getByRole("textbox", { name: "geometry editor" });
+    editor.focus();
+    expect(windowElement.style.left).toBe("10px");
+    expect(windowElement.style.top).toBe("20px");
+
+    rerender(<ConsoleWindow {...props} initialRect={{ x: 40, y: 50, w: 360, h: 240 }}><input aria-label="geometry editor" /></ConsoleWindow>);
+
+    expect(screen.getByRole("dialog", { name: "geometry" })).toBe(windowElement);
+    expect(windowElement.style.left).toBe("40px");
+    expect(windowElement.style.top).toBe("50px");
+    expect(windowElement.style.width).toBe("360px");
+    expect(windowElement.style.height).toBe("240px");
+    expect(screen.getByRole("textbox", { name: "geometry editor" })).toBe(editor);
+    expect(document.activeElement).toBe(editor);
+  });
 });
 
 describe("ConsoleWindow body error boundary", () => {

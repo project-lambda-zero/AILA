@@ -91,7 +91,7 @@ function ConfigRowEditor(props: {
   } else if (row.value_type === "bool") {
     control = (
       <Select value={draft} onValueChange={(value) => onDraft(value ?? "")}>
-        <SelectTrigger className="w-full" aria-label={`Value for ${row.key}`}><SelectValue /></SelectTrigger>
+        <SelectTrigger className="w-full min-w-0" aria-label={`Value for ${row.key}`}><SelectValue /></SelectTrigger>
         <SelectContent>
           <SelectItem value="true">true</SelectItem>
           <SelectItem value="false">false</SelectItem>
@@ -115,21 +115,23 @@ function ConfigRowEditor(props: {
   }
 
   return (
-    <div className="grid grid-cols-[minmax(240px,1.4fr)_minmax(160px,1fr)_auto_auto] items-center gap-3 border-b border-border py-2">
-      <div className="overflow-hidden text-ellipsis whitespace-nowrap font-mono text-xs" title={row.key}>{row.key}</div>
+    <div className="grid min-w-0 grid-cols-1 items-center gap-3 border-b border-border py-2 @5xl:grid-cols-[minmax(240px,1.4fr)_minmax(160px,1fr)_auto_auto]">
+      <div className="min-w-0 font-mono text-xs [overflow-wrap:anywhere]">{row.key}</div>
       {control}
-      <div className="flex flex-wrap items-center gap-2">
-        <Badge variant={row.effective_source === "db" ? "secondary" : "outline"}>{row.effective_source}</Badge>
-        {overridden ? <Badge variant="destructive">env override</Badge> : null}
+      <div className="flex min-w-0 flex-wrap items-center gap-2 @5xl:contents">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant={row.effective_source === "db" ? "secondary" : "outline"}>{row.effective_source}</Badge>
+          {overridden ? <Badge variant="destructive">env override</Badge> : null}
+        </div>
+        <Button size="sm" className="pointer-coarse:min-h-11 pointer-coarse:min-w-11" onClick={onSave} disabled={!canSave}>{saving ? "saving…" : "save"}</Button>
       </div>
-      <Button size="sm" onClick={onSave} disabled={!canSave}>{saving ? "saving…" : "save"}</Button>
       {overridden ? (
-        <p className="col-span-full pt-1 text-[13px] text-muted-foreground">
-          Live value comes from env var <code>{row.env_key}</code>. Edits here will not take effect until it is unset.
+        <p className="col-span-full min-w-0 pt-1 text-[13px] text-muted-foreground [overflow-wrap:anywhere]">
+          Live value comes from env var <code className="whitespace-normal break-all [overflow-wrap:anywhere]">{row.env_key}</code>. Edits here will not take effect until it is unset.
         </p>
       ) : null}
       {errorMsg ? (
-        <Alert variant="destructive" className="col-span-full"><AlertDescription>{errorMsg}</AlertDescription></Alert>
+        <Alert variant="destructive" className="col-span-full min-w-0"><AlertDescription className="[overflow-wrap:anywhere]">{errorMsg}</AlertDescription></Alert>
       ) : saved && !dirty ? (
         <p className="col-span-full pt-1 text-[13px] text-primary" role="status">saved</p>
       ) : null}
@@ -212,14 +214,14 @@ export default function CostConfigs(): JSX.Element {
     body = <Alert variant="destructive"><AlertDescription>{apiErrMessage(query.error)}</AlertDescription></Alert>;
   } else {
     body = (
-      <div className="flex flex-col gap-6 p-4">
+      <div className="flex min-w-0 flex-col gap-6 p-4">
         {FAMILIES.map((family) => {
           const items = grouped[family.id];
           return (
-            <section key={family.id} className="flex flex-col gap-1">
-              <header className="flex flex-col gap-1 border-b border-border pb-2">
-                <h3 className="text-xs uppercase tracking-[0.14em] text-foreground">{family.title}</h3>
-                <p className="text-[13px] leading-normal text-muted-foreground">{family.blurb}</p>
+            <section key={family.id} className="@container flex min-w-0 flex-col gap-1">
+              <header className="flex min-w-0 flex-col gap-1 border-b border-border pb-2">
+                <h3 className="min-w-0 text-xs uppercase tracking-[0.14em] text-foreground [overflow-wrap:anywhere]">{family.title}</h3>
+                <p className="min-w-0 text-[13px] leading-normal text-muted-foreground [overflow-wrap:anywhere]">{family.blurb}</p>
               </header>
               {items.length === 0 ? (
                 <Empty>
@@ -247,12 +249,12 @@ export default function CostConfigs(): JSX.Element {
   }
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card">
+    <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-border bg-card">
       <header className="flex h-8 flex-none items-center gap-2 border-b border-border bg-muted/50 px-3 text-xs uppercase tracking-[0.14em] text-muted-foreground">
         <span className="size-2 rounded-sm bg-primary" />
         <span>cost configuration</span>
       </header>
-      <div className="min-h-0 flex-1 overflow-auto">{body}</div>
+      <div className="min-h-0 min-w-0 flex-1 overflow-auto">{body}</div>
     </section>
   );
 }

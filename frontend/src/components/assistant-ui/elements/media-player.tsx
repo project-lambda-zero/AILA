@@ -206,6 +206,8 @@ export function AudioPlayer({
           <img
             src={artwork}
             alt=""
+            loading="lazy"
+            decoding="async"
             className="size-10 shrink-0 rounded-lg object-cover"
           />
         </picture>

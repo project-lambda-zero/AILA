@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 
+import { createSessionEventJournal, sessionEventJournalReducer } from "../../api/sessionEvents";
 import type { SessionEventEnvelope } from "../../api/sessionEvents";
 import type { SessionMessage, SessionTurn } from "../../api/sessions";
-import { isActiveSessionTurn, projectSessionConversation } from "./sessionTurnProjection";
+import { isActiveSessionTurn, projectSessionConversation, SessionConversationProjector } from "./sessionTurnProjection";
 
 const NOW = "2026-12-23T12:00:00.000Z";
 
@@ -423,5 +424,87 @@ describe("sessionTurnProjection", () => {
     expect(result.messages[1].content).toEqual([{ type: "text", text: "Partial" }]);
     expect(result.messages[1].status).toEqual({ type: "incomplete", reason: "cancelled" });
     expect(isActiveSessionTurn(result.turn?.status)).toBe(false);
+  });
+
+  it("preserves live and durable source identities and snippets", () => {
+    const live = projectSessionConversation({
+      messages: [user],
+      active: turn(),
+      events: [
+        event(1, "assistant.source", { source: { id: "source-live", url: "https://example.test/advisory", title: "Advisory", snippet: "Affected versions" } }),
+        event(2, "assistant.citation", { id: "source-doc", title: "Case notes", mediaType: "application/pdf", filename: "case.pdf" }),
+      ],
+    });
+    expect(live.messages[1].content).toEqual([
+      {
+        type: "source",
+        sourceType: "url",
+        id: "source-live",
+        url: "https://example.test/advisory",
+        title: "Advisory",
+        providerMetadata: { snippet: { text: "Affected versions" } },
+      },
+      {
+        type: "source",
+        sourceType: "document",
+        id: "source-doc",
+        title: "Case notes",
+        mediaType: "application/pdf",
+        filename: "case.pdf",
+      },
+    ]);
+
+    const durable = projectSessionConversation({
+      messages: [{
+        message_id: "assistant-source",
+        role: "assistant",
+        content: "",
+        parts: [{ type: "source", id: "unsafe", url: "javascript:alert(1)", title: "Unsafe citation" }],
+      }],
+      events: [],
+    });
+    expect(durable.messages[0].content[0]).toMatchObject({ type: "source", id: "unsafe", url: "javascript:alert(1)" });
+  });
+
+  it("retains thousands of incremental deltas without retaining or rescanning their journal", () => {
+    const projector = new SessionConversationProjector();
+    let projected = projector.project({ messages: [user], active: turn(), events: [] });
+    for (let sequence = 1; sequence <= 2_000; sequence += 1) {
+      projected = projector.project({
+        messages: [user],
+        active: turn(),
+        events: [event(sequence, "assistant.delta", { delta: "x" })],
+      });
+    }
+    expect(projected.messages[1].content).toEqual([{ type: "text", text: "x".repeat(2_000) }]);
+
+    const compacted = projector.project({ messages: [user], active: turn(), events: [] });
+    expect(compacted.messages).toEqual(projected.messages);
+    expect(compacted.turn?.status).toBe("running");
+  });
+
+  it("projects every accepted delta exactly once before bounded journal retention", () => {
+    const projector = new SessionConversationProjector();
+    let journal = createSessionEventJournal();
+    for (let sequence = 1; sequence <= 600; sequence += 1) {
+      journal = sessionEventJournalReducer(
+        journal,
+        { type: "event", event: event(sequence, "assistant.delta", { delta: "x" }) },
+        (accepted) => projector.accept(accepted),
+      );
+    }
+    expect(journal.events[0].sequence).toBe(89);
+    const projected = projector.project({ messages: [user], active: turn(), events: journal.events });
+    expect(projected.messages[1].content).toEqual([{ type: "text", text: "x".repeat(600) }]);
+    expect(projector.project({ messages: [user], active: turn(), events: journal.events })).toEqual(projected);
+  });
+
+  it("accepts an authoritative terminal snapshot after a cursor-bearing submission", () => {
+    const projector = new SessionConversationProjector();
+    projector.project({ messages: [user], active: turn("queued"), latest: turn("queued"), snapshotCursor: 1, events: [] });
+    const completed = projector.project({ messages: [user], active: null, latest: turn("completed"), snapshotCursor: 0, events: [] });
+    expect(completed.turn?.status).toBe("completed");
+    const staleRunning = projector.project({ messages: [user], active: turn("running"), latest: turn("running"), snapshotCursor: 0, events: [] });
+    expect(staleRunning.turn?.status).toBe("completed");
   });
 });

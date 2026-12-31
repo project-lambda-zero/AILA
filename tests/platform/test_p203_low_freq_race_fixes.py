@@ -121,12 +121,12 @@ async def test_cursor_recreate_integrity_error_becomes_conflict(
     Setup: a handler deletes its own cursor row and returns a
     transition. The engine enters the recreation branch inside
     ``_commit_transition`` and stages an INSERT. We monkeypatch
-    ``write_exited`` (called between the ``session.add`` and the
-    ``session.commit`` inside the same transaction) so that BEFORE it
-    returns it opens a SEPARATE async session, INSERTs a competing
-    cursor row with the same ``run_id``, and commits. When our
-    transaction then commits, Postgres trips the PK constraint on
-    ``workflow_state_cursor.run_id`` and raises ``IntegrityError``.
+    ``write_exited`` (called immediately before that INSERT inside the
+    same transaction) so that BEFORE it returns it opens a SEPARATE async
+    session, INSERTs a competing cursor row with the same ``run_id``, and
+    commits. When our transaction then flushes, Postgres trips the PK
+    constraint on ``workflow_state_cursor.run_id`` and raises
+    ``IntegrityError``.
 
     Pre-fix expectation: the ``IntegrityError`` escapes ``execute``
     and lands in the worker log as a raw traceback.

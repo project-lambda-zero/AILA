@@ -36,8 +36,12 @@ class TestGetTaskTuning:
     default-fallback contract for unset keys.
     """
 
-    def test_returns_default_int(self) -> None:
-        """Returns the caller-supplied default as-is."""
+    def test_returns_default_int(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Returns the caller-supplied default when the registry has no value."""
+        monkeypatch.setattr(
+            "aila.storage.registry.ConfigRegistry.get_sync",
+            lambda _registry, _namespace, _key: None,
+        )
         assert get_task_tuning("heartbeat_interval_s", 30) == 30
 
     def test_returns_default_for_arbitrary_key(self) -> None:

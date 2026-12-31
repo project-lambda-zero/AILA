@@ -138,6 +138,7 @@ async def test_trigger_full_analysis_god_tier_forwards_none(test_db) -> None:
 
     admin = AuthContext(
         user_id="admin", role="admin", auth_type="user", team_id=None,
+        is_platform_admin=True,
     )
     handler = _endpoint("/projects/{project_id}/full-analysis", "POST")
     with patch("aila.api.deps.get_task_queue", return_value=fake_queue):

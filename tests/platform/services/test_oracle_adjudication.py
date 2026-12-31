@@ -9,10 +9,19 @@ from __future__ import annotations
 
 import json
 
+import pytest_asyncio
+
 import aila.platform.agents.idempotent_llm as idem
 import aila.platform.services.factory as factory
+from aila.platform.prompts.seeds import seed_platform_prompts
 from aila.platform.services.ledger import LedgerService
 from aila.platform.services.oracle import Oracle
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def _seed_prompt_versions(test_db) -> None:
+    """Provide the DB-only production prompt used by every adjudication path."""
+    await seed_platform_prompts()
 
 
 class _Resp:

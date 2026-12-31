@@ -87,7 +87,7 @@ describe("Login", () => {
 
   beforeEach(() => {
     loginSpy = vi.fn<LoginFn>(async () => {});
-    useAuth.setState({ login: loginSpy, busy: false, error: null });
+    useAuth.setState({ login: loginSpy, busy: false, error: null, reason: null, logoutStatus: null });
     stubOidcRoutes([]);
   });
 
@@ -113,6 +113,12 @@ describe("Login", () => {
     fireEvent.click(submitButton());
 
     expect(loginSpy).not.toHaveBeenCalled();
+    expect(screen.getByText("Enter your username.")).toBeTruthy();
+    expect(screen.getByText("Enter your password.")).toBeTruthy();
+    expect(usernameInput()).toHaveAttribute("required");
+    expect(passwordInput()).toHaveAttribute("required");
+    expect(usernameInput()).toHaveAttribute("aria-invalid", "true");
+    expect(document.activeElement).toBe(usernameInput());
   });
 
   it.each([
@@ -215,6 +221,26 @@ describe("Login", () => {
     await settle();
 
     expect(screen.queryByRole("button", { name: /sign in with/ })).toBeNull();
+    expect(submitButton()).toBeTruthy();
+  });
+
+  it("shows provider discovery failure and recovers with Retry", async () => {
+    let attempts = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      attempts += 1;
+      return attempts === 1
+        ? json(500, "<html>synthetic-private-canary</html>")
+        : json(200, { data: [{ id: "p-okta", name: "Okta", provider_type: "oidc" }] });
+    }));
+    renderLogin();
+
+    const alert = await screen.findByRole("alert", { name: "Single sign-on unavailable" });
+    expect(alert.textContent).toContain("Single sign-on options could not be loaded");
+    expect(alert.textContent).not.toContain("synthetic-private-canary");
+    fireEvent.click(screen.getByRole("button", { name: "Retry providers" }));
+
+    expect(await screen.findByRole("button", { name: "sign in with Okta" })).toBeTruthy();
+    expect(attempts).toBe(2);
     expect(submitButton()).toBeTruthy();
   });
 });

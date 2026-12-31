@@ -3,8 +3,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 
 import type { WorkflowTransition } from "./admin";
 
-import { useAuth } from "./auth";
-import { API_BASE, ApiError, apiFetch, apiFetchEnvelope } from "./client";
+import { ApiError, apiFetch, apiFetchEnvelope, authorizedFetch, responseApiError } from "./client";
 import { asRecord, readStr } from "./parse";
 
 /** Canonical task detail envelope returned by GET /tasks/{task_id}. */
@@ -33,7 +32,7 @@ export function useTaskTransitions(taskId: string | null): UseQueryResult<Workfl
   const id = taskId?.trim() ?? "";
   return useQuery<WorkflowTransition[]>({
     queryKey: ["task", id, "transitions"],
-    queryFn: () => apiFetch<WorkflowTransition[]>(`/tasks/${encodeURIComponent(id)}/transitions`),
+    queryFn: ({ signal }) => apiFetch<WorkflowTransition[]>(`/tasks/${encodeURIComponent(id)}/transitions`, { signal }),
     enabled: id !== "",
     retry: false,
     refetchOnWindowFocus: false,
@@ -44,7 +43,7 @@ export function useTaskTransitions(taskId: string | null): UseQueryResult<Workfl
 export function useTaskStatus(taskId: string | null) {
   return useQuery({
     queryKey: ["task", taskId],
-    queryFn: () => fetchTaskStatus(taskId ?? ""),
+    queryFn: ({ signal }) => fetchTaskStatus(taskId ?? "", { signal }),
     enabled: taskId !== null,
     retry: (count, error) => error instanceof ApiError && error.status === 404 && count < 5,
     refetchInterval: (query) => {
@@ -55,8 +54,8 @@ export function useTaskStatus(taskId: string | null) {
 }
 
 /** Fetch the successful task's structured result metadata. */
-export function fetchTaskResult(taskId: string): Promise<unknown> {
-  return apiFetch<unknown>(`/tasks/${encodeURIComponent(taskId)}/result`);
+export function fetchTaskResult(taskId: string, options: { signal?: AbortSignal } = {}): Promise<unknown> {
+  return apiFetch<unknown>(`/tasks/${encodeURIComponent(taskId)}/result`, { signal: options.signal });
 }
 
 function responseFilename(header: string | null): string | null {
@@ -73,19 +72,12 @@ function responseFilename(header: string | null): string | null {
 }
 
 /** Download a task artifact without decoding its bytes as JSON or UTF-8. */
-export async function downloadTaskArtifact(taskId: string, fallbackFilename: string): Promise<void> {
-  const token = useAuth.getState().token;
-  const response = await fetch(`${API_BASE}/tasks/${encodeURIComponent(taskId)}/artifact`, {
-    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-  });
+export async function downloadTaskArtifact(taskId: string, fallbackFilename: string, options: { signal?: AbortSignal } = {}): Promise<void> {
+  const response = await authorizedFetch(`/tasks/${encodeURIComponent(taskId)}/artifact`, { signal: options.signal });
   if (response.status === 401) {
-    useAuth.getState().logout();
-    throw new ApiError(401, "Session expired -- sign in again.");
+    throw new ApiError(401, "Session expired -- sign in again.", true);
   }
-  if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    throw new ApiError(response.status, detail || response.statusText);
-  }
+  if (!response.ok) throw await responseApiError(response);
 
   const blob = await response.blob();
   const filename = responseFilename(response.headers.get("content-disposition")) ?? fallbackFilename;
@@ -103,16 +95,30 @@ export async function downloadTaskArtifact(taskId: string, fallbackFilename: str
 }
 
 /** Resolve result metadata first, then fetch the artifact exactly once. */
-export async function downloadTaskResultArtifact(taskId: string, fallbackFilename: string): Promise<void> {
-  const result = asRecord(await fetchTaskResult(taskId));
+export async function downloadTaskResultArtifact(taskId: string, fallbackFilename: string, options: { signal?: AbortSignal } = {}): Promise<void> {
+  const result = asRecord(await fetchTaskResult(taskId, options));
   const filename = result
     ? readStr(result, "filename") ?? readStr(result, "file_name") ?? readStr(result, "artifact_filename")
     : null;
-  await downloadTaskArtifact(taskId, filename ?? fallbackFilename);
+  await downloadTaskArtifact(taskId, filename ?? fallbackFilename, options);
 }
 
 /** Fetch and unwrap one task status without exposing transport metadata to pollers. */
-export async function fetchTaskStatus(taskId: string): Promise<TaskStatusView> {
-  const envelope = await apiFetchEnvelope<TaskEnvelope<TaskStatusView>>(`/tasks/${encodeURIComponent(taskId)}`);
+export async function fetchTaskStatus(taskId: string, options: { signal?: AbortSignal } = {}): Promise<TaskStatusView> {
+  const envelope = await apiFetchEnvelope<TaskEnvelope<TaskStatusView>>(`/tasks/${encodeURIComponent(taskId)}`, { signal: options.signal });
   return envelope.data;
+}
+
+export const TASK_QUEUE_DEPTH_QUERY_KEY = ["tasks", "queue-depth"] as const;
+
+/** One cache entry and one ten-second cadence for every operational queue view. */
+export function useTaskQueueDepth(enabled = true) {
+  return useQuery({
+    queryKey: TASK_QUEUE_DEPTH_QUERY_KEY,
+    queryFn: ({ signal }) => apiFetch<Record<string, number>>("/tasks/queue-depth", { signal }),
+    enabled,
+    retry: false,
+    staleTime: 10_000,
+    refetchInterval: 10_000,
+  });
 }

@@ -39,6 +39,7 @@ import {
   ThreadPrimitive,
   type FileMessagePartComponent,
   type ImageMessagePartComponent,
+  type SourceMessagePartComponent,
   type TextMessagePartComponent,
   type ToolCallMessagePartComponent,
   useAui,
@@ -179,6 +180,7 @@ export type ThreadProps = {
   transcriptLabel?: string | undefined;
   workingLabel?: string | undefined;
   composerTestId?: string | undefined;
+  allowAlternatives?: boolean | undefined;
 };
 
 type ThreadOptions = Omit<ThreadProps, "components" | "autoFocus">;
@@ -309,6 +311,12 @@ const ThreadRoot: FC<{ isEmpty: boolean; autoFocus: boolean }> = ({
             <ThreadScrollToBottom />
             <ThreadFollowupSuggestions />
             <Composer autoFocus={autoFocus} />
+            <p
+              data-slot="aui-ai-disclosure"
+              className="text-muted-foreground px-2 text-center text-xs leading-5"
+            >
+              AI-generated output can be wrong. Verify important security claims against cited sources and tool evidence before acting.
+            </p>
             <AuiIf condition={(s) => isNewChatView(s) && s.composer.isEmpty}>
               <ThreadSuggestions />
             </AuiIf>
@@ -595,14 +603,14 @@ const ComposerAction: FC<{
       <div className="aui-composer-action-start flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
         <ComposerAddAttachment />
         {attachmentHint ? (
-          <span id={attachmentHintId} className="text-muted-foreground/80 text-xs leading-5">
+          <span id={attachmentHintId} className="text-muted-foreground text-xs leading-5">
             {attachmentHint}
           </span>
         ) : null}
         {ComposerExtra ? <ComposerExtra /> : null}
         <span
           id={keyboardHintId}
-          className="aui-composer-keyboard-hint text-muted-foreground/70 text-xs leading-5"
+          className="aui-composer-keyboard-hint text-muted-foreground text-xs leading-5"
         >
           <span className="aui-composer-keyboard-hint-desktop">
             Enter to send · Shift + Enter for a new line
@@ -655,12 +663,50 @@ const ComposerAction: FC<{
 };
 
 const MessageError: FC = () => {
+  const status = useAuiState((s) => s.message.status);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const error = status?.type === "incomplete" && status.reason !== "cancelled" ? status.error : undefined;
+  let errorText: string | null = null;
+  if (error !== undefined && error !== null) {
+    if (typeof error === "string") errorText = error;
+    else if (error instanceof Error) errorText = error.message;
+    else {
+      try {
+        errorText = JSON.stringify(error, null, 2) ?? String(error);
+      } catch {
+        errorText = String(error);
+      }
+    }
+  }
   return (
     <MessagePrimitive.Error>
       <ErrorPrimitive.Root className="aui-message-error-root group/error border-destructive bg-destructive/10 text-destructive dark:bg-destructive/5 data-[run-state=in-progress]:border-border data-[run-state=in-progress]:bg-muted/40 data-[run-state=in-progress]:text-muted-foreground mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border p-3 text-sm data-[run-state=stale]:border-amber-500/40 data-[run-state=stale]:bg-amber-500/10 data-[run-state=stale]:text-amber-800 dark:text-red-200 dark:data-[run-state=stale]:bg-amber-500/5 dark:data-[run-state=stale]:text-amber-200">
         <TriangleAlertIcon className="hidden size-4 shrink-0 group-data-[run-state=stale]/error:block" />
         <Loader2Icon className="hidden size-4 shrink-0 animate-spin group-data-[run-state=in-progress]/error:block motion-reduce:animate-none" />
         <ErrorPrimitive.Message className="aui-message-error-message line-clamp-2 min-w-0 flex-1" />
+        {errorText ? (
+          <details className="aui-message-error-detail w-full">
+            <summary className="cursor-pointer text-xs font-medium">View full error</summary>
+            <pre className="mt-2 max-h-80 overflow-auto text-xs whitespace-pre-wrap">{errorText}</pre>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              className="mt-2"
+              onClick={() => {
+                setCopyFailed(false);
+                if (!navigator.clipboard) {
+                  setCopyFailed(true);
+                  return;
+                }
+                void navigator.clipboard.writeText(errorText).catch(() => setCopyFailed(true));
+              }}
+            >
+              Copy details
+            </Button>
+            {copyFailed ? <span role="alert" className="ml-2 text-xs">Copy failed. Select the full error manually.</span> : null}
+          </details>
+        ) : null}
       </ErrorPrimitive.Root>
     </MessagePrimitive.Error>
   );
@@ -781,6 +827,8 @@ const AssistantMessage: FC = () => {
                 return part.toolUI ?? <ToolFallbackComponent {...part} />;
               case "data":
                 return part.dataRendererUI;
+              case "source":
+                return <MessageSource {...part} />;
               case "file":
                 return (
                   <div data-slot="aui_assistant-message-file" className="py-1">
@@ -826,12 +874,17 @@ const AssistantMessage: FC = () => {
 };
 
 const AssistantActionBar: FC = () => {
+  const { allowAlternatives = false } = useContext(ThreadOptionsContext);
   return (
     <ActionBarPrimitive.Root
       hideWhenRunning
       autohide="not-last"
       className="aui-assistant-action-bar-root text-muted-foreground animate-in fade-in col-start-3 row-start-2 -ms-1 flex gap-1 duration-200 motion-reduce:animate-none"
     >
+      {allowAlternatives ? <BranchPicker /> : null}
+      {allowAlternatives ? (
+        <ActionBarPrimitive.Reload render={<TooltipIconButton tooltip="Regenerate response" />} />
+      ) : null}
       <ActionBarPrimitive.Copy render={<TooltipIconButton tooltip="Copy" />}>
         <AuiIf condition={(s) => s.message.isCopied}>
           <CheckIcon className="animate-in zoom-in-50 fade-in duration-200 ease-out motion-reduce:animate-none" />
@@ -841,6 +894,26 @@ const AssistantActionBar: FC = () => {
         </AuiIf>
       </ActionBarPrimitive.Copy>
     </ActionBarPrimitive.Root>
+  );
+};
+
+const MessageSource: SourceMessagePartComponent = (part) => {
+  const rawUrl = part.sourceType === "url" ? part.url : null;
+  const href = rawUrl && /^https?:\/\//i.test(rawUrl) ? rawUrl : null;
+  const title = part.title ?? rawUrl ?? ("filename" in part ? part.filename : undefined) ?? "Source";
+  const snippet = part.providerMetadata?.snippet;
+  const snippetText = snippet && typeof snippet === "object" && !Array.isArray(snippet) && "text" in snippet && typeof snippet.text === "string"
+    ? snippet.text
+    : null;
+  return (
+    <section data-slot="aui-message-source" aria-label="Source citation" className="my-2 rounded-md border border-border/60 bg-muted/30 p-2 text-xs">
+      <div className="font-medium">
+        <span className="text-muted-foreground mr-2 uppercase">Source</span>
+        {href ? <a href={href} target="_blank" rel="noopener noreferrer" className="underline break-words">{title}</a> : <span className="break-words">{title}</span>}
+      </div>
+      {rawUrl && !href ? <p className="text-muted-foreground mt-1">Link omitted because its URL scheme is not allowed.</p> : null}
+      {snippetText ? <blockquote className="text-muted-foreground mt-1 border-l-2 pl-2 whitespace-pre-wrap">{snippetText}</blockquote> : null}
+    </section>
   );
 };
 
@@ -902,12 +975,17 @@ const UserMessage: FC = () => {
 };
 
 const UserActionBar: FC = () => {
+  const { allowAlternatives = false } = useContext(ThreadOptionsContext);
   return (
     <ActionBarPrimitive.Root
       hideWhenRunning
       autohide="not-last"
       className="aui-user-action-bar-root text-muted-foreground flex flex-col items-end"
     >
+      {allowAlternatives ? <BranchPicker /> : null}
+      {allowAlternatives ? (
+        <ActionBarPrimitive.Edit render={<TooltipIconButton tooltip="Edit prompt" />} />
+      ) : null}
       <ActionBarPrimitive.Copy
         render={<TooltipIconButton tooltip="Copy" className="aui-user-action-copy" />}
       >

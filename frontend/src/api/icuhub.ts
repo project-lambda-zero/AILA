@@ -13,6 +13,7 @@ export type JsonSchema = {
   type?: string | string[];
   title?: string;
   description?: string;
+  examples?: unknown[];
   default?: unknown;
   properties?: Record<string, JsonSchema>;
   required?: string[];

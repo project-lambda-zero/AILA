@@ -10,7 +10,8 @@ import type { ApiError } from "../../api/client";
 import {
   useCreateMalwareInvestigation,
   useCreateVrInvestigation,
-  useTargets,
+  useTarget,
+  useTargetSearch,
   useWorkspaces,
 } from "../../api/intake";
 import type {
@@ -45,20 +46,31 @@ export function TargetWizard({
     moduleId === "malware" ? "full_analysis" : "discovery",
   );
   const [auto, setAuto] = useState<boolean>(true);
-  const [budget, setBudget] = useState<number>(50);
+  const [budget, setBudget] = useState<string>("50");
   const [stage, setStage] = useState<number>(-1);
 
   // Investigation-flow state. Held always so hook order and reconciliation
   // remain stable across module switches.
   const [targetId, setTargetId] = useState<string | null>(null);
   const [targetName, setTargetName] = useState<string>("");
+  const [targetSnapshot, setTargetSnapshot] = useState<TargetRow | null>(null);
   const [workspaceFilter, setWorkspaceFilter] = useState<string>("");
+  const [targetSearch, setTargetSearch] = useState("");
+  const [debouncedTargetSearch, setDebouncedTargetSearch] = useState("");
   const [launchError, setLaunchError] = useState<string | null>(null);
 
   const workspaces = useWorkspaces(moduleId);
-  const targetsQuery = useTargets(moduleId, {
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedTargetSearch(targetSearch), 250);
+    return () => window.clearTimeout(timer);
+  }, [targetSearch]);
+  const targetsQuery = useTargetSearch(moduleId, {
     workspaceId: workspaceFilter || null,
+    kind,
+    query: debouncedTargetSearch,
   });
+  const prefillTargetId = prefill?.targetId ?? null;
+  const prefillTargetQuery = useTarget(moduleId, prefillTargetId);
 
   const createVrInv = useCreateVrInvestigation();
   const createMalInv = useCreateMalwareInvestigation();
@@ -73,20 +85,19 @@ export function TargetWizard({
     };
   }, []);
 
-  // Preselect a target passed in via `prefill.targetId` once the targets query
-  // has loaded and the id matches a row. Best-effort: a miss leaves the picker
-  // empty. `kind` also flips to that target's kind so it appears in `matches`.
-  const prefillTargetId = prefill?.targetId ?? null;
+  // Resolve prefill by id independently of the current search pages. Retain a
+  // snapshot so later searches never erase the selected target's label.
   useEffect(() => {
-    if (!prefillTargetId) return;
-    if (targetId === prefillTargetId) return;
-    const rows = targetsQuery.data ?? [];
-    const hit = rows.find((t) => t.id === prefillTargetId);
+    if (!prefillTargetId || targetId === prefillTargetId) return;
+    const pages = targetsQuery.data?.pages ?? [];
+    const hit = pages.flatMap((page) => page.items).find((target) => target.id === prefillTargetId)
+      ?? (prefillTargetQuery.data?.id === prefillTargetId ? prefillTargetQuery.data : undefined);
     if (!hit) return;
     setTargetId(hit.id);
     setTargetName(hit.display_name);
+    setTargetSnapshot(hit);
     setKind(hit.kind);
-  }, [prefillTargetId, targetsQuery.data, targetId]);
+  }, [prefillTargetId, targetsQuery.data, prefillTargetQuery.data, targetId]);
 
   const pickKind = (k: string): void => {
     const d = cfg.kinds.find((x) => x.k === k);
@@ -96,6 +107,8 @@ export function TargetWizard({
     );
     setTargetId(null);
     setTargetName("");
+    setTargetSnapshot(null);
+    setTargetSearch("");
     setLaunchError(null);
     setStep(1);
   };
@@ -103,6 +116,7 @@ export function TargetWizard({
   const pickTarget = (t: TargetRow): void => {
     setTargetId(t.id);
     setTargetName(t.display_name);
+    setTargetSnapshot(t);
     setLaunchError(null);
     setStep(2);
   };
@@ -125,6 +139,12 @@ export function TargetWizard({
 
   const kd = kind ? cfg.kinds.find((x) => x.k === kind) ?? null : null;
   const hasInv = cfg.invKinds.length > 0;
+  const budgetNumber = Number(budget);
+  const budgetError = budget.trim() === ""
+    ? "Enter a spending ceiling. Use 0 for a zero-dollar budget."
+    : !Number.isFinite(budgetNumber) || budgetNumber < 0
+      ? "Enter a finite, non-negative amount in USD."
+      : null;
 
   // Steps + issue lists that drive WizardShell. Step 1 picks a registered
   // target of the chosen kind; step 3 is the terminal animation that runs
@@ -137,12 +157,14 @@ export function TargetWizard({
   ];
   const genIssues: WizardFieldIssue[] = [];
   if (step === 0) {
-    if (kind === null) genIssues.push({ label: "kind", reason: "pick a kind to continue" });
+    if (kind === null) genIssues.push({ label: "kind", reason: "pick a kind to continue", fieldId: "intake-kind-group" });
   } else if (step === 1) {
-    if (targetId === null) genIssues.push({ label: "target", reason: "pick a target to investigate" });
+    if (targetId === null) genIssues.push({ label: "target", reason: "search for and pick a target to investigate", fieldId: "target-search" });
+    if (prefillTargetQuery.isError) genIssues.push({ label: "prefilled target", reason: "The requested target could not be loaded. Search by name or ID instead.", fieldId: "target-search" });
   } else if (step === 2) {
-    if (targetId === null) genIssues.push({ label: "target", reason: "pick a target first" });
-    if (question.trim() === "") genIssues.push({ label: "initial question", reason: "required" });
+    if (targetId === null) genIssues.push({ label: "target", reason: "pick a target first", fieldId: "target-search" });
+    if (question.trim() === "") genIssues.push({ label: "initial question", reason: "required", fieldId: "initial-question" });
+    if (budgetError) genIssues.push({ label: "Investigation budget (USD)", reason: budgetError, fieldId: "budget-usd" });
   }
 
   // Review-step target line: the picked target's real display name (or its id
@@ -153,7 +175,7 @@ export function TargetWizard({
     // Belt-and-braces: WizardShell already disables the primary via issues +
     // busy, but a stale focused button on the review step should never fire
     // the launch mutation with a missing target / empty question.
-    if (targetId === null || question.trim() === "" || creating) return;
+    if (targetId === null || question.trim() === "" || budgetError !== null || creating) return;
     setLaunchError(null);
     setStep(3);
     setStage(0);
@@ -179,7 +201,7 @@ export function TargetWizard({
           target_id: targetId,
           kind: invKind as VRInvestigationKind,
           auto_pilot: auto,
-          cost_budget_usd: budget,
+          cost_budget_usd: budgetNumber,
         },
         {
           onSuccess: (created) =>
@@ -202,7 +224,7 @@ export function TargetWizard({
         target_id: targetId,
         kind: invKind as MalwareInvestigationKind,
         auto_pilot: auto,
-        cost_budget_usd: budget,
+        cost_budget_usd: budgetNumber,
       },
       {
         onSuccess: (created) => onBind({ id: created.id, title: created.title }),
@@ -216,8 +238,11 @@ export function TargetWizard({
     );
   };
 
-  const allTargets = targetsQuery.data ?? [];
-  const matches = kd !== null ? allTargets.filter((t) => t.kind === kd.k) : [];
+  const allTargets = targetsQuery.data?.pages.flatMap((page) => page.items) ?? [];
+  const matches = kd !== null ? allTargets.filter((target) => target.kind === kd.k) : [];
+  const visibleTargets = targetSnapshot && !matches.some((target) => target.id === targetSnapshot.id)
+    ? [targetSnapshot, ...matches]
+    : matches;
   const wsRows = workspaces.data ?? [];
 
   return (
@@ -247,18 +272,26 @@ export function TargetWizard({
         setAuto={setAuto}
         budget={budget}
         setBudget={setBudget}
+        budgetError={budgetError}
         question={question}
         setQuestion={setQuestion}
         targetId={targetId}
         targetName={targetName}
         targetLine={targetLine}
+        targetSearch={targetSearch}
+        setTargetSearch={setTargetSearch}
         workspaceFilter={workspaceFilter}
         setWorkspaceFilter={setWorkspaceFilter}
         workspaceRows={wsRows}
         targetsState={{
           isLoading: targetsQuery.isLoading,
           isError: targetsQuery.isError,
-          matches,
+          isFetching: targetsQuery.isFetching,
+          hasNextPage: targetsQuery.hasNextPage,
+          isFetchingNextPage: targetsQuery.isFetchingNextPage,
+          onLoadMore: () => void targetsQuery.fetchNextPage(),
+          onRetry: () => void targetsQuery.refetch(),
+          matches: visibleTargets,
         }}
         onPickKind={pickKind}
         onPickTarget={pickTarget}

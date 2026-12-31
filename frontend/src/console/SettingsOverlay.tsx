@@ -103,7 +103,7 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
           render={<Button ref={closeRef} type="button" variant="ghost" size="icon" />}
           aria-label="Close settings"
           title="Close settings"
-          className="fixed top-3 right-3 z-10"
+          className="fixed top-3 right-3 z-10 pointer-coarse:size-11"
         >
           <X aria-hidden="true" />
         </SheetClose>
@@ -184,7 +184,7 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
                   <Button
                     type="button"
                     variant="secondary"
-                    className="h-auto min-h-8 max-w-full whitespace-normal"
+                    className="h-auto min-h-8 pointer-coarse:min-h-11 max-w-full whitespace-normal"
                     onClick={() => {
                       onClose();
                       onOpenPage?.("admin", "sessions", "admin · sessions");
@@ -192,7 +192,7 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
                   >
                     Manage active sessions
                   </Button>
-                  <Button type="button" variant="destructive" className="h-auto min-h-8 max-w-full whitespace-normal" onClick={() => logout()}>
+                  <Button type="button" variant="destructive" className="h-auto min-h-8 pointer-coarse:min-h-11 max-w-full whitespace-normal" onClick={() => logout()}>
                     Sign out
                   </Button>
                 </div>
@@ -249,7 +249,7 @@ export default function SettingsOverlay(props: SettingsOverlayProps) {
                   <Button
                     type="button"
                     variant="secondary"
-                    className="h-auto min-h-8 max-w-full whitespace-normal text-left"
+                    className="h-auto min-h-8 pointer-coarse:min-h-11 max-w-full whitespace-normal text-left"
                     onClick={() => {
                       onClose();
                       onOpenPage?.("admin", "onboarding", "onboarding");

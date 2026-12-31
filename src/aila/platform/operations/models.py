@@ -13,7 +13,10 @@ __all__ = [
     "ModuleActionOperationBinding",
     "OperationApproval",
     "OperationBinding",
+    "OperationCatalogIssue",
+    "OperationConnection",
     "OperationContext",
+    "OperationCompleteness",
     "OperationDelivery",
     "OperationDescriptor",
     "OperationError",
@@ -53,6 +56,35 @@ class OperationModel(BaseModel):
     """Strict serializable operation contract."""
 
     model_config = ConfigDict(extra="forbid")
+
+
+class OperationConnection(OperationModel):
+    """Nonsecret live connection metadata supplied by an authorized MCP catalog."""
+
+    kind: str = Field(max_length=128)
+    slug: str = Field(max_length=200)
+    display_name: str = Field(default="", max_length=240)
+    manifest_version: str | None = Field(default=None, max_length=80)
+    health_status: str | None = Field(default=None, max_length=80)
+
+
+class OperationCatalogIssue(OperationModel):
+    """A bounded discovery diagnostic; never proof of an empty source catalog."""
+
+    source: str = Field(max_length=240)
+    kind: Literal["unavailable", "drift", "denied"]
+    message: str = Field(max_length=500)
+
+
+class OperationCompleteness(OperationModel):
+    """Explicit recovery metadata for a bounded or otherwise partial result."""
+
+    complete: bool
+    reason: str | None = Field(default=None, max_length=120)
+    truncated: bool = False
+    sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    artifacts: list[dict[str, Any]] = Field(default_factory=list)
+    continuation: dict[str, Any] | None = None
 
 
 class HttpOperationBinding(OperationModel):
@@ -101,6 +133,8 @@ class OperationDescriptor(OperationModel):
     summary: str
     description: str = ""
     examples: list[str] = Field(default_factory=list)
+    capability_tags: list[str] = Field(default_factory=list, max_length=64)
+    connection: OperationConnection | None = None
     input_schema: dict[str, Any] = Field(default_factory=dict)
     output_schema: dict[str, Any] | None = None
     risk: OperationRisk = "write"
@@ -145,10 +179,11 @@ class OperationResult(OperationModel):
     data: Any = None
     error: OperationError | None = None
     proposal: OperationProposal | None = None
+    completeness: OperationCompleteness | None = None
 
 
 class OperationSearchResult(OperationModel):
-    """A bounded page plus origin counts and module facets for the next filter choice."""
+    """A bounded page plus caller-scoped facets and explicit catalog health."""
 
     items: list[OperationDescriptor]
     total: int = Field(ge=0)
@@ -156,6 +191,15 @@ class OperationSearchResult(OperationModel):
     # does not need a second discovery request to populate the module filter.
     module_counts: dict[str, int] = Field(default_factory=dict)
     origin_counts: dict[str, int] = Field(default_factory=dict)
+    next_offset: int | None = Field(default=None, ge=0)
+    catalog_complete: bool = True
+    catalog_errors: list[OperationCatalogIssue] = Field(default_factory=list)
+    search_mode: Literal["lexical", "semantic", "hybrid"] = "lexical"
+    semantic_status: Literal[
+        "not_requested", "ready", "disabled", "unavailable"
+    ] = "not_requested"
+    embedding_model: str | None = None
+    match_reasons: dict[str, list[str]] = Field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)

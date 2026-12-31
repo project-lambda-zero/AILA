@@ -19,7 +19,7 @@ from urllib.parse import quote
 from uuid import uuid4
 
 import sqlalchemy.exc
-from fastapi import APIRouter, Body, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, Header, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import JSONResponse, StreamingResponse
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -30,7 +30,7 @@ from aila.api.constants import (
     AUDIT_STAGE_SESSION,
     MEDIA_TYPE_SSE,
 )
-from aila.api.events import emit_platform_event
+from aila.api.events import emit_platform_event, notify_stream_revalidation
 from aila.api.limiter import limiter
 from aila.api.schemas.envelope import DataEnvelope
 from aila.api.schemas.sessions import (
@@ -42,6 +42,7 @@ from aila.api.schemas.sessions import (
     SessionAttachmentExport,
     SessionAttachmentMetadata,
     SessionAttachmentRemoveResponse,
+    SessionBranchSelectionResponse,
     SessionCreateRequest,
     SessionEventResponse,
     SessionExportResponse,
@@ -56,13 +57,17 @@ from aila.api.schemas.sessions import (
     SessionQuestionState,
     SessionResponse,
     SessionSummary,
+    SessionTurnAlternative,
+    SessionTurnAlternativesResponse,
     SessionTurnCancelRequest,
+    SessionTurnEditRequest,
     SessionTurnEventsResponse,
     SessionTurnState,
     SessionTurnStatusResponse,
     SessionTurnSubmissionResponse,
     SessionUpdateRequest,
 )
+from aila.api.sse_authorization import authorized_sse_frames
 from aila.platform.contracts import utc_now
 from aila.platform.contracts.audit import AUDIT_STATUS_COMPLETED
 from aila.platform.events.replay import (
@@ -111,10 +116,14 @@ from aila.platform.sessions.service import (
     bind_turn_task,
     get_turn,
     latest_turn,
+    list_alternatives,
     request_cancellation,
+    select_branch,
     session_cleanup_metadata,
     settle_question,
+    submit_alternative,
     submit_turn,
+    turn_ancestry_ids,
 )
 from aila.platform.tasks.chat import run_chat_turn
 from aila.platform.tasks.queue import TaskQueue
@@ -186,6 +195,7 @@ def _session_to_response(record: SessionRecord) -> SessionResponse:
         title=record.title,
         created_at=record.created_at,
         archived_at=record.archived_at,
+        active_turn_id=record.active_turn_id,
     )
 
 
@@ -288,12 +298,60 @@ def _message_to_response(
     )
 
 
+async def _attachments_for_messages(
+    db: AsyncSession,
+    messages: Sequence[SessionMessageRecord],
+) -> dict[str, list[SessionAttachmentRecord]]:
+    """Resolve direct and inherited attachment references within one owned session."""
+    if not messages:
+        return {}
+    from sqlalchemy import or_
+    from sqlmodel import col, select
+
+    session_ids = {message.session_id for message in messages}
+    if len(session_ids) != 1:
+        raise ValueError("Attachment projection requires one session.")
+    message_ids = [message.id for message in messages]
+    attachment_ids = {
+        part.get("attachment_id")
+        for message in messages
+        for part in message.parts_json
+        if part.get("type") == "attachment" and isinstance(part.get("attachment_id"), str)
+    }
+    conditions = [col(SessionAttachmentRecord.message_id).in_(message_ids)]
+    if attachment_ids:
+        conditions.append(col(SessionAttachmentRecord.id).in_(attachment_ids))
+    records = list((await db.exec(
+        select(SessionAttachmentRecord)
+        .where(SessionAttachmentRecord.session_id == session_ids.pop())
+        .where(or_(*conditions))
+    )).all())
+    by_id = {record.id: record for record in records}
+    result: dict[str, list[SessionAttachmentRecord]] = {}
+    for message in messages:
+        values: list[SessionAttachmentRecord] = []
+        seen: set[str] = set()
+        for part in message.parts_json:
+            attachment_id = part.get("attachment_id")
+            if isinstance(attachment_id, str) and attachment_id in by_id and attachment_id not in seen:
+                values.append(by_id[attachment_id])
+                seen.add(attachment_id)
+        for record in records:
+            if record.message_id == message.id and record.id not in seen:
+                values.append(record)
+                seen.add(record.id)
+        result[message.id] = values
+    return result
+
+
 def _turn_to_state(record: TurnSnapshot | SessionTurnRecord) -> SessionTurnState:
     return SessionTurnState(
         turn_id=record.id,
         session_id=record.session_id,
         user_message_id=record.user_message_id,
         assistant_message_id=record.assistant_message_id,
+        parent_turn_id=record.parent_turn_id,
+        branch_kind=record.branch_kind,  # type: ignore[arg-type]
         task_id=record.task_id,
         idempotency_key=record.idempotency_key,
         status=record.status,  # type: ignore[arg-type]
@@ -937,10 +995,7 @@ async def export_session(
             message_id = action.message_id or assistant_by_turn.get(action.turn_id or "")
             if message_id is not None:
                 actions_by_message.setdefault(message_id, []).append(action)
-        attachments_by_message: dict[str, list[SessionAttachmentRecord]] = {}
-        for attachment in attachments:
-            if attachment.message_id is not None:
-                attachments_by_message.setdefault(attachment.message_id, []).append(attachment)
+        attachments_by_message = await _attachments_for_messages(db, messages)
         exported_attachments: list[SessionAttachmentExport] = []
         for attachment in attachments:
             chunks: list[SessionAttachmentChunkResponse] = []
@@ -1063,6 +1118,7 @@ async def delete_session(
         )
         await db.commit()
     await _emit_session_changed(auth, session_id, "deleted")
+    notify_stream_revalidation(auth.user_id, team_id=auth.team_id, reason="session_deleted")
     return DataEnvelope(data={"deleted": session_id})
 
 
@@ -1114,19 +1170,18 @@ async def post_message(
     if submission.enqueue_required:
         turn = await _enqueue_turn(turn, submission.task_kwargs, auth)
     async with async_session_scope() as db:
+        session_record = await _owned_session(db, session_id, auth)
         message = await db.get(SessionMessageRecord, turn.user_message_id)
         if message is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Turn message not found")
-        from sqlmodel import select
 
-        attachments = list((await db.exec(
-            select(SessionAttachmentRecord).where(SessionAttachmentRecord.message_id == message.id)
-        )).all())
+        attachments = (await _attachments_for_messages(db, [message])).get(message.id, [])
         payload = SessionTurnSubmissionResponse(
             turn=_turn_to_state(turn),
             message=_message_to_response(message, attachments=attachments),
             cursor=await _latest_cursor(db, session_id, auth),
             created=submission.created,
+            active_turn_id=session_record.active_turn_id,
         )
     await _emit_session_message_changed(auth, session_id, message)
     async with async_session_scope() as db:
@@ -1149,6 +1204,261 @@ async def post_message(
 
 
 
+
+
+async def _submit_alternative_response(
+    *,
+    session_id: str,
+    source_turn_id: str,
+    branch_kind: str,
+    idempotency_key: str,
+    content: str | None,
+    attachment_ids: list[str] | None,
+    auth: AuthContext,
+) -> SessionTurnSubmissionResponse:
+    grant_id = await _personal_grant_id(auth)
+    try:
+        async with async_session_scope() as db:
+            submission = await submit_alternative(
+                db,
+                session_id=session_id,
+                source_turn_id=source_turn_id,
+                user_id=auth.user_id,
+                team_id=auth.team_id,
+                role=auth.role,
+                auth_type=auth.auth_type,
+                branch_kind=branch_kind,
+                idempotency_key=idempotency_key,
+                content=content,
+                attachment_ids=attachment_ids,
+                home_team_id=auth.home_team_id,
+                icuhub_grant_id=grant_id,
+            )
+    except SessionNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found") from exc
+    except TurnNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Turn not found") from exc
+    except (IdempotencyConflictError, ActiveTurnConflictError) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except (AttachmentNotFoundError, AttachmentStateError, InvalidTurnStateError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    turn = submission.turn
+    if submission.enqueue_required:
+        turn = await _enqueue_turn(turn, submission.task_kwargs, auth)
+    async with async_session_scope() as db:
+        session_record = await _owned_session(db, session_id, auth)
+        message = await db.get(SessionMessageRecord, turn.user_message_id)
+        if message is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Turn message not found")
+        attachments = (await _attachments_for_messages(db, [message])).get(message.id, [])
+        payload = SessionTurnSubmissionResponse(
+            turn=_turn_to_state(turn),
+            message=_message_to_response(message, attachments=attachments),
+            cursor=await _latest_cursor(db, session_id, auth),
+            created=submission.created,
+            active_turn_id=session_record.active_turn_id,
+        )
+    await _emit_session_message_changed(auth, session_id, message)
+    async with async_session_scope() as db:
+        record_audit_event(
+            db,
+            run_id=session_id,
+            stage=AUDIT_STAGE_SESSION,
+            action=AUDIT_ACTION_SESSION_MESSAGE,
+            status=AUDIT_STATUS_COMPLETED,
+            target=turn.id,
+            user_id=auth.user_id,
+            team_id=auth.team_id,
+            details={
+                "turn_id": turn.id,
+                "source_turn_id": source_turn_id,
+                "branch_kind": branch_kind,
+                "created": submission.created,
+                "async": True,
+            },
+        )
+        await db.commit()
+    return payload
+
+
+@router.post(
+    "/{session_id}/turns/{turn_id}/edit",
+    response_model=DataEnvelope[SessionTurnSubmissionResponse],
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Create and select a durable edited-prompt alternative",
+)
+@limiter.limit("60/minute")
+async def edit_session_turn(
+    session_id: str,
+    turn_id: str,
+    req: SessionTurnEditRequest,
+    request: Request,
+    idempotency_key: str = Header(alias="Idempotency-Key", min_length=1, max_length=255),
+    auth: AuthContext = Depends(require_user_or_api_key),
+) -> DataEnvelope[SessionTurnSubmissionResponse]:
+    del request
+    return DataEnvelope(data=await _submit_alternative_response(
+        session_id=session_id,
+        source_turn_id=turn_id,
+        branch_kind="edit",
+        idempotency_key=idempotency_key.strip(),
+        content=req.content,
+        attachment_ids=req.attachment_ids,
+        auth=auth,
+    ))
+
+
+@router.post(
+    "/{session_id}/turns/{turn_id}/regenerate",
+    response_model=DataEnvelope[SessionTurnSubmissionResponse],
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Create and select a durable assistant regeneration alternative",
+)
+@limiter.limit("60/minute")
+async def regenerate_session_turn(
+    session_id: str,
+    turn_id: str,
+    request: Request,
+    idempotency_key: str = Header(alias="Idempotency-Key", min_length=1, max_length=255),
+    auth: AuthContext = Depends(require_user_or_api_key),
+) -> DataEnvelope[SessionTurnSubmissionResponse]:
+    del request
+    return DataEnvelope(data=await _submit_alternative_response(
+        session_id=session_id,
+        source_turn_id=turn_id,
+        branch_kind="regenerate",
+        idempotency_key=idempotency_key.strip(),
+        content=None,
+        attachment_ids=None,
+        auth=auth,
+    ))
+
+
+@router.get(
+    "/{session_id}/turns/{turn_id}/alternatives",
+    response_model=DataEnvelope[SessionTurnAlternativesResponse],
+    summary="List durable sibling prompt and response alternatives",
+)
+async def get_session_turn_alternatives(
+    session_id: str,
+    turn_id: str,
+    auth: AuthContext = Depends(require_user_or_api_key),
+) -> DataEnvelope[SessionTurnAlternativesResponse]:
+    from sqlmodel import col, select
+
+    try:
+        async with async_session_scope() as db:
+            await _owned_session(db, session_id, auth)
+            alternatives = await list_alternatives(
+                db,
+                session_id=session_id,
+                source_turn_id=turn_id,
+                user_id=auth.user_id,
+                team_id=auth.team_id,
+            )
+            messages = [
+                message
+                for item in alternatives.items
+                for message in (item.user_message, item.assistant_message)
+                if message is not None
+            ]
+            attachments = await _attachments_for_messages(db, messages)
+            message_ids = [message.id for message in messages]
+            actions_by_message: dict[str, list[SessionOperationRecord]] = {}
+            if message_ids:
+                for action in (await db.exec(
+                    select(SessionOperationRecord).where(
+                        SessionOperationRecord.session_id == session_id,
+                        col(SessionOperationRecord.message_id).in_(message_ids),
+                    )
+                )).all():
+                    if action.message_id is not None:
+                        actions_by_message.setdefault(action.message_id, []).append(action)
+            count = len(alternatives.items)
+            return DataEnvelope(data=SessionTurnAlternativesResponse(
+                session_id=session_id,
+                source_turn_id=turn_id,
+                parent_turn_id=alternatives.source.parent_turn_id,
+                active_turn_id=alternatives.active_turn_id,
+                selected_turn_id=alternatives.selected_turn_id,
+                items=[
+                    SessionTurnAlternative(
+                        turn=_turn_to_state(item.turn),
+                        user_message=_message_to_response(
+                            item.user_message,
+                            attachments=attachments.get(item.user_message.id, ()),
+                        ),
+                        assistant_message=(
+                            _message_to_response(
+                                item.assistant_message,
+                                actions_by_message.get(item.assistant_message.id, ()),
+                                attachments.get(item.assistant_message.id, ()),
+                            )
+                            if item.assistant_message is not None else None
+                        ),
+                        alternative_index=index,
+                        alternative_count=count,
+                        selected=item.selected,
+                    )
+                    for index, item in enumerate(alternatives.items, start=1)
+                ],
+            ))
+    except SessionNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found") from exc
+    except TurnNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Turn not found") from exc
+
+
+@router.post(
+    "/{session_id}/branches/{turn_id}/select",
+    response_model=DataEnvelope[SessionBranchSelectionResponse],
+    summary="Durably select one turn as the active conversation leaf",
+)
+@limiter.limit("60/minute")
+async def select_session_branch(
+    session_id: str,
+    turn_id: str,
+    request: Request,
+    auth: AuthContext = Depends(require_user_or_api_key),
+) -> DataEnvelope[SessionBranchSelectionResponse]:
+    del request
+    try:
+        async with async_session_scope() as db:
+            selection = await select_branch(
+                db,
+                session_id=session_id,
+                turn_id=turn_id,
+                user_id=auth.user_id,
+                team_id=auth.team_id,
+            )
+        async with async_session_scope() as db:
+            cursor = await _latest_cursor(db, session_id, auth)
+    except (SessionNotFoundError, TurnNotFoundError) as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Turn not found") from exc
+    except (ActiveTurnConflictError, InvalidTurnStateError) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if selection.changed:
+        async with async_session_scope() as db:
+            record_audit_event(
+                db,
+                run_id=session_id,
+                stage=AUDIT_STAGE_SESSION,
+                action="session.branch_select",
+                status=AUDIT_STATUS_COMPLETED,
+                target=turn_id,
+                user_id=auth.user_id,
+                team_id=auth.team_id,
+                details={"turn_id": turn_id},
+            )
+            await db.commit()
+        await _emit_session_changed(auth, session_id, "branch_selected")
+    return DataEnvelope(data=SessionBranchSelectionResponse(
+        session_id=session_id,
+        active_turn_id=selection.turn.id,
+        cursor=cursor,
+        changed=selection.changed,
+    ))
 
 
 @router.get(
@@ -1423,8 +1733,21 @@ async def cancel_session_question(
 
 @router.get(
     "/{session_id}/events",
-    response_model=None,
+    response_model=DataEnvelope[SessionTurnEventsResponse],
     summary="Replay or follow the read-only session event stream",
+    responses={
+        200: {
+            "description": "A JSON event page, or an SSE stream when Accept includes text/event-stream",
+            "content": {
+                "text/event-stream": {
+                    "schema": {
+                        "type": "string",
+                        "description": "Server-Sent Events frames containing session event JSON payloads",
+                    },
+                },
+            },
+        },
+    },
 )
 async def session_events(
     session_id: str,
@@ -1451,12 +1774,23 @@ async def session_events(
 
         enforce_sse_cap()
 
+        async def _session_visible(current_auth: AuthContext) -> bool:
+            async with async_session_scope() as db:
+                await _owned_session(db, session_id, current_auth)
+            return True
+
         async def _frames() -> AsyncGenerator[str, None]:
             ACTIVE_SSE.inc()
             try:
-                async for frame in stream_campaign_events(
+                replay = stream_campaign_events(
                     stream_id=session_event_stream_id(session_id),
                     after_sequence=cursor,
+                )
+                async for frame in authorized_sse_frames(
+                    replay,
+                    request=request,
+                    auth=auth,
+                    resource_check=_session_visible,
                 ):
                     yield frame
             finally:
@@ -1602,7 +1936,21 @@ async def read_session_attachment_chunks(
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
-@router.get("/attachments/{attachment_id}/download", summary="Download verified raw attachment bytes")
+@router.get(
+    "/attachments/{attachment_id}/download",
+    summary="Download verified raw attachment bytes",
+    response_class=Response,
+    responses={
+        200: {
+            "description": "Verified raw attachment bytes with the attachment's stored media type",
+            "content": {
+                "application/octet-stream": {
+                    "schema": {"type": "string", "format": "binary"},
+                },
+            },
+        },
+    },
+)
 async def download_session_attachment(
     attachment_id: str,
     auth: AuthContext = Depends(require_user_or_api_key),
@@ -1655,10 +2003,27 @@ async def get_messages(
             count_stmt = select(func.count(col(SessionMessageRecord.id))).where(
                 SessionMessageRecord.session_id == session_id,
             )
-            total = int((await db.exec(count_stmt)).one())
             stmt = (
                 select(SessionMessageRecord)
                 .where(SessionMessageRecord.session_id == session_id)
+            )
+            if sess_record is not None and sess_record.active_turn_id is not None:
+                selected_turn_ids = await turn_ancestry_ids(
+                    db,
+                    session_id=session_id,
+                    turn_id=sess_record.active_turn_id,
+                    user_id=auth.user_id,
+                    team_id=auth.team_id,
+                )
+                selected_messages = (
+                    col(SessionMessageRecord.turn_id).is_(None)
+                    | col(SessionMessageRecord.turn_id).in_(selected_turn_ids)
+                )
+                count_stmt = count_stmt.where(selected_messages)
+                stmt = stmt.where(selected_messages)
+            total = int((await db.exec(count_stmt)).one())
+            stmt = (
+                stmt
                 .order_by(col(SessionMessageRecord.created_at), col(SessionMessageRecord.id))  # type: ignore[arg-type]
                 .offset((page - 1) * page_size)
                 .limit(page_size)
@@ -1681,12 +2046,7 @@ async def get_messages(
                     message_id = action.message_id or assistant_by_turn.get(action.turn_id or "")
                     if message_id in message_ids:
                         actions_by_message.setdefault(message_id, []).append(action)
-                attachment_stmt = select(SessionAttachmentRecord).where(
-                    SessionAttachmentRecord.message_id.in_(message_ids)  # type: ignore[attr-defined]
-                )
-                for attachment in (await db.exec(attachment_stmt)).all():
-                    if attachment.message_id is not None:
-                        attachments_by_message.setdefault(attachment.message_id, []).append(attachment)
+            attachments_by_message = await _attachments_for_messages(db, rows)
             return True, total, rows, actions_by_message, attachments_by_message
 
     found, total, rows, actions_by_message, attachments_by_message = await _query()

@@ -17,6 +17,7 @@ async def _seed_messages(
     user_id: str,
     count: int,
     session_id: str = "sess-paginated",
+    team_id: str | None = None,
 ) -> str:
     """Create one owned session with deterministic chronological messages."""
     base = datetime(2026, 1, 1, tzinfo=UTC)
@@ -24,6 +25,7 @@ async def _seed_messages(
         db.add(SessionRecord(
             id=session_id,
             user_id=user_id,
+            team_id=team_id,
             title="Pagination",
             created_at=base,
         ))
@@ -72,8 +74,16 @@ async def test_get_messages_counts_and_pages_in_sql(
     assert [item["content"] for item in body["items"]] == [
         f"message-{index:03d}" for index in range(50, 100)
     ]
-    assert set(body["items"][0]) == {
-        "message_id", "role", "content", "run_id", "created_at", "actions",
+    assert body["items"][0] == {
+        "message_id": "sess-paginated-message-050",
+        "turn_id": None,
+        "role": "user",
+        "content": "message-050",
+        "parts": [],
+        "attachments": [],
+        "run_id": None,
+        "created_at": "2026-01-01T00:00:50Z",
+        "actions": [],
     }
 
     message_selects = [
@@ -144,20 +154,25 @@ async def test_get_messages_requires_authentication(async_client: AsyncClient) -
 @pytest.mark.asyncio
 async def test_get_messages_preserves_not_found_and_owner_isolation(
     async_client: AsyncClient,
-    admin_token: str,
+    team_scoped_admin_token: str,
     admin_key_record: ApiKeyRecord,
-    reader_token: str,
+    team_scoped_reader_token: str,
 ) -> None:
     """Unknown and other-owned sessions retain the same 404 behavior."""
-    admin_headers = {"Authorization": f"Bearer {admin_token}"}
+    admin_headers = {"Authorization": f"Bearer {team_scoped_admin_token}"}
     missing = await async_client.get("/sessions/sess-missing/messages", headers=admin_headers)
     assert missing.status_code == 404
     assert "not found" in missing.json()["detail"].lower()
 
-    session_id = await _seed_messages(admin_key_record.id, 1, "sess-admin-private")
+    session_id = await _seed_messages(
+        admin_key_record.id,
+        1,
+        "sess-admin-private",
+        team_id=admin_key_record.team_id,
+    )
     other_user = await async_client.get(
         f"/sessions/{session_id}/messages",
-        headers={"Authorization": f"Bearer {reader_token}"},
+        headers={"Authorization": f"Bearer {team_scoped_reader_token}"},
     )
     assert other_user.status_code == 404
     assert "not found" in other_user.json()["detail"].lower()

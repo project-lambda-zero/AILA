@@ -480,7 +480,7 @@ def test_render_case_model_includes_contract_hypotheses_and_rejections() -> None
 
 
 def test_render_case_model_partitions_tool_observables_across_three_mcp_servers() -> None:
-    """G-8: tool keys from all three MCP servers (audit_mcp, ida_headless,
+    """G-8: tool keys from all three MCP servers (audit_mcp, rea,
     android_mcp) must land in the uncapped "tool readings" bucket -- not
     the 15-key agent scratchpad bucket. Without this, android_mcp tool
     observations (e.g. ``android_mcp.jadx_decompile.apk_path=...``)
@@ -491,7 +491,7 @@ def test_render_case_model_partitions_tool_observables_across_three_mcp_servers(
     case_state = ReasoningCaseState(
         observables={
             "audit_mcp.read_function.name=Foo": "fn body",
-            "ida_headless.decompile.address=0x1234": "decompiled",
+            "rea.decompile.address=0x1234": "decompiled",
             "android_mcp.jadx_decompile.apk_path=/tmp/x.apk": "perms+certs",
             "audit_mcp:legacy_colon_form": "still tool",
             "android_mcp:legacy_colon_form": "still tool",
@@ -508,7 +508,7 @@ def test_render_case_model_partitions_tool_observables_across_three_mcp_servers(
     # All five tool-prefixed keys (3 dot + 2 colon) render in the tool-readings
     # section; the current format puts the key and its body on separate lines.
     assert "audit_mcp.read_function.name=Foo" in rendered
-    assert "ida_headless.decompile.address=0x1234" in rendered
+    assert "rea.decompile.address=0x1234" in rendered
     assert "android_mcp.jadx_decompile.apk_path=/tmp/x.apk" in rendered
     assert "audit_mcp:legacy_colon_form" in rendered
     assert "android_mcp:legacy_colon_form" in rendered
@@ -887,7 +887,7 @@ def test_absorb_agent_key_cap_defaults_to_150() -> None:
             provenance=EvidenceProvenance(),
         ),
     )
-    agent_keys = [k for k in merged.observables if not k.startswith(("audit_mcp", "ida_headless", "_directive.", "_recall."))]
+    agent_keys = [k for k in merged.observables if not k.startswith(("audit_mcp", "rea", "_directive.", "_recall."))]
     assert len(agent_keys) == 150
 
 
@@ -929,7 +929,7 @@ def test_absorb_agent_key_cap_resolves_from_platform_registry() -> None:
             provenance=EvidenceProvenance(),
         ),
     )
-    agent_keys = [k for k in merged.observables if not k.startswith(("audit_mcp", "ida_headless", "_directive.", "_recall."))]
+    agent_keys = [k for k in merged.observables if not k.startswith(("audit_mcp", "rea", "_directive.", "_recall."))]
     assert len(agent_keys) == 25
 
 

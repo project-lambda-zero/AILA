@@ -5,7 +5,11 @@ from collections.abc import AsyncIterator
 import httpx
 import pytest
 
-from aila.platform.mcp.mcp_session import McpHttpError, McpHttpSession
+from aila.platform.mcp.mcp_session import (
+    McpHttpError,
+    McpHttpSession,
+    McpRequestContext,
+)
 
 
 class _Chunks(httpx.AsyncByteStream):
@@ -36,7 +40,10 @@ async def test_secure_mcp_stream_enforces_cap_without_content_length() -> None:
     ))
     try:
         with pytest.raises(McpHttpError, match="exceeds 2 MiB"):
-            await session._post_rpc("tools/list", {}, timeout=1.0)
+            await session._post_rpc(
+                "tools/list", {}, timeout=1.0,
+                context=McpRequestContext(method="tools/list"),
+            )
     finally:
         await session.aclose()
 
@@ -46,7 +53,10 @@ async def test_secure_mcp_http_error_reflects_neither_url_nor_upstream_body() ->
     session = _secure_session(httpx.Response(500, content=b"secret-upstream-body"))
     try:
         with pytest.raises(McpHttpError) as captured:
-            await session._post_rpc("tools/list", {}, timeout=1.0)
+            await session._post_rpc(
+                "tools/list", {}, timeout=1.0,
+                context=McpRequestContext(method="tools/list"),
+            )
         message = str(captured.value)
         assert "secret-upstream-body" not in message
         assert "secret-token" not in message
@@ -62,7 +72,10 @@ async def test_secure_mcp_json_rpc_error_does_not_reflect_upstream_message() -> 
     ))
     try:
         with pytest.raises(McpHttpError) as captured:
-            await session._post_rpc("tools/list", {}, timeout=1.0)
+            await session._post_rpc(
+                "tools/list", {}, timeout=1.0,
+                context=McpRequestContext(method="tools/list"),
+            )
         assert str(captured.value) == "JSON-RPC -32000"
     finally:
         await session.aclose()

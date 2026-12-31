@@ -22,17 +22,17 @@ import { Panel } from "../ui";
 import { css } from "../css";
 import { ConsoleWindow } from "../window";
 import { StructuredValue } from "./StructuredValue";
+import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Field, FieldDescription, FieldError as UiFieldError, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
 import {
-  FieldError,
   WizardShell,
   WizardSummaryList,
   apiErrMessage,
-  fieldCol,
-  helpText,
-  inputStyle,
-  inputStyleRaw,
-  labelStyle,
-  selectStyle,
 } from "../wizards";
 import type { WizardFieldIssue, WizardStepDef, WizardSummaryItem } from "../wizards";
 
@@ -144,8 +144,91 @@ function buildSpec(
   return { ...base, input_source: "http_url", download_url: state.downloadUrl.trim() };
 }
 
-const choiceButton = (active: boolean): string =>
-  `min-height:44px;padding:10px 12px;text-align:left;font-family:var(--font-sans,system-ui,sans-serif);font-size:14px;color:var(--text-primary);background:${active ? "color-mix(in srgb,var(--accent) 10%,transparent)" : "var(--surface-card)"};border:1px solid ${active ? "var(--accent)" : "var(--border-soft)"};border-radius:4px;cursor:pointer;`;
+function NdaySelect({
+  id,
+  value,
+  onChange,
+  options,
+  placeholder,
+  disabled = false,
+  invalid = false,
+  describedBy,
+  ariaLabel,
+}: {
+  id: string;
+  value: string;
+  onChange: (value: string) => void;
+  options: Array<{ value: string; label: string }>;
+  placeholder?: string;
+  disabled?: boolean;
+  invalid?: boolean;
+  describedBy?: string;
+  ariaLabel?: string;
+}): JSX.Element {
+  const items = placeholder === undefined ? options : [{ value: "", label: placeholder }, ...options];
+  return (
+    <Select
+      items={items}
+      value={value}
+      onValueChange={(next: string | null) => onChange(next ?? "")}
+      disabled={disabled}
+    >
+      <SelectTrigger
+        id={id}
+        className="w-full min-w-0"
+        aria-label={ariaLabel}
+        aria-invalid={invalid || undefined}
+        aria-describedby={describedBy}
+      >
+        <SelectValue placeholder={placeholder} />
+      </SelectTrigger>
+      <SelectContent>
+        {items.map((option) => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function ChoiceControl({ active, label, onClick }: { active: boolean; label: string; onClick: () => void }): JSX.Element {
+  return (
+    <Button
+      type="button"
+      variant={active ? "secondary" : "outline"}
+      aria-pressed={active}
+      onClick={onClick}
+      className="h-auto min-h-9 justify-start gap-2 whitespace-normal text-left"
+    >
+      {choiceLabel(active, label)}
+    </Button>
+  );
+}
+
+function RetryMessage({ message, retryLabel, onRetry }: { message: string; retryLabel: string; onRetry: () => void }): JSX.Element {
+  return (
+    <Alert variant="destructive" className="py-2">
+      <AlertDescription>{message}</AlertDescription>
+      <AlertAction><Button type="button" variant="outline" size="sm" onClick={onRetry}>{retryLabel}</Button></AlertAction>
+    </Alert>
+  );
+}
+
+function NdayFieldError({ fieldId, message }: { fieldId: string; message?: string }): JSX.Element | null {
+  return message ? <UiFieldError id={`${fieldId}-error`}>{message}</UiFieldError> : null;
+}
+
+function choiceLabel(active: boolean, label: string): ReactNode {
+  return (
+    <>
+      <span
+        aria-hidden="true"
+        className="inline-flex size-[18px] shrink-0 items-center justify-center rounded-full border border-current text-xs leading-none"
+      >
+        {active ? "✓" : ""}
+      </span>
+      <span>{label}</span>
+    </>
+  );
+}
 
 function ingestFieldId(prefix: string, state: IngestState): string {
   if (state.mode === "binary") return `${prefix}-binary`;
@@ -193,98 +276,77 @@ function IngestBlock({
     ? validateIcuHubRepository(connection.kind, state.repository)
     : null;
   const refError = state.mode === "icuhub" ? validateIcuHubRef(ref) : null;
-  const sourceError = error ? <FieldError fieldId={sourceFieldId} message={error} /> : null;
+  const sourceError = error ? <NdayFieldError fieldId={sourceFieldId} message={error} /> : null;
   return (
     <div style={css("display:flex;flex-direction:column;gap:14px;")}>
       <div role="group" aria-label={patched ? "Patched target source" : "Vulnerable target source"} style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:8px;")}>
         {MODE_LABELS.map(([mode, label]) => (
-          <button key={mode} type="button" aria-pressed={state.mode === mode} onClick={() => set({ mode })} style={css(choiceButton(state.mode === mode))}>{label}</button>
+          <ChoiceControl key={mode} active={state.mode === mode} label={label} onClick={() => set({ mode })} />
         ))}
       </div>
       {state.mode === "binary" ? (
-        <div style={fieldCol}>
-          <label htmlFor={sourceFieldId} style={labelStyle}>Binary ID</label>
-          <input id={sourceFieldId} style={inputStyle} value={state.binaryId} placeholder="Already-ingested MCP binary ID" aria-invalid={Boolean(error)} aria-describedby={error ? `${sourceFieldId}-error` : undefined} onChange={(event) => set({ binaryId: event.target.value })} />
-          {sourceError}
-        </div>
+        <Field><FieldLabel htmlFor={sourceFieldId}>Binary ID</FieldLabel>
+        <Input id={sourceFieldId} value={state.binaryId} placeholder="Already-ingested MCP binary ID" aria-invalid={Boolean(error)} aria-describedby={error ? `${sourceFieldId}-error` : undefined} onChange={(event) => set({ binaryId: event.target.value })} />
+        {sourceError}</Field>
       ) : null}
       {state.mode === "git_repo" ? (
-        <div style={fieldCol}>
-          <label htmlFor={sourceFieldId} style={labelStyle}>Repository URL</label>
-          <input id={sourceFieldId} style={inputStyle} value={state.repoUrl} placeholder="https://github.com/org/proj" aria-invalid={Boolean(error)} aria-describedby={error ? `${sourceFieldId}-error` : undefined} onChange={(event) => set({ repoUrl: event.target.value })} />
-          {sourceError}
-        </div>
+        <Field><FieldLabel htmlFor={sourceFieldId}>Repository URL</FieldLabel>
+        <Input id={sourceFieldId} value={state.repoUrl} placeholder="https://github.com/org/proj" aria-invalid={Boolean(error)} aria-describedby={error ? `${sourceFieldId}-error` : undefined} onChange={(event) => set({ repoUrl: event.target.value })} />
+        {sourceError}</Field>
       ) : null}
       {state.mode === "icuhub" ? (
         <>
-          <div style={fieldCol}>
-            <label htmlFor={sourceFieldId} style={labelStyle}>{patched ? "Patched" : "Vulnerable"} grant-selected connection</label>
-            <select
-              id={sourceFieldId}
-              aria-label={`${patched ? "patched" : "vulnerable"} ICUHUB connection`}
-              style={selectStyle}
-              value={state.connectionId}
-              disabled={connectionsLoading || connectionsError}
-              aria-invalid={Boolean(error)}
-              aria-describedby={error ? `${sourceFieldId}-error` : undefined}
-              onChange={(event) => set({ connectionId: event.target.value, repository: "" })}
-            >
-              <option value="">{connectionsLoading ? "Loading connections…" : "Select a connection"}</option>
-              {connections.map((item) => <option key={item.id} value={item.id}>{item.displayName}, {item.kind}</option>)}
-            </select>
-            {connectionsError ? <span role="alert" style={helpText}>Could not load source-control connections. <button type="button" onClick={onRetryConnections}>Retry connections</button></span> : null}
-            {!connectionsLoading && !connectionsError && connections.length === 0 ? <span role="alert" style={helpText}>No active grant-selected source-control connections.</span> : null}
-            {sourceError}
-          </div>
+          <Field><FieldLabel htmlFor={sourceFieldId}>{patched ? "Patched" : "Vulnerable"} grant-selected connection</FieldLabel>
+          <NdaySelect
+            id={sourceFieldId}
+            ariaLabel={`${patched ? "patched" : "vulnerable"} ICUHUB connection`}
+            value={state.connectionId}
+            disabled={connectionsLoading || connectionsError}
+            invalid={Boolean(error)}
+            describedBy={error ? `${sourceFieldId}-error` : undefined}
+            onChange={(connectionId) => set({ connectionId, repository: "" })}
+            placeholder={connectionsLoading ? "Loading connections…" : "Select a connection"}
+            options={connections.map((item) => ({ value: item.id, label: `${item.displayName}, ${item.kind}` }))}
+          />
+          {connectionsError ? <RetryMessage message="Could not load source-control connections." retryLabel="Retry connections" onRetry={onRetryConnections} /> : null}
+          {!connectionsLoading && !connectionsError && connections.length === 0 ? <FieldDescription role="alert">No active grant-selected source-control connections.</FieldDescription> : null}
+          {sourceError}</Field>
           {connection && connection.kind !== "generic_git" ? (
-            <div style={fieldCol}>
-              <label htmlFor={`${idPrefix}-icuhub-repository`} style={labelStyle}>{repositorySemantics(connection.kind).label}</label>
-              <input id={`${idPrefix}-icuhub-repository`} style={inputStyle} value={state.repository} placeholder={repositorySemantics(connection.kind).placeholder} aria-invalid={Boolean(repositoryError)} onChange={(event) => set({ repository: event.target.value })} />
-              {repositoryError ? <span role="alert" style={helpText}>{repositoryError}</span> : null}
-            </div>
+            <Field><FieldLabel htmlFor={`${idPrefix}-icuhub-repository`}>{repositorySemantics(connection.kind).label}</FieldLabel>
+            <Input id={`${idPrefix}-icuhub-repository`} value={state.repository} placeholder={repositorySemantics(connection.kind).placeholder} aria-invalid={Boolean(repositoryError)} onChange={(event) => set({ repository: event.target.value })} />
+            {repositoryError ? <FieldDescription role="alert" className="text-destructive">{repositoryError}</FieldDescription> : null}</Field>
           ) : null}
         </>
       ) : null}
       {state.mode === "source_archive" ? (
-        <div style={fieldCol}>
-          <label htmlFor={sourceFieldId} style={labelStyle}>Source archive</label>
-          <input
-            id={sourceFieldId}
-            style={inputStyle}
-            type="file"
-            accept=".zip,.tar,.tar.gz,.tgz"
-            aria-invalid={Boolean(error)}
-            aria-describedby={error ? `${sourceFieldId}-error` : undefined}
-            onChange={(event) => set({ archive: event.target.files?.[0] ?? null })}
-          />
-          {sourceError}
-        </div>
+        <Field><FieldLabel htmlFor={sourceFieldId}>Source archive</FieldLabel>
+        <Input
+          id={sourceFieldId}
+          type="file"
+          accept=".zip,.tar,.tar.gz,.tgz"
+          aria-invalid={Boolean(error)}
+          aria-describedby={error ? `${sourceFieldId}-error` : undefined}
+          onChange={(event) => set({ archive: event.target.files?.[0] ?? null })}
+        />
+        {sourceError}</Field>
       ) : null}
       {state.mode === "git_repo" || state.mode === "icuhub" ? (
-        <div style={fieldCol}>
-          <label htmlFor={`${idPrefix}-ref`} style={labelStyle}>{patched ? "Patched ref" : "Vulnerable ref"}</label>
-          <input id={`${idPrefix}-ref`} style={inputStyle} value={ref} placeholder="Tag, branch, or commit" aria-invalid={Boolean(refError)} onChange={(event) => set(patched ? { patchedRef: event.target.value } : { vulnerableRef: event.target.value })} />
-          {refError ? <span role="alert" style={helpText}>{refError}</span> : null}
-        </div>
+        <Field><FieldLabel htmlFor={`${idPrefix}-ref`}>{patched ? "Patched ref" : "Vulnerable ref"}</FieldLabel>
+        <Input id={`${idPrefix}-ref`} value={ref} placeholder="Tag, branch, or commit" aria-invalid={Boolean(refError)} onChange={(event) => set(patched ? { patchedRef: event.target.value } : { vulnerableRef: event.target.value })} />
+        {refError ? <FieldDescription role="alert" className="text-destructive">{refError}</FieldDescription> : null}</Field>
       ) : null}
       {sourceBuild ? (
         <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:12px;")}>
-          <div style={fieldCol}>
-            <label htmlFor={`${idPrefix}-build-command`} style={labelStyle}>Build command (optional)</label>
-            <input id={`${idPrefix}-build-command`} style={inputStyle} value={state.buildCommand} onChange={(event) => set({ buildCommand: event.target.value })} />
-          </div>
-          <div style={fieldCol}>
-            <label htmlFor={`${idPrefix}-build-artifact`} style={labelStyle}>Build artifact{state.mode === "git_repo" ? " (optional)" : " (required)"}</label>
-            <input id={`${idPrefix}-build-artifact`} style={inputStyle} value={state.buildArtifact} placeholder="Relative path to the expected artifact" onChange={(event) => set({ buildArtifact: event.target.value })} />
-          </div>
+          <Field><FieldLabel htmlFor={`${idPrefix}-build-command`}>Build command (optional)</FieldLabel>
+          <Input id={`${idPrefix}-build-command`} value={state.buildCommand} onChange={(event) => set({ buildCommand: event.target.value })} /></Field>
+          <Field><FieldLabel htmlFor={`${idPrefix}-build-artifact`}>Build artifact{state.mode === "git_repo" ? " (optional)" : " (required)"}</FieldLabel>
+          <Input id={`${idPrefix}-build-artifact`} value={state.buildArtifact} placeholder="Relative path to the expected artifact" onChange={(event) => set({ buildArtifact: event.target.value })} /></Field>
         </div>
       ) : null}
       {state.mode === "http_url" ? (
-        <div style={fieldCol}>
-          <label htmlFor={sourceFieldId} style={labelStyle}>Download URL</label>
-          <input id={sourceFieldId} style={inputStyle} value={state.downloadUrl} placeholder="https://example.test/target" aria-invalid={Boolean(error)} aria-describedby={error ? `${sourceFieldId}-error` : undefined} onChange={(event) => set({ downloadUrl: event.target.value })} />
-          {sourceError}
-        </div>
+        <Field><FieldLabel htmlFor={sourceFieldId}>Download URL</FieldLabel>
+        <Input id={sourceFieldId} value={state.downloadUrl} placeholder="https://example.test/target" aria-invalid={Boolean(error)} aria-describedby={error ? `${sourceFieldId}-error` : undefined} onChange={(event) => set({ downloadUrl: event.target.value })} />
+        {sourceError}</Field>
       ) : null}
     </div>
   );
@@ -387,53 +449,59 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
 
   const issueFor = (fieldId: string): string | undefined => issues.find((issue) => issue.fieldId === fieldId)?.reason;
   const systemSelect = (value: string, onChange: (value: string) => void, allowNone: boolean, id: string): ReactNode => (
-    <select id={id} value={value} onChange={(event) => onChange(event.target.value)} aria-invalid={Boolean(issueFor(id))} aria-describedby={issueFor(id) ? `${id}-error` : undefined} style={selectStyle}>
-      {allowNone ? <option value="">None, use the analysis workstation</option> : null}
-      {systemRows.map((system) => <option key={system.id} value={String(system.id)}>{system.name}, {system.host}</option>)}
-    </select>
+    <NdaySelect
+      id={id}
+      value={value}
+      onChange={onChange}
+      invalid={Boolean(issueFor(id))}
+      describedBy={issueFor(id) ? `${id}-error` : undefined}
+      placeholder={allowNone ? "None, use the analysis workstation" : undefined}
+      options={systemRows.map((system) => ({ value: String(system.id), label: `${system.name}, ${system.host}` }))}
+    />
   );
 
   const projectBody = (
     <div style={css("display:flex;flex-direction:column;gap:16px;")}>
-      <div style={fieldCol}>
-        <label htmlFor="nday-project-name" style={labelStyle}>Project name</label>
-        <input id="nday-project-name" style={inputStyle} value={name} placeholder="Reproduction name" aria-invalid={Boolean(issueFor("nday-project-name"))} aria-describedby={issueFor("nday-project-name") ? "nday-project-name-error" : undefined} onChange={(event) => setName(event.target.value)} />
-        <FieldError fieldId="nday-project-name" message={issueFor("nday-project-name")} />
-      </div>
-      <div style={fieldCol}>
-        <label htmlFor="nday-workspace" style={labelStyle}>Workspace</label>
-        <select id="nday-workspace" value={workspaceId} disabled={workspaces.isLoading || workspaces.isError || workspaceRows.length === 0} aria-invalid={Boolean(issueFor("nday-workspace"))} aria-describedby={issueFor("nday-workspace") ? "nday-workspace-error" : undefined} onChange={(event) => setWorkspaceId(event.target.value)} style={selectStyle}>
-          {workspaceRows.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}{workspace.slug ? `, ${workspace.slug}` : ""}</option>)}
-        </select>
-        {workspaces.isLoading ? <span role="status" style={helpText}>Loading workspaces…</span> : null}
-        {workspaces.isError ? <span role="alert" style={css("font-size:14px;color:var(--status-warn);")}>Could not load workspaces. <button type="button" onClick={() => void workspaces.refetch()} style={css("min-height:32px;border:0;background:transparent;color:inherit;font-size:14px;text-decoration:underline;cursor:pointer;")}>Retry workspaces</button></span> : null}
-        {!workspaces.isLoading && !workspaces.isError && workspaceRows.length === 0 ? <span style={helpText}>No workspaces exist. Create one before starting a reproduction. {onOpenPage ? <button type="button" onClick={() => onOpenPage("vr", "workspaces", "vr · workspaces")} style={css("min-height:32px;border:0;background:transparent;color:inherit;font-size:14px;text-decoration:underline;cursor:pointer;")}>Create workspace</button> : null}</span> : null}
-        <FieldError fieldId="nday-workspace" message={issueFor("nday-workspace")} />
-      </div>
+      <Field><FieldLabel htmlFor="nday-project-name">Project name</FieldLabel>
+      <Input id="nday-project-name" value={name} placeholder="Reproduction name" aria-invalid={Boolean(issueFor("nday-project-name"))} aria-describedby={issueFor("nday-project-name") ? "nday-project-name-error" : undefined} onChange={(event) => setName(event.target.value)} />
+      <NdayFieldError fieldId="nday-project-name" message={issueFor("nday-project-name")} /></Field>
+      <Field><FieldLabel htmlFor="nday-workspace">Workspace</FieldLabel>
+      <NdaySelect
+        id="nday-workspace"
+        value={workspaceId}
+        disabled={workspaces.isLoading || workspaces.isError || workspaceRows.length === 0}
+        invalid={Boolean(issueFor("nday-workspace"))}
+        describedBy={issueFor("nday-workspace") ? "nday-workspace-error" : undefined}
+        onChange={setWorkspaceId}
+        options={workspaceRows.map((workspace) => ({ value: workspace.id, label: `${workspace.name}${workspace.slug ? `, ${workspace.slug}` : ""}` }))}
+      />
+      {workspaces.isLoading ? <FieldDescription role="status">Loading workspaces…</FieldDescription> : null}
+      {workspaces.isError ? <RetryMessage message="Could not load workspaces." retryLabel="Retry workspaces" onRetry={() => { void workspaces.refetch(); }} /> : null}
+      {!workspaces.isLoading && !workspaces.isError && workspaceRows.length === 0 ? <FieldDescription>No workspaces exist. Create one before starting a reproduction. {onOpenPage ? <Button type="button" variant="link" size="sm" className="h-auto px-1" onClick={() => onOpenPage("vr", "workspaces", "vr · workspaces")}>Create workspace</Button> : null}</FieldDescription> : null}
+      <NdayFieldError fieldId="nday-workspace" message={issueFor("nday-workspace")} /></Field>
     </div>
   );
 
   const cveBody = (
     <div style={css("display:flex;flex-direction:column;gap:16px;")}>
       <div role="group" aria-label="CVE source" style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));gap:8px;")}>
-        <button type="button" aria-pressed={cveMode === "registry"} onClick={() => setCveMode("registry")} style={css(choiceButton(cveMode === "registry"))}>From registry</button>
-        <button type="button" aria-pressed={cveMode === "manual"} onClick={() => setCveMode("manual")} style={css(choiceButton(cveMode === "manual"))}>Manual entry</button>
+        <ChoiceControl active={cveMode === "registry"} label="From registry" onClick={() => setCveMode("registry")} />
+        <ChoiceControl active={cveMode === "manual"} label="Manual entry" onClick={() => setCveMode("manual")} />
       </div>
       {cveMode === "registry" ? (
-        <div style={fieldCol}>
-          <label htmlFor="nday-cve-registry" style={labelStyle}>Registry CVE (optional)</label>
-          <select id="nday-cve-registry" value={cveId} onChange={(event) => setCveId(event.target.value)} style={selectStyle}>
-            <option value="">No CVE selected</option>
-            {cveOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-          </select>
-          {cves.isLoading ? <span role="status" style={helpText}>Loading CVEs…</span> : null}
-          {cves.isError ? <span role="alert" style={css("font-size:14px;color:var(--status-warn);")}>Could not load the CVE registry. Manual entry remains available. <button type="button" onClick={() => void cves.refetch()} style={css("min-height:32px;border:0;background:transparent;color:inherit;font-size:14px;text-decoration:underline;cursor:pointer;")}>Retry CVEs</button></span> : null}
-        </div>
+        <Field><FieldLabel htmlFor="nday-cve-registry">Registry CVE (optional)</FieldLabel>
+        <NdaySelect
+          id="nday-cve-registry"
+          value={cveId}
+          onChange={setCveId}
+          placeholder="No CVE selected"
+          options={cveOptions}
+        />
+        {cves.isLoading ? <FieldDescription role="status">Loading CVEs…</FieldDescription> : null}
+        {cves.isError ? <RetryMessage message="Could not load the CVE registry. Manual entry remains available." retryLabel="Retry CVEs" onRetry={() => { void cves.refetch(); }} /> : null}</Field>
       ) : (
-        <div style={fieldCol}>
-          <label htmlFor="nday-cve-manual" style={labelStyle}>CVE identifier (optional)</label>
-          <input id="nday-cve-manual" style={inputStyle} value={cveId} placeholder="CVE-2026-1234" onChange={(event) => setCveId(event.target.value)} />
-        </div>
+        <Field><FieldLabel htmlFor="nday-cve-manual">CVE identifier (optional)</FieldLabel>
+        <Input id="nday-cve-manual" value={cveId} placeholder="CVE-2026-1234" onChange={(event) => setCveId(event.target.value)} /></Field>
       )}
     </div>
   );
@@ -453,20 +521,23 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
           onRetryConnections={() => { void sourceConnections.refetch(); }}
         />
         <div style={css("display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:12px;align-items:end;")}>
-          <div style={fieldCol}>
-            <label htmlFor="nday-target-class" style={labelStyle}>Target class</label>
-            <select id="nday-target-class" value={targetClass} onChange={(event) => setTargetClass(event.target.value)} style={selectStyle}>{TARGET_CLASSES.map((targetClassName) => <option key={targetClassName} value={targetClassName}>{targetClassName}</option>)}</select>
-          </div>
-          <label htmlFor="nday-source-available" style={css("display:flex;align-items:center;gap:10px;min-height:44px;font-size:14px;cursor:pointer;")}>
-            <input id="nday-source-available" type="checkbox" checked={sourceAvailable} onChange={(event) => setSourceAvailable(event.target.checked)} style={css("width:24px;height:24px;accent-color:var(--accent);")} />Source available
-          </label>
+          <Field><FieldLabel htmlFor="nday-target-class">Target class</FieldLabel>
+          <NdaySelect
+            id="nday-target-class"
+            value={targetClass}
+            onChange={setTargetClass}
+            options={TARGET_CLASSES.map((targetClassName) => ({ value: targetClassName, label: targetClassName }))}
+          /></Field>
+          <FieldLabel htmlFor="nday-source-available" className="min-h-8 text-sm">
+            <Checkbox id="nday-source-available" checked={sourceAvailable} onCheckedChange={(checked) => setSourceAvailable(checked === true)} />Source available
+          </FieldLabel>
         </div>
       </section>
       <section aria-labelledby="nday-patched-heading" style={css("display:flex;flex-direction:column;gap:12px;")}>
         <h4 id="nday-patched-heading" style={css("margin:0;font-size:14px;")}>Patched target</h4>
-        <label htmlFor="nday-patched-enabled" style={css("display:flex;align-items:center;gap:10px;min-height:44px;font-size:14px;cursor:pointer;")}>
-          <input id="nday-patched-enabled" type="checkbox" checked={patchedEnabled} onChange={(event) => setPatchedEnabled(event.target.checked)} style={css("width:24px;height:24px;accent-color:var(--accent);")} />Bind a patched build for differential PoC validation
-        </label>
+        <FieldLabel htmlFor="nday-patched-enabled" className="min-h-8 text-sm">
+          <Checkbox id="nday-patched-enabled" checked={patchedEnabled} onCheckedChange={(checked) => setPatchedEnabled(checked === true)} />Bind a patched build for differential PoC validation
+        </FieldLabel>
         {patchedEnabled ? (
           <IngestBlock
             state={patched}
@@ -486,23 +557,17 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
 
   const executionBody = (
     <div style={css("display:flex;flex-direction:column;gap:16px;")}>
-      {systems.isLoading ? <p role="status" style={helpText}>Loading registered systems…</p> : null}
-      {systems.isError ? <p role="alert" style={css("font-size:14px;color:var(--status-warn);")}>Could not load execution systems. <button type="button" onClick={() => void systems.refetch()} style={css("min-height:32px;border:0;background:transparent;color:inherit;font-size:14px;text-decoration:underline;cursor:pointer;")}>Retry systems</button></p> : null}
-      {noSystems && !systems.isError ? <p style={css("font-size:14px;color:var(--status-warn);")}>No systems are registered. Add one from Platform → Systems first.</p> : null}
-      <div style={fieldCol}>
-        <label htmlFor="nday-analysis-system" style={labelStyle}>Analysis workstation (required)</label>
-        {systemSelect(analysisSystemId, setAnalysisSystemId, false, "nday-analysis-system")}
-        <FieldError fieldId="nday-analysis-system" message={issueFor("nday-analysis-system")} />
-      </div>
-      <div style={fieldCol}>
-        <label htmlFor="nday-poc-system" style={labelStyle}>PoC executor host (optional)</label>
-        {systemSelect(pocSystemId, setPocSystemId, true, "nday-poc-system")}
-      </div>
-      {noPocExecutor && !noSystems ? <p style={css("margin:0;font-size:14px;color:var(--status-warn);")}>No PoC executor is selected. PoC runs fall back to the analysis workstation.</p> : null}
-      <div style={fieldCol}>
-        <label htmlFor="nday-notes" style={labelStyle}>Context notes (optional)</label>
-        <textarea id="nday-notes" style={css(`${inputStyleRaw}min-height:96px;resize:vertical;`)} value={notes} placeholder="Anything the agent should know about this target" onChange={(event) => setNotes(event.target.value)} />
-      </div>
+      {systems.isLoading ? <FieldDescription role="status">Loading registered systems…</FieldDescription> : null}
+      {systems.isError ? <RetryMessage message="Could not load execution systems." retryLabel="Retry systems" onRetry={() => { void systems.refetch(); }} /> : null}
+      {noSystems && !systems.isError ? <FieldDescription className="text-[var(--status-warn)]">No systems are registered. Add one from Platform → Systems first.</FieldDescription> : null}
+      <Field><FieldLabel htmlFor="nday-analysis-system">Analysis workstation (required)</FieldLabel>
+      {systemSelect(analysisSystemId, setAnalysisSystemId, false, "nday-analysis-system")}
+      <NdayFieldError fieldId="nday-analysis-system" message={issueFor("nday-analysis-system")} /></Field>
+      <Field><FieldLabel htmlFor="nday-poc-system">PoC executor host (optional)</FieldLabel>
+      {systemSelect(pocSystemId, setPocSystemId, true, "nday-poc-system")}</Field>
+      {noPocExecutor && !noSystems ? <FieldDescription className="text-[var(--status-warn)]">No PoC executor is selected. PoC runs fall back to the analysis workstation.</FieldDescription> : null}
+      <Field><FieldLabel htmlFor="nday-notes">Context notes (optional)</FieldLabel>
+      <Textarea id="nday-notes" className="min-h-24 resize-y" value={notes} placeholder="Anything the agent should know about this target" onChange={(event) => setNotes(event.target.value)} /></Field>
     </div>
   );
 
@@ -524,7 +589,7 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
   ];
   const reviewBody = (
     <div style={css("display:flex;flex-direction:column;gap:16px;min-width:0;")}>
-      <p style={helpText}>Starting creates the project and launches the VR investigation hub with these exact values. Use Back to change any field.</p>
+      <FieldDescription>Starting creates the project and launches the VR investigation hub with these exact values. Use Back to change any field.</FieldDescription>
       <WizardSummaryList title="N-day project review" items={reviewItems} />
       <section aria-labelledby="nday-target-spec-review">
         <h4 id="nday-target-spec-review" style={css("font-size:14px;")}>Vulnerable target specification</h4>
@@ -557,9 +622,9 @@ export default function NdayProjectForm(props: WindowChromeProps & EntityBinding
         <main style={{ flex: 1, minHeight: 0, overflow: "auto", padding: 20 }}>
           <Panel title="N-day project created" status={<span style={css("font-size:14px;color:var(--status-ok);")}>VR_INVESTIGATE_HUB started</span>}>
             <WizardSummaryList title="Created project" items={[{ label: "ID", value: created.id }, { label: "Name", value: created.name }, { label: "Status", value: created.status }, { label: "CVE", value: created.cve_id ?? "None" }]} />
-            {noPocExecutor ? <p style={css("font-size:14px;color:var(--status-warn);")}>No PoC executor host was bound. PoC runs fall back to the analysis workstation.</p> : null}
-            {onOpenPage ? <button type="button" onClick={() => onOpenPage("vr", "projects", created.name, created.id)} style={css("min-height:44px;margin-top:16px;padding:8px 16px;border:1px solid var(--accent);background:var(--accent);color:var(--text-on-accent);font-size:14px;cursor:pointer;")}>Open project</button> : null}
-            <button type="button" onClick={onBack} style={css("min-height:44px;margin-top:16px;margin-left:8px;padding:8px 16px;border:1px solid var(--border-soft);background:transparent;color:var(--text-primary);font-size:14px;cursor:pointer;")}>Close</button>
+            {noPocExecutor ? <FieldDescription className="text-[var(--status-warn)]">No PoC executor host was bound. PoC runs fall back to the analysis workstation.</FieldDescription> : null}
+            {onOpenPage ? <Button type="button" className="mt-4" onClick={() => onOpenPage("vr", "projects", created.name, created.id)}>Open project</Button> : null}
+            <Button type="button" variant="outline" className="mt-4 ml-2" onClick={onBack}>Close</Button>
           </Panel>
         </main>
       ) : (
@@ -602,7 +667,7 @@ export function CveReproduceDetail({ row, onReproduce }: { row: Record<string, u
     <Panel
       title={cveId}
       eyebrow="CVE reproduction"
-      actions={<button type="button" onClick={onReproduce} style={css("min-height:44px;padding:8px 14px;border:1px solid var(--accent);background:var(--accent);color:var(--text-on-accent);font-size:14px;cursor:pointer;")}>Start N-day project</button>}
+      actions={<Button type="button" onClick={onReproduce}>Start N-day project</Button>}
     >
       <StructuredValue value={detail} />
       {row["description"] ? <p style={css("max-width:80ch;margin:16px 0 0;font-size:16px;line-height:1.5;color:var(--text-primary);white-space:pre-wrap;overflow-wrap:anywhere;")}>{String(row["description"])}</p> : null}

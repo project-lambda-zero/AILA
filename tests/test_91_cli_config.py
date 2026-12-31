@@ -29,6 +29,7 @@ import json
 import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from typer.testing import CliRunner
 
 from aila.cli import app
@@ -159,6 +160,10 @@ class TestServeCommand:
 # ---------------------------------------------------------------------------
 
 class TestCreateApiKeyCommand:
+    @pytest.fixture(autouse=True)
+    def _mock_db_bootstrap(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("aila.cli._cli_init_full_db", lambda: None)
+
     @patch("aila.cli.record_audit_event_sync")
     @patch("aila.cli.session_scope")
     def test_create_api_key_outputs_key(self, mock_scope, _mock_audit):

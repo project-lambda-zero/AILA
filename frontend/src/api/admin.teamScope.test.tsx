@@ -1,10 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useTeamScope, type TeamScopesResponse } from "./admin";
 import { useAuth } from "./auth";
+import { clearToasts, dismissToast, toast, ToastViewport } from "../console/toast";
 import {
   clearTeamScope,
   getTeamScopeSnapshot,
@@ -41,6 +42,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   for (const client of clients.splice(0)) client.clear();
+  clearToasts();
   clearTeamScope();
   syncTeamScopeIdentity(null);
   useAuth.setState({ token: null, user: null, status: "anon", error: null, busy: false });
@@ -70,6 +72,45 @@ describe("useTeamScope", () => {
     expect(result.current).toMatchObject({ isPlatformAdmin: true, teamId: "team-red" });
     act(() => result.current.selectTeamScope(null));
     expect(result.current.teamId).toBeNull();
+  });
+
+  it("clears visible and historical toasts on effective team changes but not same-team selection", async () => {
+    useAuth.setState({
+      user: { id: "root", username: "root", role: "admin", team_id: null },
+      status: "authed",
+    });
+    setTeamScope("team-blue");
+    stubScopes(() => ({
+      home_team_id: null,
+      is_platform_admin: true,
+      teams: [{ id: "team-blue", name: "Blue" }, { id: "team-red", name: "Red" }],
+      can_switch_team: true,
+    }));
+    const { result } = renderTeamScope();
+    await waitFor(() => expect(result.current.ready).toBe(true));
+    render(<ToastViewport />);
+    let dismissedId = 0;
+    act(() => {
+      toast.info("visible-team-blue");
+      dismissedId = toast.success("history-team-blue");
+    });
+    act(() => dismissToast(dismissedId));
+    expect(screen.getByText("visible-team-blue")).toBeTruthy();
+    expect(screen.getByText("history-team-blue")).toBeTruthy();
+
+    act(() => result.current.selectTeamScope("team-blue"));
+    expect(screen.getByText("visible-team-blue")).toBeTruthy();
+    expect(screen.getByText("history-team-blue")).toBeTruthy();
+
+    act(() => result.current.selectTeamScope("team-red"));
+    expect(result.current.teamId).toBe("team-red");
+    expect(screen.queryByText("visible-team-blue")).toBeNull();
+    expect(screen.queryByText("history-team-blue")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Operator notifications" })).toBeNull();
+
+    act(() => toast.info("visible-team-red"));
+    act(() => result.current.selectTeamScope(null));
+    expect(screen.queryByText("visible-team-red")).toBeNull();
   });
 
   it("replaces stale regular membership and rejects choices outside the endpoint", async () => {

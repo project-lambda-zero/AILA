@@ -1,6 +1,8 @@
 """Caller-scoped universal operation catalog routes."""
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
 from aila.api.auth import AuthContext, require_user_or_api_key
@@ -14,6 +16,7 @@ from aila.platform.operations import (
     OperationContext,
     OperationNotFoundError,
     OperationOrigin,
+    OperationSemanticUnavailableError,
     OperationService,
     build_operation_service,
 )
@@ -34,19 +37,27 @@ async def list_operations(
     query: str = Query(default="", max_length=500),
     module_id: str | None = Query(default=None),
     origin: OperationOrigin | None = Query(default=None),
+    mode: Literal["lexical", "semantic", "hybrid"] = Query(default="lexical"),
     limit: int = Query(default=20, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     auth: AuthContext = Depends(require_user_or_api_key),
 ) -> DataEnvelope[OperationSearchResult]:
     service = _service(request, get_platform(request))
-    result = await service.search_page(
-        query,
-        context=_context(request, auth),
-        module_id=module_id,
-        origin=origin,
-        limit=limit,
-        offset=offset,
-    )
+    try:
+        result = await service.search_page(
+            query,
+            context=_context(request, auth),
+            module_id=module_id,
+            origin=origin,
+            mode=mode,
+            limit=limit,
+            offset=offset,
+        )
+    except OperationSemanticUnavailableError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="semantic_unavailable",
+        ) from exc
     return DataEnvelope(data=result)
 
 
@@ -86,9 +97,14 @@ async def describe_operation(
         ) from exc
 
 
-def _service(request: Request, platform: AILAPlatform) -> OperationService:
+def _service(request: Request, platform: AILAPlatform | None) -> OperationService:
     service = getattr(request.state, "operation_service", None)
     if not isinstance(service, OperationService):
+        if platform is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Platform not initialized",
+            )
         service = build_operation_service(platform, request.app)
         request.state.operation_service = service
     return service

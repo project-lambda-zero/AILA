@@ -121,7 +121,8 @@ describe("VRTargetDetail entity resolution", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("Could not load target investigations");
-    expect(alert.textContent).toContain("investigations offline");
+    expect(alert.textContent).toContain("The service could not complete the request (HTTP 500).");
+    expect(alert.textContent).not.toContain("investigations offline");
     expect(alert.textContent).not.toContain('{"detail":');
     expect(screen.queryByText("Recovered target")).toBeNull();
     expectNoTargetActions();

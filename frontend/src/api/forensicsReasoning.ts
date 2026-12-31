@@ -87,9 +87,9 @@ function parseDiffResult(o: Obj): ReasoningGraphDiff {
 export function useReasoningGraphs(projectId: string, investigationId: string) {
   return useQuery({
     queryKey: ["forensics", projectId, "investigation", investigationId, "graphs"],
-    queryFn: async () =>
+    queryFn: async ({ signal }) =>
       parseRows(
-        await apiFetch<unknown>(`/forensics/projects/${projectId}/investigations/${investigationId}/reasoning-graphs`),
+        await apiFetch<unknown>(`/forensics/projects/${projectId}/investigations/${investigationId}/reasoning-graphs`, { signal }),
         parseSnapshot,
       ),
     enabled: Boolean(projectId && investigationId),
@@ -101,10 +101,11 @@ export function useReasoningGraphs(projectId: string, investigationId: string) {
 export function useReasoningGraphDiff(projectId: string, investigationId: string, fromStep: number | null, toStep: number | null) {
   return useQuery({
     queryKey: ["forensics", projectId, "investigation", investigationId, "graph-diff", fromStep, toStep],
-    queryFn: async () =>
+    queryFn: async ({ signal }) =>
       parseOne(
         await apiFetch<unknown>(
           `/forensics/projects/${projectId}/investigations/${investigationId}/reasoning-graphs/diff?from_step=${fromStep}&to_step=${toStep}`,
+          { signal },
         ),
         parseDiffResult,
       ),

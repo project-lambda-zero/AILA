@@ -4,6 +4,7 @@ import type { JSX } from "react";
 
 import { apiFetch } from "../../api/client";
 import { apiErrDetail } from "../../api/parse";
+import { formatApiDate, parseApiDate } from "../../api/dates";
 import {
   useAddTeamMember,
   useAdminUsers,
@@ -33,6 +34,15 @@ import {
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { KvGrid } from "./admin/kit";
+
+function TeamTimestamp({ value }: { value: string }): JSX.Element {
+  const parsed = parseApiDate(value);
+  if (!parsed) return <span>{value}</span>;
+
+  const iso = parsed.toISOString();
+
+  return <time dateTime={iso} title={iso}>{formatApiDate(parsed, "long")}</time>;
+}
 
 /** Shape of GET /admin/teams/{team_id} (apiFetch unwraps the DataEnvelope so
  * the returned body is the TeamDetailResponse itself). */
@@ -98,8 +108,8 @@ export function TeamCrossDetail({ row }: { row: Record<string, unknown> }): JSX.
         ["description", team.description || "—"],
         ["id", team.id],
         ["members", team.member_count],
-        ["created", team.created_at],
-        ["updated", team.updated_at],
+        ["created", <TeamTimestamp value={team.created_at} />],
+        ["updated", <TeamTimestamp value={team.updated_at} />],
       ]} />
 
       <form

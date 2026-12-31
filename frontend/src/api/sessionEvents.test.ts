@@ -41,9 +41,12 @@ function openSseResponse(
   });
 }
 
-function apply(sequences: readonly number[]): SessionEventJournalState {
+function apply(
+  sequences: readonly number[],
+  onAccept?: (event: SessionEventEnvelope) => void,
+): SessionEventJournalState {
   return sequences.reduce(
-    (state, sequence) => sessionEventJournalReducer(state, { type: "event", event: envelope(sequence) }),
+    (state, sequence) => sessionEventJournalReducer(state, { type: "event", event: envelope(sequence) }, onAccept),
     createSessionEventJournal(),
   );
 }
@@ -100,11 +103,26 @@ describe("sessionEventJournalReducer", () => {
   });
 
   it("suppresses duplicate and stale deliveries without changing state identity", () => {
-    const state = apply([2, 4]);
+    const state = apply([1, 2, 3, 4]);
     expect(sessionEventJournalReducer(state, { type: "event", event: envelope(4) })).toBe(state);
     expect(sessionEventJournalReducer(state, { type: "event", event: envelope(3) })).toBe(state);
-    expect(state.events.map((event) => event.sequence)).toEqual([2, 4]);
+    expect(state.events.map((event) => event.sequence)).toEqual([1, 2, 3, 4]);
     expect(state.cursor).toBe(4);
+  });
+
+  it("rejects raw sequence gaps and bounds retained replay events", () => {
+    const state = apply([1]);
+    expect(() => sessionEventJournalReducer(state, { type: "event", event: envelope(3) })).toThrow("sequence gap");
+    expect(state.cursor).toBe(1);
+    const projected: number[] = [];
+    const bounded = apply(Array.from({ length: 600 }, (_, index) => index + 1), (event) => {
+      projected.push(event.sequence);
+    });
+    expect(projected).toEqual(Array.from({ length: 600 }, (_, index) => index + 1));
+    expect(new Set(projected).size).toBe(600);
+    expect(bounded.events).toHaveLength(512);
+    expect(bounded.events[0].sequence).toBe(89);
+    expect(bounded.cursor).toBe(600);
   });
 
   it("honors an initial cursor and clears events and cursor on resync", () => {
@@ -140,30 +158,70 @@ describe("useSessionEvents", () => {
     unmount();
   });
 
-  it("ignores invalid events without delivering them to consumers", async () => {
-    let stream!: ReadableStreamDefaultController<Uint8Array>;
-    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async () => openSseResponse((controller) => {
-      stream = controller;
-    })));
+  it("resyncs invalid frames without advancing the replay cursor", async () => {
+    const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async () => openSseResponse((controller) => {
+      streams.push(controller);
+    }));
+    vi.stubGlobal("fetch", fetchMock);
     const onEvent = vi.fn();
     const onInvalidEvent = vi.fn();
+    const onResync = vi.fn();
     const { result, unmount } = renderHook(() => useSessionEvents({
       sessionId: "session-1",
       onEvent,
       onInvalidEvent,
+      onResync,
     }));
-    await waitFor(() => expect(stream).toBeDefined());
+    await waitFor(() => expect(streams).toHaveLength(1));
 
     act(() => {
-      stream.enqueue(bytes("id: 1\ndata: {not-json}\n\n"));
-      stream.enqueue(bytes(`id: 9\ndata: ${JSON.stringify({ ...envelope(9), stream_id: "session:other" })}\n\n`));
-      stream.enqueue(bytes(frame(envelope(1))));
+      streams[0].enqueue(bytes(frame(envelope(1))));
+      streams[0].enqueue(bytes("id: 2\ndata: {not-json}\n\n"));
+      streams[0].enqueue(bytes(frame(envelope(3))));
     });
 
-    await waitFor(() => expect(result.current.cursor).toBe(1));
-    expect(result.current.events.map((event) => event.sequence)).toEqual([1]);
-    expect(onEvent).toHaveBeenCalledOnce();
-    expect(onInvalidEvent).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(onInvalidEvent).toHaveBeenCalledOnce();
+    expect(onResync).toHaveBeenCalledWith("invalid_event");
+    expect(result.current.cursor).toBe(0);
+    const replayUrl = new URL(String(fetchMock.mock.calls[1]?.[0]));
+    expect(replayUrl.searchParams.get("after")).toBe("0");
+    expect(replayUrl.searchParams.get("after")).not.toBe("2");
+
+    await waitFor(() => expect(streams).toHaveLength(2));
+    act(() => {
+      streams[1].enqueue(bytes(frame(envelope(1)) + frame(envelope(2)) + frame(envelope(3))));
+    });
+    await waitFor(() => expect(result.current.cursor).toBe(3));
+    expect(result.current.events.map((event) => event.sequence)).toEqual([1, 2, 3]);
+    expect(onEvent.mock.calls.map(([event]) => (event as SessionEventEnvelope).sequence)).toEqual([1, 1, 2, 3]);
+    unmount();
+  });
+
+  it("replays from the last accepted state after a raw sequence gap", async () => {
+    const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async () => openSseResponse((controller) => {
+      streams.push(controller);
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    const onResync = vi.fn();
+    const { result, unmount } = renderHook(() => useSessionEvents({
+      sessionId: "session-1",
+      onResync,
+    }));
+    await waitFor(() => expect(streams).toHaveLength(1));
+    act(() => {
+      streams[0].enqueue(bytes(frame(envelope(1)) + frame(envelope(3))));
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(onResync).toHaveBeenCalledWith("sequence_gap");
+    expect(result.current.cursor).toBe(0);
+    await waitFor(() => expect(streams).toHaveLength(2));
+    act(() => {
+      streams[1].enqueue(bytes(frame(envelope(1)) + frame(envelope(2)) + frame(envelope(3))));
+    });
+    await waitFor(() => expect(result.current.events.map((event) => event.sequence)).toEqual([1, 2, 3]));
     unmount();
   });
 

@@ -30,6 +30,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 import { apiFetch } from "../../../api/client";
+import { apiErrDetail } from "../../../api/parse";
 import {
   parseForensicsPanelView,
   parseOne,
@@ -218,14 +219,16 @@ export function InvestigationSubView({
           <ConfirmBtn
             label={cancel.isPending ? "cancelling…" : "cancel"}
             tone="warn"
-            description={`Cancel investigation "${d.question || d.id}" (${d.id})?`}
+            description={`Cancel investigation "${d.question || d.id}" (${d.id})? Active work stops when the worker acknowledges the request. The authoritative status updates after refresh; cancellation cannot be undone, but rerun starts a new investigation.`}
             onConfirm={() => cancel.mutate()}
             disabled={!running || cancel.isPending}
           />
           <ConfirmBtn
-            label={reap.isPending ? "reaping…" : "reap"}
+            label={reap.isPending ? "recovering…" : "recover stalled"}
+            ariaLabel="Recover stalled investigation"
+            confirmLabel="Confirm recovery"
             tone="danger"
-            description={`Reap investigation "${d.question || d.id}" (${d.id}) and mark it failed?`}
+            description={`Recover stalled investigation "${d.question || d.id}" (${d.id})? This force-marks the settled run failed after worker cleanup disappeared. It cannot be undone; rerun creates a new investigation.`}
             onConfirm={() => reap.mutate()}
             disabled={!d.needs_reap || reap.isPending}
           />
@@ -241,6 +244,22 @@ export function InvestigationSubView({
             ) : null}
           </TabsList>
         </div>
+        {cancel.isPending ? <span role="status" className="forensics-detail-caption">Cancellation request in progress.</span> : null}
+        {cancel.isSuccess ? <span role="status" className="forensics-detail-caption">Cancellation request accepted; waiting for the authoritative investigation refresh.</span> : null}
+        {cancel.isError ? (
+          <Alert variant="destructive" className="forensics-query-error tone-err">
+            <AlertDescription>Could not cancel investigation {d.id}: {apiErrDetail(cancel.error)}</AlertDescription>
+            <AlertAction><CtlBtn label="Retry cancel" ariaLabel="Retry cancel investigation" tone="accent" onClick={() => cancel.mutate()} disabled={cancel.isPending} /></AlertAction>
+          </Alert>
+        ) : null}
+        {reap.isPending ? <span role="status" className="forensics-detail-caption">Stalled investigation recovery in progress.</span> : null}
+        {reap.isSuccess ? <span role="status" className="forensics-detail-caption">Recovery request accepted; waiting for the authoritative investigation refresh.</span> : null}
+        {reap.isError ? (
+          <Alert variant="destructive" className="forensics-query-error tone-err">
+            <AlertDescription>Could not recover stalled investigation {d.id}: {apiErrDetail(reap.error)}</AlertDescription>
+            <AlertAction><CtlBtn label="Retry recovery" ariaLabel="Retry stalled investigation recovery" tone="accent" onClick={() => reap.mutate()} disabled={reap.isPending} /></AlertAction>
+          </Alert>
+        ) : null}
       </Panel>
 
       {/* BODY: STEPS, GRAPHS, OR PANEL ----------------------------- */}
@@ -272,7 +291,7 @@ export function InvestigationSubView({
         </Panel>
       </TabsContent>
       <TabsContent value="graphs" className="contents">
-        <ReasoningGraphReplay projectId={projectId} investigationId={investigationId} />
+        <ReasoningGraphReplay key={`${projectId}:${investigationId}`} projectId={projectId} investigationId={investigationId} />
       </TabsContent>
       <TabsContent value="panel" className="contents">
         {panelQ.data ? (

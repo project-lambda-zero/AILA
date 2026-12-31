@@ -191,6 +191,9 @@ async def _seed_ledger_entries(
             investigation_id, author, kind, payload,
             idempotency_key=f"seed:{investigation_id}:{index}",
         )
+    discovery_authors = {author for kind, author, _payload in entries if kind == "discovery"}
+    for author in discovery_authors:
+        await ledger.confirm_branch_discoveries(investigation_id, author)
 
 
 def _facts_json(facts: list[str]) -> str:
