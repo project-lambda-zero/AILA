@@ -20,7 +20,7 @@ import type {
 import { useAutomationActions, useCreateAutomationSchedule } from "../../api/automation";
 import { requireCurrentIcuHubGrantId } from "../../api/icuhubGrant";
 import { listPentestTargets, pentestKeys } from "../../api/pentest";
-import { getPentestLiteLLMStatus, pentestLiteLLMKeys } from "../../api/pentestLiteLLM";
+import { listPentestLiteLLMIntegrations, pentestLiteLLMKeys } from "../../api/pentestLiteLLM";
 import { useSystems } from "../../api/systems";
 import type { EntityBindingProps, WindowChromeProps } from "../contract";
 import { ConsoleWindow } from "../window";
@@ -117,10 +117,12 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
     enabled: targetKind === "pentest_target",
   });
   const liteLLMQ = useQuery({
-    queryKey: pentestLiteLLMKeys.status,
-    queryFn: getPentestLiteLLMStatus,
+    queryKey: pentestLiteLLMKeys.integrations,
+    queryFn: listPentestLiteLLMIntegrations,
     enabled: targetKind === "litellm_integration",
   });
+  const liteLLMIntegrations = useMemo(() => liteLLMQ.data ?? [], [liteLLMQ.data]);
+  const selectedLiteLLMIntegration = liteLLMIntegrations.find((item) => item.integration_id === targetName) ?? null;
   const targetRows = (targetsQ.data ?? []).filter((target) => target.protocol === "a2a" && target.active !== false);
   const parsedSchema = useMemo(
     () => parseParamSchema(selectedAction?.param_schema ?? null),
@@ -159,10 +161,12 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
         : systemRows[0];
       if (requested) setTargetName(requested.name);
       else if (prefill.targetId) setError("The prefilled managed system is not registered to this team.");
-    } else if (targetKind === "litellm_integration" && liteLLMQ.data?.integration_id) {
-      const integrationId = liteLLMQ.data.integration_id;
-      if (!prefill.targetId || prefill.targetId === integrationId) setTargetName(integrationId);
-      else setError("The prefilled LiteLLM integration does not match the saved integration.");
+    } else if (targetKind === "litellm_integration" && liteLLMIntegrations.length > 0) {
+      const requested = prefill.targetId
+        ? liteLLMIntegrations.find((item) => item.integration_id === prefill.targetId)
+        : liteLLMIntegrations[0];
+      if (requested) setTargetName(requested.integration_id);
+      else setError("The prefilled LiteLLM integration is not registered to this team.");
     } else if (targetKind === "pentest_target" && targetRows.length > 0) {
       const requested = prefill.targetId
         ? targetRows.find((target) => target.id === prefill.targetId)
@@ -170,7 +174,7 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
       if (requested) setTargetName(requested.id);
       else if (prefill.targetId) setError("The prefilled assessment target is not an active native A2A target.");
     }
-  }, [targetName, selectedAction, prefill, targetKind, systemRows, liteLLMQ.data, targetRows]);
+  }, [targetName, selectedAction, prefill, targetKind, systemRows, liteLLMIntegrations, targetRows]);
 
   const cronExpr = cronFromSchedule(schedule);
   const cronRuns = nextRuns(cronExpr, 3);
@@ -183,10 +187,17 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
       return [];
     }
     if (n === 2) {
-      if (!targetName.trim()) return [{ label: "target", reason: `pick one ${targetKind.replaceAll("_", " ")}` }];
-      if (targetKind === "litellm_integration" && liteLLMQ.data && !liteLLMQ.data.enabled) {
-        return [{ label: "LiteLLM integration", reason: "enable the saved source before creating its refresh schedule" }];
+      if (targetKind === "litellm_integration") {
+        if (liteLLMQ.isPending) return [{ label: "LiteLLM integrations", reason: "loading the registered integrations" }];
+        if (liteLLMQ.isError) return [{ label: "LiteLLM integrations", reason: "retry the failed request before continuing" }];
+        if (!targetName.trim()) return [{ label: "target", reason: "pick one LiteLLM integration" }];
+        if (!selectedLiteLLMIntegration) return [{ label: "LiteLLM integration", reason: "select an integration registered to this team" }];
+        if (!selectedLiteLLMIntegration.enabled) {
+          return [{ label: "LiteLLM integration", reason: "enable the selected source before creating its refresh schedule" }];
+        }
+        return [];
       }
+      if (!targetName.trim()) return [{ label: "target", reason: `pick one ${targetKind.replaceAll("_", " ")}` }];
       return [];
     }
     if (n === 3) {
@@ -232,6 +243,7 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
   const grantRequired = selectedAction?.requires_icuhub_grant === true && (enabled || securityAction);
   const canSubmit = step === 5 && !created && !createSchedule.isPending && !resolvingGrant
     && actionId.trim() !== "" && targetName.trim() !== "" && cronExpr.trim() !== ""
+    && (targetKind !== "litellm_integration" || selectedLiteLLMIntegration?.enabled === true)
     && actionId !== "pentest.assess_target";
 
   async function onSubmit(): Promise<void> {
@@ -293,18 +305,27 @@ export default function AutomationWizard(props: WindowChromeProps & EntityBindin
       );
     }
     if (targetKind === "litellm_integration") {
-      if (liteLLMQ.isPending) return <div className="flex items-center gap-2"><Spinner aria-label="loading LiteLLM integration" /><span>Loading saved LiteLLM integration…</span></div>;
-      if (liteLLMQ.isError) return <Alert variant="destructive"><AlertTitle>Unable to load LiteLLM integration</AlertTitle><AlertDescription>{apiErrMessage(liteLLMQ.error)}</AlertDescription></Alert>;
-      if (!liteLLMQ.data?.configured || !liteLLMQ.data.integration_id) return <Alert><AlertTitle>Save a LiteLLM integration in Pentest Live settings before scheduling inventory refresh.</AlertTitle></Alert>;
+      if (liteLLMQ.isPending) return <div className="flex items-center gap-2"><Spinner aria-label="loading LiteLLM integrations" /><span>Loading LiteLLM integrations…</span></div>;
+      if (liteLLMQ.isError) return (
+        <Alert variant="destructive">
+          <AlertTitle>Unable to load LiteLLM integrations</AlertTitle>
+          <AlertDescription>{apiErrMessage(liteLLMQ.error)}</AlertDescription>
+          <Button type="button" variant="outline" onClick={() => void liteLLMQ.refetch()}>Retry LiteLLM integrations</Button>
+        </Alert>
+      );
+      if (liteLLMIntegrations.length === 0) return <Alert><AlertTitle>No LiteLLM integrations are configured.</AlertTitle><AlertDescription>Create one in Pentest Live settings before scheduling inventory refresh.</AlertDescription></Alert>;
       return (
         <FieldGroup>
           <FieldDescription>Refreshes discovery data only. Never imports agents or starts assessments.</FieldDescription>
-          {!liteLLMQ.data.enabled ? <Alert><AlertTitle>The saved integration is disabled.</AlertTitle></Alert> : null}
+          {selectedLiteLLMIntegration && !selectedLiteLLMIntegration.enabled ? <Alert><AlertTitle>The selected integration is disabled.</AlertTitle></Alert> : null}
           <Field>
             <FieldLabel htmlFor="automation-target-litellm">LiteLLM integration</FieldLabel>
-            <Select value={targetName} onValueChange={(value) => setTargetName(value ?? "")}>
-              <SelectTrigger id="automation-target-litellm" className="w-full"><SelectValue /></SelectTrigger>
-              <SelectContent><SelectItem value={liteLLMQ.data.integration_id}>{liteLLMQ.data.gateway_url ?? "Saved LiteLLM gateway"} · {liteLLMQ.data.integration_id}</SelectItem></SelectContent>
+            <Select value={targetName} onValueChange={(value) => {
+              setTargetName(value ?? "");
+              setError(null);
+            }}>
+              <SelectTrigger id="automation-target-litellm" className="w-full"><SelectValue placeholder="Select an integration" /></SelectTrigger>
+              <SelectContent>{liteLLMIntegrations.map((item) => <SelectItem key={item.integration_id} value={item.integration_id}>{item.gateway_url ?? "LiteLLM gateway"} · {item.integration_id}</SelectItem>)}</SelectContent>
             </Select>
           </Field>
         </FieldGroup>
